@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "miyano v1 Report",
+  "description": "仅校验解析后的 Report。验签、重复成员、版本分派、时间关系、容量与输出规则见 report.md。",
+  "type": "object",
+  "required": [
+    "version",
+    "status",
+    "sampled_at",
+    "data"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "status": {
+      "type": "integer",
+      "enum": [
+        10,
+        5,
+        0
+      ]
+    },
+    "sampled_at": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "data": {
+      "type": "array",
+      "maxItems": 26,
+      "items": {
+        "$ref": "#/$defs/entry"
+      },
+      "$comment": "条目均须通过 entry 校验。每个 k 独立出现 0 或 1 次，即使 v 不同也禁止重复。",
+      "allOf": [
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "mem.used_bytes"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "mem.available_bytes"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "mem.total_bytes"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "disk.used_bytes"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "disk.available_bytes"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "disk.total_bytes"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "swap.used_bytes"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "swap.available_bytes"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "swap.total_bytes"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "uptime_s"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "net.tx_bytes"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "net.rx_bytes"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "net.tx_bytes_per_s"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "net.rx_bytes_per_s"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "disk.read_bytes_per_s"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "disk.write_bytes_per_s"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "disk.read_iops"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "disk.write_iops"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "disk.await_ms"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "response_ms"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "mem.used_pct"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "disk.used_pct"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "swap.used_pct"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "cpu.used_pct"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "load.avg"}}}, "minContains": 0, "maxContains": 1},
+        {"type": "array", "contains": {"type": "object", "properties": {"k": {"const": "message"}}}, "minContains": 0, "maxContains": 1}
+      ]
+    }
+  },
+  "$defs": {
+    "count": {
+      "type": "string",
+      "pattern": "^(?:(?:0|[1-9][0-9]{0,14}|[1-8][0-9]{15}|900[0-6][0-9]{12}|90070[0-9]{11}|90071[0-8][0-9]{10}|900719[0-8][0-9]{9}|9007199[0-1][0-9]{8}|90071992[0-4][0-9]{7}|900719925[0-3][0-9]{6}|9007199254[0-6][0-9]{5}|90071992547[0-3][0-9]{4}|9007199254740[0-8][0-9]{2}|90071992547409[0-8][0-9]{1}|9007199254740990)|9007199254740991)$"
+    },
+    "decimal": {
+      "type": "string",
+      "pattern": "^(?:(?:0|[1-9][0-9]{0,14}|[1-8][0-9]{15}|900[0-6][0-9]{12}|90070[0-9]{11}|90071[0-8][0-9]{10}|900719[0-8][0-9]{9}|9007199[0-1][0-9]{8}|90071992[0-4][0-9]{7}|900719925[0-3][0-9]{6}|9007199254[0-6][0-9]{5}|90071992547[0-3][0-9]{4}|9007199254740[0-8][0-9]{2}|90071992547409[0-8][0-9]{1}|9007199254740990)(?:\\.[0-9]+)?|9007199254740991(?:\\.0+)?)$"
+    },
+    "percentage": {
+      "type": "string",
+      "pattern": "^(?:(?:0|[1-9][0-9]?)(?:\\.[0-9]+)?|100(?:\\.0+)?)$"
+    },
+    "load": {
+      "type": "string",
+      "pattern": "^(?:(?:(?:0|[1-9][0-9]{0,14}|[1-8][0-9]{15}|900[0-6][0-9]{12}|90070[0-9]{11}|90071[0-8][0-9]{10}|900719[0-8][0-9]{9}|9007199[0-1][0-9]{8}|90071992[0-4][0-9]{7}|900719925[0-3][0-9]{6}|9007199254[0-6][0-9]{5}|90071992547[0-3][0-9]{4}|9007199254740[0-8][0-9]{2}|90071992547409[0-8][0-9]{1}|9007199254740990)(?:\\.[0-9]+)?|9007199254740991(?:\\.0+)?),){2}(?:(?:0|[1-9][0-9]{0,14}|[1-8][0-9]{15}|900[0-6][0-9]{12}|90070[0-9]{11}|90071[0-8][0-9]{10}|900719[0-8][0-9]{9}|9007199[0-1][0-9]{8}|90071992[0-4][0-9]{7}|900719925[0-3][0-9]{6}|9007199254[0-6][0-9]{5}|90071992547[0-3][0-9]{4}|9007199254740[0-8][0-9]{2}|90071992547409[0-8][0-9]{1}|9007199254740990)(?:\\.[0-9]+)?|9007199254740991(?:\\.0+)?)$"
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[^<>\\u0000-\\u001F\\u007F-\\u009F\\u061C\\u200E-\\u200F\\u2028-\\u202E\\u2066-\\u2069\\uFEFF]+$"
+    },
+    "entry": {
+      "type": "object",
+      "required": [
+        "k",
+        "v"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "k": {
+          "type": "string"
+        },
+        "v": {
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "k": {
+              "enum": [
+                "mem.used_bytes",
+                "mem.available_bytes",
+                "mem.total_bytes",
+                "disk.used_bytes",
+                "disk.available_bytes",
+                "disk.total_bytes",
+                "swap.used_bytes",
+                "swap.available_bytes",
+                "swap.total_bytes",
+                "uptime_s",
+                "net.tx_bytes",
+                "net.rx_bytes"
+              ]
+            },
+            "v": {
+              "$ref": "#/$defs/count"
+            }
+          }
+        },
+        {
+          "properties": {
+            "k": {
+              "enum": [
+                "net.tx_bytes_per_s",
+                "net.rx_bytes_per_s",
+                "disk.read_bytes_per_s",
+                "disk.write_bytes_per_s",
+                "disk.read_iops",
+                "disk.write_iops",
+                "disk.await_ms",
+                "response_ms"
+              ]
+            },
+            "v": {
+              "$ref": "#/$defs/decimal"
+            }
+          }
+        },
+        {
+          "properties": {
+            "k": {
+              "enum": [
+                "mem.used_pct",
+                "disk.used_pct",
+                "swap.used_pct",
+                "cpu.used_pct"
+              ]
+            },
+            "v": {
+              "$ref": "#/$defs/percentage"
+            }
+          }
+        },
+        {
+          "properties": {
+            "k": {
+              "enum": [
+                "load.avg"
+              ]
+            },
+            "v": {
+              "$ref": "#/$defs/load"
+            }
+          }
+        },
+        {
+          "properties": {
+            "k": {
+              "enum": [
+                "message"
+              ]
+            },
+            "v": {
+              "$ref": "#/$defs/message"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
