@@ -17,7 +17,7 @@ miyano 是一套服务器探针与监控面板。当前已初始化两个项目�
 
 ## 运行 MiyaNoSuzu
 
-在仓库根目录运行 Rust 示例程序。
+探针的常驻上报设计见 [TOML 配置草案](suzu/docs/config.md)和[配置模板](suzu/docs/config.example.toml)。当前程序尚未读取配置。在仓库根目录运行 Rust 示例程序。
 
 ```sh
 cargo run --manifest-path suzu/Cargo.toml

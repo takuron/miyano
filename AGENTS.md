@@ -17,7 +17,7 @@
 | 目录 | 用途 | 优先查看 |
 |---|---|---|
 | 仓库根目录 | 项目说明、协作规范和开发记录 | [README.md](README.md)、[日志脚本](llm_log.py)、[开发日志](llm_log.txt) |
-| [suzu/](suzu/) | Rust 2024 探针，负责采样、签名、上报与重试 | [程序入口](suzu/src/main.rs)、[依赖和包配置](suzu/Cargo.toml) |
+| [suzu/](suzu/) | Rust 2024 探针，负责采样、签名、上报与重试 | [配置草案](suzu/docs/config.md)、[程序入口](suzu/src/main.rs)、[依赖和包配置](suzu/Cargo.toml) |
 | [kagami/](kagami/) | SvelteKit 面板与 Workers 部署单元 | [本地开发与部署](kagami/README.md)、[pnpm 脚本](kagami/package.json)、[适配器](kagami/svelte.config.js)、[Wrangler 配置](kagami/wrangler.jsonc) |
 | [kagami/src/routes/](kagami/src/routes/) | 页面、路由和请求处理 | [页面布局](kagami/src/routes/+layout.svelte)、[首页](kagami/src/routes/+page.svelte)、[服务端加载示例](kagami/src/routes/+page.server.ts) |
 | [kagami/src/lib/](kagami/src/lib/) | 可复用的组件和逻辑 | [库入口](kagami/src/lib/index.ts)，平台绑定类型见 [app.d.ts](kagami/src/app.d.ts) |

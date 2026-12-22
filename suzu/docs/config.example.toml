@@ -1,0 +1,34 @@
+# MiyaNoSuzu 配置草案。复制到 /etc/miyano/suzu.toml，替换所有占位符。
+# 顶层字段写在所有表之前。UUID 取自协议测试向量，部署时换成自己的。
+config_version = 1
+device_uuid = "00112233-4455-4677-8899-aabbccddeeff"
+
+# 本地定时观测，最短 1 秒。汇报到期时如无同刻观测会补采一次。
+sample_interval_secs = 10
+
+[status_file]
+# 默认不读取文件，始终汇报状态 10，无消息。
+enabled = false
+# 启用时必须指定目录。目录下的 status.json 不存在时汇报状态 5。
+# directory = "/run/miyano"
+
+[[boards]]
+name = "primary"
+base_url = "<此 Board 的 HTTPS 父入口>"
+psk_base64 = "<此 Board 为本设备分配的 32 字节密钥的标准 Base64>"
+report_interval_secs = 300
+ack_timeout_secs = 30
+
+# default 只共享 CPU、内存、磁盘、Swap 使用率。all 也会共享状态文件中的消息。
+permissions = "default"
+# 可用 ["response_ms", "message"] 增加授权，用 ["swap.used_pct"] 排除 Swap。
+whitelist = []
+blacklist = []
+
+# 第二个 Board 每 60 秒只报状态。取消以下整段注释并替换占位符即可启用。
+# [[boards]]
+# name = "secondary"
+# base_url = "<另一 Board 的 HTTPS 父入口>"
+# psk_base64 = "<另一份独立密钥的标准 Base64>"
+# report_interval_secs = 60
+# permissions = "none"
