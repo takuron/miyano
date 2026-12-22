@@ -1,6 +1,6 @@
 # MiyaNoSuzu 配置文件草案
 
-[配置模板](config.example.toml) · [状态文件示例](status.example.json) · [传输规范](../../protocol/transport.md) · [Report 负载规范](../../protocol/report.md)
+[首版探针参数](probe.md) · [配置模板](config.example.toml) · [状态文件示例](status.example.json) · [传输规范](../../protocol/transport.md) · [Report 负载规范](../../protocol/report.md)
 
 本文约定 Suzu 如何读取配置并自主上报。当前 [Rust 入口](../src/main.rs) 仍是示例程序，尚未实现配置读取、命令行参数或常驻循环。配置格式独立版本化，沿用 miyano v1 的报文和 ACK，无需修改 Board 协议。
 
@@ -65,15 +65,17 @@ whitelist = ["cpu.used_pct"]
 
 ## 3. 每个 Board 能看到什么
 
-每个 Board 独立计算 **允许的键 =（模板集合 ∪ 白名单）− 黑名单**。白名单可以扩展任意模板，包括 `none`。同一键同时出现在两个名单时不发送。名单只控制 Report 的 `data`，必填的 `version`、`status`、`sampled_at` 和 `data` 始终保留。
+协议不要求双方共享字段白名单。下列设置只控制 Suzu 主动向某个目标披露哪些信息，不限制接收端识别新字段。每个 Board 独立计算 **共享范围 =（模板集合 ∪ 逐项授权）− 排除项**。逐项授权可以扩展任意模板，包括 `none`。同一键同时出现在两个名单时不发送。名单只控制 Report 的 `data`，必填的 `version`、`status`、`sampled_at` 和 `data` 始终保留。
 
 | `permissions` | 两个名单为空时的共享范围 |
 |---|---|
-| `all` | 所有可用的 v1 数据，包括状态文件中的 `message` 和本 Board 的 `response_ms` |
+| `all` | 本机可提供的非 L2 数据，包括状态文件中的 `message` 和本 Board 的 `response_ms`。不自动授权敏感项 |
 | `default` | 仅 `cpu.used_pct`、`mem.used_pct`、`disk.used_pct`、`swap.used_pct`。隐藏具体容量、负载、运行时间、网络、磁盘 I/O、往返耗时和消息 |
 | `none` | 仅汇报状态，发送 `"data":[]`。仍按周期发送并等待 ACK |
 
-名单使用[负载规范](../../protocol/report.md)第 4 节的 26 个键，含 `message`。键名区分大小写，拒绝未知键、通配符和同一名单中的重复项。比如在主面板的 `[[boards]]` 内加入以下配置，最终只共享 CPU、内存、磁盘使用率和可用的上报往返耗时。
+`whitelist` 是可选的本地逐项授权，`blacklist` 用于排除。键名区分大小写，不使用通配符，同一列表内不得重复。无需查询对方的字段目录。本地没有采集能力的键不产生数据。`network.private_ip` 和 `system.hostname` 默认不采集，只有对目标单独授权后才能采集和发送，且禁止公开。`edge.rtt_ms` 仅由 Board 观测。Report 中的同名项会被安全忽略。
+
+比如在主面板的 `[[boards]]` 内加入以下配置，最终只共享 CPU、内存、磁盘使用率和可用的上报往返耗时。
 
 ```toml
 permissions = "default"
@@ -83,11 +85,11 @@ blacklist = ["swap.used_pct", "message"]
 
 - 按所有目标实际需要的并集做本地观测，按目标过滤后再编码。只报状态时可跳过资源指标采集。采集失败或观测窗口不足时省略该项，保留真实零值，不沿用旧值。速率按相邻有效观测的实际经过时间计算。
 - `response_ms` 只取本目标最近一次未重传且收到有效匹配 ACK 的业务往返时间，首次或归属不明时省略。不得使用其他 Board 的耗时或 Ping 延迟。
-- 名单控制直接发送的键。按负载规范第 5 节，Board 仍可用容量数据计算使用率。例如禁止 `mem.used_pct` 却允许 `mem.used_bytes` 和 `mem.total_bytes` 时，面板仍可显示内存使用率。
+- 名单控制直接发送的键。按[字段解释与展示](../../protocol/fields.md)第 5 节，Board 仍可用容量数据计算使用率。例如禁止 `mem.used_pct` 却允许 `mem.used_bytes` 和 `mem.total_bytes` 时，面板仍可显示内存使用率。
 
 ## 4. 服务器状态文件
 
-默认不读取状态文件，始终汇报 `status = 10`，不附带消息。要启用，在顶层标量之后、第一个 `[[boards]]` 之前加入以下配置。
+默认不读取状态文件，始终汇报 `status = 8`，不附带消息。要启用，在顶层标量之后、第一个 `[[boards]]` 之前加入以下配置。
 
 ```toml
 [status_file]
@@ -105,19 +107,19 @@ directory = "/run/miyano"
 **已配置目录，但目录或文件不存在时**，继续按期汇报，使用以下降级状态和固定英文消息，不沿用上次内容。下一轮重新读取，文件恢复后即采用文件中的状态。
 
 ```json
-{"status": 5, "message": "Unable to read server status information."}
+{"status": 4, "message": "Unable to read server status information."}
 ```
 
-所有目标均收到状态 `5`。这条消息与文件中的消息一样，受每个 Board 的权限控制。使用 `default` 模板时，可将 `"message"` 加入 `whitelist` 并确保黑名单未排除它。
+所有目标均收到状态 `4`。这条消息与文件中的消息一样，受每个 Board 的权限控制。使用 `default` 模板时，可将 `"message"` 加入 `whitelist` 并确保黑名单未排除它。
 
 文件为单个 UTF-8 JSON 对象，只有必填的 `status` 和可选的 `message`。例如[维护状态](status.example.json)如下。
 
 ```json
-{"status": 5, "message": "正在维护，部分服务暂时不可用。"}
+{"status": 4, "message": "正在维护，部分服务暂时不可用。"}
 ```
 
-- `status` 必须是整数 `10`（正常）、`5`（降级）或 `0`（离线）。`0` 仍按原周期上报。状态不受指标缺失、断线或 ACK 超时影响。
-- `message` 须满足负载规范第 7 节的全部单行纯文本限制。解码后为 1～512 个 Unicode 标量值，UTF-8 最多 2,048 字节，禁止尖括号、换行及规范列出的控制字符。无消息时省略该字段，不接受空串或 `null`。仅向授权了 `message` 的目标发送，将其放在 `data` 中，键为 `message`。
+- `status` 必须是整数 `0`（离线）、`4`（降级）或 `8`（正常）。`0` 仍按原周期上报。状态不受指标缺失、断线或 ACK 超时影响。
+- `message` 须满足[字段解释与展示](../../protocol/fields.md)第 7 节的全部单行纯文本限制。解码后为 1～512 个 Unicode 标量值，UTF-8 最多 2,048 字节，禁止尖括号、换行及规范列出的控制字符。无消息时省略该字段，不接受空串或 `null`。仅向授权了 `message` 的目标发送，将其放在 `data` 中，键为 `message`。
 - 文件存在但无权读取、JSON 格式错误、键重复、含额外字段或值非法时，记录不含原文的错误，跳过本轮新快照，下轮重新读取，避免误报正常。此前已生成的快照重试时保留原始 JSON 并重新签发。
 
 ## 5. 常驻循环与发送时钟
@@ -150,9 +152,3 @@ directory = "/run/miyano"
 4. 连续 3 次可重试连接失败或连续 2 次 WSS 业务确认超时后，按协议降级到 HTTPS POST，后台恢复 WSS。切换沿用原有次数和期限。`rate` 和 `interval` 使该目标两种通道至少冷却 60 秒，服务端指定更久则从其规定。`interval` 还须丢弃过密样本。不得靠切换通道绕过认证、证书、路由或协议错误。
 
 例如 A = 30 秒，乙在第 0 秒发送后一直没有 ACK。若通道就绪且未限流，第 30 秒重新签发同一快照，第 90 秒优先发送乙的新快照，取消原包的第三次尝试。甲的发送时钟不变。
-
-## 6. 从旧版草案迁移
-
-旧的字符串写法 `status_file = "/run/miyano/status.json"` 改为第 4 节的表，显式启用并只填写目录。原文件名不同的需改为 `status.json`。启用后文件缺失会汇报降级，若希望始终汇报正常，可省略整张表。
-
-上一版尚未发布。原全局 `sample_interval_secs` 的值应移到各 Board 的 `report_interval_secs`，再独立选择本地观测周期。原 `metrics` 列表改为 `permissions = "none"` 加同内容的 `whitelist`。此前只报状态的目标也要显式设为 `none`，否则会启用默认四项使用率。原各目标的固定 `message` 改为全局状态文件提供的同一条消息，只给需要的目标授权。旧版 `metrics` 和 TOML 中的 `message` 不再接受。

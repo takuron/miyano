@@ -7,9 +7,9 @@ device_uuid = "00112233-4455-4677-8899-aabbccddeeff"
 sample_interval_secs = 10
 
 [status_file]
-# 默认不读取文件，始终汇报状态 10，无消息。
+# 默认不读取文件，始终汇报状态 8，无消息。
 enabled = false
-# 启用时必须指定目录。目录下的 status.json 不存在时汇报状态 5。
+# 启用时必须指定目录。目录下的 status.json 不存在时汇报状态 4。
 # directory = "/run/miyano"
 
 [[boards]]
@@ -21,6 +21,7 @@ ack_timeout_secs = 30
 
 # default 只共享 CPU、内存、磁盘、Swap 使用率。all 也会共享状态文件中的消息。
 permissions = "default"
+# all 不自动包含私网地址和主机名。以下只控制本地共享，不用于校验收到的报文。
 # 可用 ["response_ms", "message"] 增加授权，用 ["swap.used_pct"] 排除 Swap。
 whitelist = []
 blacklist = []

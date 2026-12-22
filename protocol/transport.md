@@ -128,7 +128,7 @@ Sec-WebSocket-Accept: cW0HMpChSOllUrDZnf5AIF3ENuY=
 
 | 方向 | WebSocket 消息 | 应用层字节 |
 |---|---|---|
-| Agent → Board | Binary，117 字节 | `report_packet_hex` 解码值，开头 `01 01` |
+| Agent → Board | Binary，116 字节 | `report_packet_hex` 解码值，开头 `01 01` |
 | Board → Agent | Binary，101 字节 | 首次保存成功后发 `ack_packet_hex` 解码值，开头 `01 81` |
 
 每条消息都从版本字节开始，不带 HTTP 头。这里的 101 字节是本例 ACK 的长度，与握手返回的 HTTP 状态码 101 没有关系。后续上报直接重复本节，不再做 Upgrade。
@@ -143,9 +143,9 @@ Sec-WebSocket-Accept: cW0HMpChSOllUrDZnf5AIF3ENuY=
 POST {P}report HTTP/1.1
 Host: {H}
 Content-Type: application/octet-stream
-Content-Length: 117
+Content-Length: 116
 
-<第 9 节 retry_packet_hex 解码出的 117 字节>
+<第 9 节 retry_packet_hex 解码出的 116 字节>
 ```
 
 **Board → Agent，确认已存在**
@@ -183,7 +183,7 @@ WSS 一条完整二进制消息（起始 opcode 0x2）恰好装一个包，底�
 | 26 | N | UTF-8 JSON 对象，无 BOM。N = 总长度 − 58 |
 | 26 + N | 32 | 完整二进制 MAC，不用十六进制文本 |
 
-总长度 60～65,536 字节，含 58 字节固定开销。N 为 2～65,478 字节，按 UTF-8 编码后的字节数计算。长度合格后仍须检查具体载荷。第 9 节的最小 Report 含 59 字节 JSON，整包 117 字节。保留类型 0x02、0x03、0x82 在 v1 不发送、不接受。定义 `signed_bytes` 为从偏移 0 到载荷末尾的原始字节，不含标签。HTTP 正文和 WebSocket 应用消息都是包含标签的完整 `packet`。
+总长度 60～65,536 字节，含 58 字节固定开销。N 为 2～65,478 字节，按 UTF-8 编码后的字节数计算。长度合格后仍须检查具体载荷。第 9 节的示例 Report 含 58 字节 JSON，整包 116 字节。保留类型 0x02、0x03、0x82 在 v1 不发送、不接受。定义 `signed_bytes` 为从偏移 0 到载荷末尾的原始字节，不含标签。HTTP 正文和 WebSocket 应用消息都是包含标签的完整 `packet`。
 
 ```text
 ReportTag = MAC(ASCII("probe/v1/agent-report") ‖ signed_bytes)
@@ -198,10 +198,10 @@ packet    = signed_bytes ‖ tag
 | 0～1 | `01 01` | v1 Report |
 | 2～17 | `00112233445546778899aabbccddeeff` | 一直使用同一个设备 UUID |
 | 18～25 | `000000006553f11e` | 本次签发时间 1700000030 |
-| 26～84 | `{"version":1,"status":10,"sampled_at":1700000000,"data":[]}` | 原始采样时间和数据保持不变，59 字节 |
-| 85～116 | `66346429f37c34afd2579040096371aa05dd84d156d32b77e22bdd199c61da5a` | Report 上下文与前 85 字节的 HMAC |
+| 26～83 | `{"version":1,"status":8,"sampled_at":1700000000,"data":[]}` | 原始采样时间和数据保持不变，58 字节 |
+| 84～115 | `74f2213092a20aa5cef5a48e0a98b2fc748e925e023f4c862f6e46092ab7fc50` | Report 上下文与前 84 字节的 HMAC |
 
-**接收顺序**　先核对总长、版本、方向、UUID 和时间窗，再用原始字节恒定时间验签，之后严格校验 UTF-8、JSON 及字段。禁止将 JSON 重新序列化后验签。拒绝重复键、类型错误、超范围或非有限数字。只解析符合本方向的消息。
+**接收顺序**　先核对总长、版本、方向、UUID 和时间窗，再用原始字节恒定时间验签，之后将载荷交给对应方向的解析器。传输层不读取指标目录或解释键值。禁止将 JSON 重新序列化后验签。拒绝重复键、类型错误、超范围或非有限数字。只解析符合本方向的消息。
 
 **发送顺序**　先将快照编码为固定的 JSON 字节序列。每次实际发送时按表填写头部，原样追加 JSON，计算对应方向的标签，最后追加 32 字节标签。ACK 采用相同步骤，使用 Board 方向的类型和上下文。
 
@@ -209,6 +209,8 @@ packet    = signed_bytes ‖ tag
 |---|---|
 | Report | 按 [Report 负载规范](report.md) 校验。仅含 `version`、`status`、`sampled_at`、`data` 四个必填成员。正整数 sampled_at 不得晚于本包 signed_at。允许 `data: []`，包括离线声明 |
 | ACK | 必填原样回显的整数 `sampled_at` 和字符串 `status`。仅允许 `stored` 或 `ignored`。头部 signed_at 是 Board 本次签发时间。校验 ACK 时不将 sampled_at 与 Board 的 signed_at 比大小，只与待确认的采样时间精确匹配 |
+
+**可选扩展**　WSS 与 HTTPS 采用相同规则。Report 使用[通用封装](report.md)，可传输任意符合结构的条目。Board 可在 ACK 对象中附加可选成员。Suzu 必须先验证覆盖所有成员的原始报文、JSON 结构及重复成员，再忽略不认识的附加成员，按原规则核对 `sampled_at` 和 `status`。不得因附加成员改变重试、授权或采集行为。未知 ACK 状态、未知包类型及未知版本仍不接受。
 
 **ACK 示例**　假设 Agent 在 1700000000 采样。以下两个示例分别是首次写入和重复提交时的 ACK 载荷，每次只发送其中一个对象。ACK 不套 Report 的版本和指标结构。
 
@@ -227,7 +229,7 @@ packet    = signed_bytes ‖ tag
 Board 按以下顺序裁决。丢弃表示停止处理，不排队、不保存指标、不刷新在线时间、不返回成功 ACK。若连接可写，按第 8 节返回失败状态或关闭连接。已提交但回执丢失的快照通过重传处理。
 
 1. **入口筛选。** 核对路径、方法、Upgrade、媒体类型和长度。声明超长立即终止，未知长度在累计超限时停止。非法握手不升级。按来源限制明显的连接洪泛。未经验证的 UUID 不得消耗该设备的业务配额。
-2. **逐包验证。** 按第 5 节检查每条完整消息。前一条尚在处理时再收到同连接 Report，丢弃后者并按超速关闭。连接关闭不表示前一条已回滚。
+2. **逐包验证。** 按第 5 节检查每条完整消息，交由[封装层](report.md)和[业务层](fields.md)处理。业务层跳过的条目不影响报告的正常裁决。前一条尚在处理时再收到同连接 Report，丢弃后者并按超速关闭。连接关闭不表示前一条已回滚。
 3. **统计包数。** 以 Board 收齐完整包的时间 t 计，按 UUID 跨实例合并 WSS 和 POST。在区间 `(t − 60 s, t]` 内只允许前 3 个通过验签和格式校验的 Report 进入采样判定。重发、旧包和过密采样均占名额。第 4 个及后续超额包丢弃，按 rate 处理。超额包不追加计数、不延长窗口。恰好 60 秒前的包已移出窗口。
 4. **判定采样。** 设 s 为本次 sampled_at，L 为该 UUID 最近存入的 sampled_at，执行下表。并发请求必须按同一顺序裁决，不能因切换连接而重复写入。
 5. **确认结果。** 只在确认处理结果后发送 ACK。WSS 在原连接返回一个二进制 ACK。POST 返回 200 和一个二进制 ACK。ACK 头使用设备 UUID 和 Board 当前时间，载荷始终回显请求中的 s，包括迟到包。
@@ -305,8 +307,8 @@ psk_base64 = AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
 uuid = 00112233-4455-4677-8899-aabbccddeeff
 signed_at = 1700000000
 upgrade_signature = yKKRlc_537eMWaY4lRuDFQdRo9C2ExciFsIe3Wz1WgA
-report_payload = {"version":1,"status":10,"sampled_at":1700000000,"data":[]}
-report_tag_hex = 24d998019fd16e1d47b305499d5ce65594b5d0f3629aaff1fdb1efecc0086412
+report_payload = {"version":1,"status":8,"sampled_at":1700000000,"data":[]}
+report_tag_hex = 2c71ea21dae53a27bd796d957df591a9ad19c191dd09641ca77460dcc1e70b10
 ack_payload = {"sampled_at":1700000000,"status":"stored"}
 ack_tag_hex = 4043a4ea52640bef7ec6d6ac9f70b6406f9570e677f3bee4f6ed3f47b14d06d2
 ```
@@ -314,9 +316,9 @@ ack_tag_hex = 4043a4ea52640bef7ec6d6ac9f70b6406f9570e677f3bee4f6ed3f47b14d06d2
 **完整报文**　下列每行等号右侧为一个包的十六进制展示，不含 HTTP 或 WebSocket 外层。前两包在 t = 0 发出。后两包模拟原 ACK 丢失后于 t = 30 重签重发，并收到 ignored。后两包的 signed_at 都是 1700000030，sampled_at 仍为 1700000000。
 
 ```text
-report_packet_hex = 010100112233445546778899aabbccddeeff000000006553f1007b2276657273696f6e223a312c22737461747573223a31302c2273616d706c65645f6174223a313730303030303030302c2264617461223a5b5d7d24d998019fd16e1d47b305499d5ce65594b5d0f3629aaff1fdb1efecc0086412
+report_packet_hex = 010100112233445546778899aabbccddeeff000000006553f1007b2276657273696f6e223a312c22737461747573223a382c2273616d706c65645f6174223a313730303030303030302c2264617461223a5b5d7d2c71ea21dae53a27bd796d957df591a9ad19c191dd09641ca77460dcc1e70b10
 ack_packet_hex = 018100112233445546778899aabbccddeeff000000006553f1007b2273616d706c65645f6174223a313730303030303030302c22737461747573223a2273746f726564227d4043a4ea52640bef7ec6d6ac9f70b6406f9570e677f3bee4f6ed3f47b14d06d2
-retry_packet_hex = 010100112233445546778899aabbccddeeff000000006553f11e7b2276657273696f6e223a312c22737461747573223a31302c2273616d706c65645f6174223a313730303030303030302c2264617461223a5b5d7d66346429f37c34afd2579040096371aa05dd84d156d32b77e22bdd199c61da5a
+retry_packet_hex = 010100112233445546778899aabbccddeeff000000006553f11e7b2276657273696f6e223a312c22737461747573223a382c2273616d706c65645f6174223a313730303030303030302c2264617461223a5b5d7d74f2213092a20aa5cef5a48e0a98b2fc748e925e023f4c862f6e46092ab7fc50
 ignored_packet_hex = 018100112233445546778899aabbccddeeff000000006553f11e7b2273616d706c65645f6174223a313730303030303030302c22737461747573223a2269676e6f726564227d94f6b2a2975f83e718f7f0184e63f0805a6c6ccc290e09fa61e12eb9ade93c13
 ```
 
@@ -334,8 +336,9 @@ ignored_packet_hex = 018100112233445546778899aabbccddeeff000000006553f11e7b22736
 | 同一 UUID 的有效包在 0、15、30、45 秒到达 | 前 3 个进入采样判定，第 4 个丢弃。第 60 秒时第 0 秒的包已移出统计窗口 |
 | 同 UUID 两条通道并发提交同一样本，剩余至少两个名额 | 只写一次，一个 stored，另一个 ignored |
 | 无匹配 ACK，T = 300，通道就绪且未限流 | 在 0、30、90 秒发送同一快照，第 120 秒停止等待 |
+| 合法 Report 同时含已知和未知指标，匹配的签名 ACK 含附加成员 | 按正常业务规则处理已知项和确认，未知扩展不影响结果。篡改扩展字节后原签名失效 |
 | ACK 的 UUID 或 sampled_at 不匹配 | 当前待确认快照不能被清除 |
-| Report 带合法 MAC，但 JSON 为旧版 `{"sampled_at":1700000000,"cpu":12.5}` | HTTP 400 或 Close 1007，不消耗设备业务配额 |
+| Report 带合法 MAC，但 JSON 缺少必填成员 `data` | HTTP 400 或 Close 1007，不消耗设备业务配额 |
 | 已有快照含指标和消息，60 秒后提交合法空数组快照 | 返回 stored，之前的指标和消息不再作为当前值展示 |
 | 提交早于当前快照的副本，随后收到该副本的 ACK | ignored 回显副本的 sampled_at，不能结束对更新采样的等待 |
 

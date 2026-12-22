@@ -1,0 +1,760 @@
+{
+  "profile": "miyano-suzu-first-release",
+  "registry_revision": 4,
+  "wire_value_type": "string",
+  "summary": {
+    "total": 69,
+    "by_level": {
+      "L0": 10,
+      "L1": 57,
+      "L2": 2
+    },
+    "board_only": 1,
+    "combined_total": 70,
+    "by_group": {
+      "状态与公告": 2,
+      "操作系统与内核": 4,
+      "主机身份与时间": 2,
+      "探针自身": 8,
+      "处理器": 10,
+      "调度与负载": 3,
+      "物理内存": 6,
+      "交换空间": 6,
+      "资源压力": 3,
+      "存储空间与IO": 10,
+      "主机网络计数": 10,
+      "网络身份与配置": 1,
+      "资源控制组": 4
+    }
+  },
+  "rules": [
+    "按 Linux VPS 或物理机优先筛选。仅采集当前权限和命名空间内可见的信息。无需外部查询、云厂商 API、扫描服务端口或提升权限。其他系统有同口径本地接口时可适配。",
+    "所有字段可选。Agent 的采集和上报、Board 的公开展示分别授权。私有字段默认不采集、不发送，禁止公开。L1 默认不公开，message 仅供运营者发布单行纯文本公告。",
+    "Suzu 计划采集 69 项。Board 安全忽略未知键和 Board 专属键，不解析其值，不报错，也不覆盖本地观测。",
+    "上报仍使用字符串 k、v。计数、非负数、百分比、负载三元组和单行纯文本按字段定义转换。bool01 只允许字符串 0 或 1，privateIP 为本表限定的单个私网地址。本机无读数或无权采集时省略。真实零值照常发送。",
+    "每轮尽量复用同一批本机读取结果。静态信息可在启动和配置刷新时读并缓存，获准共享的静态项仍随每次完整快照发送。不得只在连接建立时发送一次。",
+    "速率和 CPU 时间比例用两次有效观测及单调时钟。首次、计数器倒退、统计范围变化或分母非正时跳过受影响的派生值。CPU 分母为 user、nice、system、idle、iowait、irq、softirq、steal 增量之和，不重复叠加 guest。",
+    "Linux 内存表标注 kB 的计数乘 1024。网络方向以主机为准，沿用相同网卡集合并去重。优先使用网卡独立统计项。丢弃计数不能直接当作端到端丢包率。",
+    "cgroup 只报告探针所处目标组的显式限制。若探针仅运行在独立服务组，不应把该组上限当作整台 VPS 的规格。系统级和容器级数字分开展示。",
+    "公网出口地址可由 Board 从可信请求上下文观察，代理或 NAT 环境下仅代表可见出口。流量套餐、余额、续费、归属地等交给管理员配置或独立数据源。",
+    "agent.interval_s 取目标 Board 的 report_interval_secs。agent.heartbeat_rtt_ms 和 response_ms 各自按目标维护。"
+  ],
+  "entries": [
+    {
+      "id": "response_ms",
+      "group": "状态与公告",
+      "label": "业务上报往返耗时",
+      "level": "L0",
+      "kind": "ms",
+      "value_format": "measure",
+      "source_hint": "Report 与验签通过的 ACK",
+      "note": "用单调时钟测量从开始提交到收到并验证对应 stored 或 ignored ACK 的耗时，包含 Board 处理时间。仅取未重传且匹配明确的最近成功样本，写入下一份新快照。",
+      "measured_by": "agent",
+      "transport": "WSS 和 HTTPS"
+    },
+    {
+      "id": "message",
+      "group": "状态与公告",
+      "label": "服务器对外状态公告",
+      "level": "L1",
+      "kind": "text",
+      "value_format": "plainText",
+      "source_hint": "运营者配置",
+      "note": "L1 对外公告。须显式批准公开，禁止填入日志或异常。"
+    },
+    {
+      "id": "os.family",
+      "group": "操作系统与内核",
+      "label": "系统家族",
+      "level": "L0",
+      "kind": "enum",
+      "value_format": "plainText",
+      "source_hint": "本机系统 API",
+      "note": "系统家族，建议 linux、windows、macos、freebsd 等小写名称。"
+    },
+    {
+      "id": "os.name",
+      "group": "操作系统与内核",
+      "label": "发行版名称",
+      "level": "L1",
+      "kind": "text",
+      "value_format": "plainText",
+      "source_hint": "os-release",
+      "note": "NAME，展示发行版名称。"
+    },
+    {
+      "id": "os.version",
+      "group": "操作系统与内核",
+      "label": "发行版版本",
+      "level": "L1",
+      "kind": "text",
+      "value_format": "plainText",
+      "source_hint": "os-release",
+      "note": "VERSION_ID 原文，不能转成浮点数。"
+    },
+    {
+      "id": "os.kernel",
+      "group": "操作系统与内核",
+      "label": "内核发行版本",
+      "level": "L1",
+      "kind": "text",
+      "value_format": "plainText",
+      "source_hint": "uname.release",
+      "note": "内核发行版本，禁止附加完整构建日志或主机名。"
+    },
+    {
+      "id": "uptime_s",
+      "group": "主机身份与时间",
+      "label": "系统启动后经过时长",
+      "level": "L1",
+      "kind": "s",
+      "value_format": "count",
+      "source_hint": "系统启动时钟",
+      "note": "系统本次启动后的整秒数，与探针进程运行时长分开。"
+    },
+    {
+      "id": "system.hostname",
+      "group": "主机身份与时间",
+      "label": "主机名",
+      "level": "L2",
+      "kind": "text",
+      "value_format": "plainText",
+      "source_hint": "本机主机名 API",
+      "note": "仅本机配置的名称，不请求 DNS，不拼接域后缀。"
+    },
+    {
+      "id": "agent.healthy",
+      "group": "探针自身",
+      "label": "探针自检通过",
+      "level": "L0",
+      "kind": "bool",
+      "value_format": "bool01",
+      "source_hint": "本轮自检",
+      "note": "核心采集循环与编码自检通过为 1，明确失败为 0。禁用、无权限或不支持的可选项不触发失败。"
+    },
+    {
+      "id": "agent.heartbeat_rtt_ms",
+      "group": "探针自身",
+      "label": "WebSocket 心跳 RTT",
+      "level": "L0",
+      "kind": "ms",
+      "measured_by": "agent",
+      "transport": "仅 WSS",
+      "source_hint": "原生 Ping 与匹配的 Pong",
+      "note": "复用每 30 秒一次的既有心跳。以单调时钟测量从发送 Ping 到收到同连接同计数器 Pong 的耗时。下份新快照取最近有效值。超时或重连后清空，HTTPS 新快照省略。",
+      "proposed_value_type": "measure",
+      "value_format": "measure"
+    },
+    {
+      "id": "agent.version",
+      "group": "探针自身",
+      "label": "软件版本",
+      "level": "L1",
+      "kind": "text",
+      "value_format": "plainText",
+      "source_hint": "编译元数据",
+      "note": "软件发布版本，不附构建机路径。"
+    },
+    {
+      "id": "agent.uptime_s",
+      "group": "探针自身",
+      "label": "进程运行时长",
+      "level": "L1",
+      "kind": "s",
+      "value_format": "count",
+      "source_hint": "进程单调时钟",
+      "note": "本进程启动后的整秒数。"
+    },
+    {
+      "id": "agent.interval_s",
+      "group": "探针自身",
+      "label": "采样周期",
+      "level": "L1",
+      "kind": "s",
+      "value_format": "count",
+      "source_hint": "生效配置",
+      "note": "本目标 report_interval_secs，至少 60 秒。不计重试和心跳。"
+    },
+    {
+      "id": "agent.collection_ms",
+      "group": "探针自身",
+      "label": "本轮采集耗时",
+      "level": "L1",
+      "kind": "ms",
+      "value_format": "measure",
+      "source_hint": "进程单调时钟",
+      "note": "从开始采集到形成指标集的耗时，不包含发送和等待 ACK。"
+    },
+    {
+      "id": "agent.rss_bytes",
+      "group": "探针自身",
+      "label": "常驻内存",
+      "level": "L1",
+      "kind": "B",
+      "value_format": "count",
+      "source_hint": "/proc/self/status · VmRSS",
+      "note": "自身常驻内存估计值，转换为字节。"
+    },
+    {
+      "id": "agent.threads",
+      "group": "探针自身",
+      "label": "线程数",
+      "level": "L1",
+      "kind": "n",
+      "value_format": "count",
+      "source_hint": "/proc/self/status · Threads",
+      "note": "自身的操作系统线程数，不含异步任务计数。"
+    },
+    {
+      "id": "cpu.used_pct",
+      "group": "处理器",
+      "label": "整机CPU使用率",
+      "level": "L0",
+      "kind": "pct",
+      "value_format": "percent",
+      "source_hint": "/proc/stat",
+      "note": "相邻观测间全部逻辑 CPU 的平均忙碌率，按总处理能力归一到 0～100%。"
+    },
+    {
+      "id": "cpu.arch",
+      "group": "处理器",
+      "label": "处理器架构",
+      "level": "L0",
+      "kind": "enum",
+      "value_format": "plainText",
+      "source_hint": "uname.machine",
+      "note": "操作系统报告的机器架构。区分 Agent 编译目标。"
+    },
+    {
+      "id": "cpu.model",
+      "group": "处理器",
+      "label": "型号",
+      "level": "L1",
+      "kind": "text",
+      "value_format": "plainText",
+      "source_hint": "/proc/cpuinfo",
+      "note": "可见处理器的型号名称。型号不一致且无法给出单一名称时省略。"
+    },
+    {
+      "id": "cpu.cores",
+      "group": "处理器",
+      "label": "物理核心数",
+      "level": "L1",
+      "kind": "n",
+      "value_format": "count",
+      "source_hint": "CPU 拓扑",
+      "note": "对在线处理器的物理插槽、核心 ID 组合去重。仅在拓扑可信时提供，虚拟机内仅代表客户机可见拓扑。"
+    },
+    {
+      "id": "cpu.online_threads",
+      "group": "处理器",
+      "label": "在线逻辑处理器数",
+      "level": "L1",
+      "kind": "n",
+      "value_format": "count",
+      "source_hint": "系统在线 CPU 列表",
+      "note": "在线逻辑处理器数量。容器 CPU 时间配额单独展示。"
+    },
+    {
+      "id": "cpu.user_pct",
+      "group": "处理器",
+      "label": "用户态时间占比",
+      "level": "L1",
+      "kind": "pct",
+      "value_format": "percent",
+      "source_hint": "/proc/stat · cpu",
+      "note": "用户态，直接取 user 项，含 guest，不加 nice。按相邻有效采样差值计算。"
+    },
+    {
+      "id": "cpu.system_pct",
+      "group": "处理器",
+      "label": "内核态时间占比",
+      "level": "L1",
+      "kind": "pct",
+      "value_format": "percent",
+      "source_hint": "/proc/stat · cpu",
+      "note": "内核态，仅 system 项。按相邻有效采样差值计算。"
+    },
+    {
+      "id": "cpu.iowait_pct",
+      "group": "处理器",
+      "label": "等待IO占比",
+      "level": "L1",
+      "kind": "pct",
+      "value_format": "percent",
+      "source_hint": "/proc/stat · cpu",
+      "note": "IO 等待的近似指标，不等同于磁盘忙碌率。按相邻有效采样差值计算。"
+    },
+    {
+      "id": "cpu.steal_pct",
+      "group": "处理器",
+      "label": "被宿主机占用时间比例",
+      "level": "L1",
+      "kind": "pct",
+      "value_format": "percent",
+      "source_hint": "/proc/stat · cpu",
+      "note": "虚拟 CPU 被宿主机占用的时间比例。按相邻有效采样差值计算。"
+    },
+    {
+      "id": "cpu.context_switches_per_s",
+      "group": "处理器",
+      "label": "上下文切换速率",
+      "level": "L1",
+      "kind": "rate",
+      "value_format": "measure",
+      "source_hint": "/proc/stat · ctxt",
+      "note": "上下文切换增量除以真实经过秒数。"
+    },
+    {
+      "id": "load.avg",
+      "group": "调度与负载",
+      "label": "最近1、5、15分钟平均负载",
+      "level": "L1",
+      "kind": "triple",
+      "value_format": "load",
+      "source_hint": "/proc/loadavg",
+      "note": "按 1、5、15 分钟顺序给出原始负载，不按核数归一。"
+    },
+    {
+      "id": "load.running_tasks",
+      "group": "调度与负载",
+      "label": "可运行任务数",
+      "level": "L1",
+      "kind": "n",
+      "value_format": "count",
+      "source_hint": "/proc/stat · procs_running",
+      "note": "瞬时可运行任务数，非窗口均值。"
+    },
+    {
+      "id": "load.blocked_tasks",
+      "group": "调度与负载",
+      "label": "阻塞任务数",
+      "level": "L1",
+      "kind": "n",
+      "value_format": "count",
+      "source_hint": "/proc/stat · procs_blocked",
+      "note": "瞬时等待 IO 的阻塞任务数。"
+    },
+    {
+      "id": "mem.used_pct",
+      "group": "物理内存",
+      "label": "内存使用率",
+      "level": "L0",
+      "kind": "pct",
+      "value_format": "percent",
+      "source_hint": "/proc/meminfo",
+      "note": "100 × 已用字节 / 总字节。总量为零时省略使用率。"
+    },
+    {
+      "id": "mem.used_bytes",
+      "group": "物理内存",
+      "label": "已用",
+      "level": "L1",
+      "kind": "B",
+      "value_format": "count",
+      "source_hint": "/proc/meminfo",
+      "note": "MemTotal 减 MemAvailable，转换为字节。"
+    },
+    {
+      "id": "mem.available_bytes",
+      "group": "物理内存",
+      "label": "可用",
+      "level": "L1",
+      "kind": "B",
+      "value_format": "count",
+      "source_hint": "/proc/meminfo",
+      "note": "MemAvailable，系统估计可供应用使用的内存。"
+    },
+    {
+      "id": "mem.total_bytes",
+      "group": "物理内存",
+      "label": "总量",
+      "level": "L1",
+      "kind": "B",
+      "value_format": "count",
+      "source_hint": "/proc/meminfo",
+      "note": "MemTotal，转换为字节。"
+    },
+    {
+      "id": "mem.cached_bytes",
+      "group": "物理内存",
+      "label": "页缓存",
+      "level": "L1",
+      "kind": "B",
+      "value_format": "count",
+      "source_hint": "/proc/meminfo · Cached",
+      "note": "仅取 Cached，转换为字节，不叠加 Buffers 或 SReclaimable。"
+    },
+    {
+      "id": "mem.dirty_bytes",
+      "group": "物理内存",
+      "label": "待写回",
+      "level": "L1",
+      "kind": "B",
+      "value_format": "count",
+      "source_hint": "/proc/meminfo · Dirty",
+      "note": "尚未写回的内存字节。"
+    },
+    {
+      "id": "swap.used_pct",
+      "group": "交换空间",
+      "label": "交换空间使用率",
+      "level": "L0",
+      "kind": "pct",
+      "value_format": "percent",
+      "source_hint": "/proc/meminfo",
+      "note": "100 × 已用字节 / 总字节。总量为零时省略使用率。"
+    },
+    {
+      "id": "swap.used_bytes",
+      "group": "交换空间",
+      "label": "已用",
+      "level": "L1",
+      "kind": "B",
+      "value_format": "count",
+      "source_hint": "/proc/meminfo",
+      "note": "SwapTotal 减 SwapFree，转换为字节。"
+    },
+    {
+      "id": "swap.available_bytes",
+      "group": "交换空间",
+      "label": "可用",
+      "level": "L1",
+      "kind": "B",
+      "value_format": "count",
+      "source_hint": "/proc/meminfo",
+      "note": "SwapFree，转换为字节。"
+    },
+    {
+      "id": "swap.total_bytes",
+      "group": "交换空间",
+      "label": "总量",
+      "level": "L1",
+      "kind": "B",
+      "value_format": "count",
+      "source_hint": "/proc/meminfo",
+      "note": "SwapTotal，零表示不可用。"
+    },
+    {
+      "id": "swap.in_bytes_per_s",
+      "group": "交换空间",
+      "label": "换入速率",
+      "level": "L1",
+      "kind": "Bps",
+      "value_format": "measure",
+      "source_hint": "/proc/vmstat · pswpin",
+      "note": "页数增量 × 本机页大小 / 经过秒数。缺少前次采样则省略。"
+    },
+    {
+      "id": "swap.out_bytes_per_s",
+      "group": "交换空间",
+      "label": "换出速率",
+      "level": "L1",
+      "kind": "Bps",
+      "value_format": "measure",
+      "source_hint": "/proc/vmstat · pswpout",
+      "note": "页数增量 × 本机页大小 / 经过秒数。缺少前次采样则省略。"
+    },
+    {
+      "id": "pressure.cpu_some_pct",
+      "group": "资源压力",
+      "label": "CPU部分任务停顿比例",
+      "level": "L1",
+      "kind": "pct",
+      "value_format": "percent",
+      "source_hint": "/proc/pressure/cpu",
+      "note": "使用 some 行的 avg300，固定 300 秒窗口。值已为百分比。"
+    },
+    {
+      "id": "pressure.mem_some_pct",
+      "group": "资源压力",
+      "label": "内存部分任务停顿比例",
+      "level": "L1",
+      "kind": "pct",
+      "value_format": "percent",
+      "source_hint": "/proc/pressure/memory",
+      "note": "使用 some 行的 avg300，固定 300 秒窗口。值已为百分比。"
+    },
+    {
+      "id": "pressure.io_some_pct",
+      "group": "资源压力",
+      "label": "IO部分任务停顿比例",
+      "level": "L1",
+      "kind": "pct",
+      "value_format": "percent",
+      "source_hint": "/proc/pressure/io",
+      "note": "使用 some 行的 avg300，固定 300 秒窗口。值已为百分比。"
+    },
+    {
+      "id": "disk.used_pct",
+      "group": "存储空间与IO",
+      "label": "磁盘容量使用率",
+      "level": "L0",
+      "kind": "pct",
+      "value_format": "percent",
+      "source_hint": "文件系统容量",
+      "note": "100 × 已用字节 / 总字节。总量为零时省略使用率。"
+    },
+    {
+      "id": "disk.inode_used_pct",
+      "group": "存储空间与IO",
+      "label": "索引节点使用率",
+      "level": "L0",
+      "kind": "pct",
+      "value_format": "percent",
+      "source_hint": "statvfs",
+      "note": "按已选本地文件系统去重，取可计算挂载点中的最高使用率。100 × (f_files − f_ffree) / f_files。总数为零或无有效计量时跳过该挂载点。"
+    },
+    {
+      "id": "disk.used_bytes",
+      "group": "存储空间与IO",
+      "label": "已用",
+      "level": "L1",
+      "kind": "B",
+      "value_format": "count",
+      "source_hint": "文件系统容量",
+      "note": "汇总选定并去重的文件系统已用空间。"
+    },
+    {
+      "id": "disk.available_bytes",
+      "group": "存储空间与IO",
+      "label": "可用",
+      "level": "L1",
+      "kind": "B",
+      "value_format": "count",
+      "source_hint": "文件系统容量",
+      "note": "汇总同一文件系统集合中当前权限可用的字节数。"
+    },
+    {
+      "id": "disk.total_bytes",
+      "group": "存储空间与IO",
+      "label": "总量",
+      "level": "L1",
+      "kind": "B",
+      "value_format": "count",
+      "source_hint": "文件系统容量",
+      "note": "已用与可用之和，可能不含保留空间。"
+    },
+    {
+      "id": "disk.read_bytes_per_s",
+      "group": "存储空间与IO",
+      "label": "读取速度",
+      "level": "L1",
+      "kind": "Bps",
+      "value_format": "measure",
+      "source_hint": "/proc/diskstats",
+      "note": "读字节增量除以实际经过秒数。"
+    },
+    {
+      "id": "disk.write_bytes_per_s",
+      "group": "存储空间与IO",
+      "label": "写入速度",
+      "level": "L1",
+      "kind": "Bps",
+      "value_format": "measure",
+      "source_hint": "/proc/diskstats",
+      "note": "写字节增量除以实际经过秒数。"
+    },
+    {
+      "id": "disk.read_iops",
+      "group": "存储空间与IO",
+      "label": "读操作速率",
+      "level": "L1",
+      "kind": "iops",
+      "value_format": "measure",
+      "source_hint": "/proc/diskstats",
+      "note": "完成的读请求数增量除以实际经过秒数。"
+    },
+    {
+      "id": "disk.write_iops",
+      "group": "存储空间与IO",
+      "label": "写操作速率",
+      "level": "L1",
+      "kind": "iops",
+      "value_format": "measure",
+      "source_hint": "/proc/diskstats",
+      "note": "完成的写请求数增量除以实际经过秒数。"
+    },
+    {
+      "id": "disk.await_ms",
+      "group": "存储空间与IO",
+      "label": "平均IO耗时",
+      "level": "L1",
+      "kind": "ms",
+      "value_format": "measure",
+      "source_hint": "/proc/diskstats",
+      "note": "窗口内读写请求耗时总和除以完成数，含排队和服务时间。无完成请求时省略。"
+    },
+    {
+      "id": "net.tx_bytes_per_s",
+      "group": "主机网络计数",
+      "label": "上行字节速率",
+      "level": "L1",
+      "kind": "Bps",
+      "value_format": "measure",
+      "source_hint": "网卡计数器",
+      "note": "同一网卡集合发送字节增量除以实际经过秒数。"
+    },
+    {
+      "id": "net.rx_bytes_per_s",
+      "group": "主机网络计数",
+      "label": "下行字节速率",
+      "level": "L1",
+      "kind": "Bps",
+      "value_format": "measure",
+      "source_hint": "网卡计数器",
+      "note": "同一网卡集合接收字节增量除以实际经过秒数。"
+    },
+    {
+      "id": "net.tx_bytes",
+      "group": "主机网络计数",
+      "label": "累计上行字节",
+      "level": "L1",
+      "kind": "B",
+      "value_format": "count",
+      "source_hint": "网卡计数器",
+      "note": "所选网卡当前计数周期内累计发送字节。重启或重置后可降低，不能跨快照相加。"
+    },
+    {
+      "id": "net.rx_bytes",
+      "group": "主机网络计数",
+      "label": "累计下行字节",
+      "level": "L1",
+      "kind": "B",
+      "value_format": "count",
+      "source_hint": "网卡计数器",
+      "note": "所选网卡当前计数周期内累计接收字节。重启或重置后可降低，不能跨快照相加。"
+    },
+    {
+      "id": "net.tx_packets_per_s",
+      "group": "主机网络计数",
+      "label": "发包速率",
+      "level": "L1",
+      "kind": "rate",
+      "value_format": "measure",
+      "source_hint": "网卡统计 · tx_packets",
+      "note": "发送包数增量除以真实经过秒数。"
+    },
+    {
+      "id": "net.rx_packets_per_s",
+      "group": "主机网络计数",
+      "label": "收包速率",
+      "level": "L1",
+      "kind": "rate",
+      "value_format": "measure",
+      "source_hint": "网卡统计 · rx_packets",
+      "note": "接收包数增量除以真实经过秒数。"
+    },
+    {
+      "id": "net.tx_errors",
+      "group": "主机网络计数",
+      "label": "发送错误",
+      "level": "L1",
+      "kind": "n",
+      "value_format": "count",
+      "source_hint": "网卡统计 · tx_errors",
+      "note": "发送错误累计数。"
+    },
+    {
+      "id": "net.rx_errors",
+      "group": "主机网络计数",
+      "label": "接收错误",
+      "level": "L1",
+      "kind": "n",
+      "value_format": "count",
+      "source_hint": "网卡统计 · rx_errors",
+      "note": "接收错误累计数。"
+    },
+    {
+      "id": "net.tx_dropped",
+      "group": "主机网络计数",
+      "label": "发送丢包",
+      "level": "L1",
+      "kind": "n",
+      "value_format": "count",
+      "source_hint": "网卡统计 · tx_dropped",
+      "note": "发送丢弃累计数。使用独立计数器，不混入其他丢失计数。"
+    },
+    {
+      "id": "net.rx_dropped",
+      "group": "主机网络计数",
+      "label": "接收丢包",
+      "level": "L1",
+      "kind": "n",
+      "value_format": "count",
+      "source_hint": "网卡统计 · rx_dropped",
+      "note": "接收丢弃累计数。使用独立计数器，不混入其他丢失计数。"
+    },
+    {
+      "id": "network.private_ip",
+      "group": "网络身份与配置",
+      "label": "主要私网地址",
+      "level": "L2",
+      "kind": "ip",
+      "value_format": "privateIP",
+      "source_hint": "本机接口地址",
+      "note": "只接受单个 RFC 1918 IPv4 或 IPv6 ULA 地址。优先使用显式选定的接口或地址。候选不唯一且未指定时省略。不带掩码、端口和接口名。"
+    },
+    {
+      "id": "cgroup.cpu_limit_cores",
+      "group": "资源控制组",
+      "label": "配额折合核心数",
+      "level": "L1",
+      "kind": "num",
+      "value_format": "measure",
+      "source_hint": "cgroup v2 · cpu.max",
+      "note": "当前组 quota / period，允许小数。max 时省略。"
+    },
+    {
+      "id": "cgroup.mem_limit_bytes",
+      "group": "资源控制组",
+      "label": "内存上限",
+      "level": "L1",
+      "kind": "B",
+      "value_format": "count",
+      "source_hint": "cgroup v2 · memory.max",
+      "note": "当前组显式内存上限，max 时省略。"
+    },
+    {
+      "id": "cgroup.mem_used_bytes",
+      "group": "资源控制组",
+      "label": "内存已用",
+      "level": "L1",
+      "kind": "B",
+      "value_format": "count",
+      "source_hint": "cgroup v2 · memory.current",
+      "note": "当前组内存计费量，可能含文件缓存，与主机已用量独立。"
+    },
+    {
+      "id": "cgroup.mem_used_pct",
+      "group": "资源控制组",
+      "label": "内存占限额比例",
+      "level": "L1",
+      "kind": "pct",
+      "value_format": "percent",
+      "source_hint": "同组 current 和 max",
+      "note": "100 × current / max。无有限正上限或结果超过 100 时省略该百分比，保留允许发送的原始值。"
+    }
+  ],
+  "board_fields": [
+    {
+      "id": "edge.rtt_ms",
+      "group": "状态与公告",
+      "label": "Cloudflare 接入 RTT",
+      "level": "L0",
+      "kind": "ms",
+      "measured_by": "board",
+      "transport": "HTTPS 请求或 WSS 握手",
+      "source_hint": "request.cf.clientTcpRtt ?? request.cf.clientQuicRtt",
+      "note": "Cloudflare 看到的连接对端与接入节点之间的平滑 RTT。HTTPS 每次请求可读取。WSS 仅在 Upgrade 时读取并标注握手时间，不能按每条 Report 刷新。",
+      "storage_type": "number",
+      "on_agent_report": "ignore"
+    }
+  ],
+  "latency_rules": [
+    "三个字段均为 L0，单位为毫秒，值须有限且非负。未测到时省略，保留真实零值。不要互相填补，也不要用两台主机的系统时间相减。",
+    "只在生成新快照时填充 Agent 的结果。重传和切换通道重试时必须保持原始 JSON 不变。Board 观测独立存储，不改写签名载荷。",
+    "edge.rtt_ms 缺失时视为未知。中间代理可能是 Cloudflare 看到的连接对端。握手 RTT 应标示为建连时观测，不能代表后续业务耗时。",
+    "展示接入延迟时，WSS 优先显示当前连接的心跳 RTT，HTTPS 使用本次接入 RTT。业务上报耗时单独展示。三者都不代表面板访客到服务器的延迟。"
+  ]
+}

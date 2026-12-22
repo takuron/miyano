@@ -17,7 +17,7 @@
 | 目录 | 用途 | 优先查看 |
 |---|---|---|
 | 仓库根目录 | 项目说明、协作规范和开发记录 | [README.md](README.md)、[日志脚本](llm_log.py)、[开发日志](llm_log.txt) |
-| [suzu/](suzu/) | Rust 2024 探针，负责采样、签名、上报与重试 | [配置草案](suzu/docs/config.md)、[程序入口](suzu/src/main.rs)、[依赖和包配置](suzu/Cargo.toml) |
+| [suzu/](suzu/) | Rust 2024 探针，负责采样、签名、上报与重试 | [首版探针参数](suzu/docs/probe.md)、[配置草案](suzu/docs/config.md)、[程序入口](suzu/src/main.rs)、[依赖和包配置](suzu/Cargo.toml) |
 | [kagami/](kagami/) | SvelteKit 面板与 Workers 部署单元 | [本地开发与部署](kagami/README.md)、[pnpm 脚本](kagami/package.json)、[适配器](kagami/svelte.config.js)、[Wrangler 配置](kagami/wrangler.jsonc) |
 | [kagami/src/routes/](kagami/src/routes/) | 页面、路由和请求处理 | [页面布局](kagami/src/routes/+layout.svelte)、[首页](kagami/src/routes/+page.svelte)、[服务端加载示例](kagami/src/routes/+page.server.ts) |
 | [kagami/src/lib/](kagami/src/lib/) | 可复用的组件和逻辑 | [库入口](kagami/src/lib/index.ts)，平台绑定类型见 [app.d.ts](kagami/src/app.d.ts) |
@@ -27,8 +27,9 @@
 **按问题查协议**
 
 - 握手、签名、ACK、限流、重试与降级见[传输规范](protocol/transport.md)。第 9 节提供完整报文和验收用例。
-- 状态、指标、单位、缺省值和消息展示见[负载规范](protocol/report.md)。第 5、8 节提供容量边界和业务用例。
-- Report 对象的机器校验见 [JSON Schema](protocol/report-v1.schema.json)。负载规范第 9 节列出仍需由程序执行的检查。
+- 设备声明为 `0` 离线、`4` 降级、`8` 正常。通用结构见[Report 封装](protocol/report.md)，字段来源、单位和展示见[业务规则](protocol/fields.md)。
+- 字段 ID、公开级别、实现计划与两端最低版本见[字段总表](protocol/field-registry.md)。变更时同步维护 [JSON 总表](protocol/field-registry.json)，涉及首版采集范围时同步更新 [Suzu 参数 JSON](suzu/docs/probe.json)。已登记的字段不构成通信白名单。
+- Report 对象的机器校验见 [JSON Schema](protocol/report-v1.schema.json)。封装规范第 4 节列出额外检查。具体键和值格式只在业务层处理，未知或 Board 专属键直接跳过。
 
 ## 3. 编码与日志规范
 
@@ -137,7 +138,7 @@ export function formatUsage(percent?: number): string {
 | Rust | `suzu/` | `cargo fmt --check`、`cargo clippy --all-targets`、`cargo test` |
 | 面板代码 | `kagami/` | 首次安装执行 `pnpm install --frozen-lockfile`，修改后执行 `pnpm check` 和 `pnpm build`。界面变化在 `pnpm dev` 下检查交互和布局 |
 | Workers、绑定或部署 | `kagami/` | `pnpm run deploy:check` 会执行构建和部署预演。用 `pnpm preview` 验证受影响的路由、资源或本地 D1/KV。涉及部署按钮时单独检出该目录验证 |
-| 通信协议 | 仓库根目录及受影响的子项目 | 对照传输规范第 9 节和负载规范第 5、8 节。按改动复算签名、长度，检查有效包、拒绝路径、重传和边界值 |
+| 通信协议 | 仓库根目录及受影响的子项目 | 对照传输规范第 9 节和封装规范第 5 节及业务规则第 5、8 节。按改动复算签名、长度，检查有效包、拒绝路径、重传和边界值 |
 | 文档或工具 | 仓库根目录 | 检查链接、文件路径与命令。日志脚本在临时副本中测试追加、异常输入和子目录调用，避免写入测试日志 |
 
 本地验证使用测试数据。只有用户明确要求发布或操作线上数据时，才执行 `pnpm run deploy`、远程数据库迁移或其他线上写入。
