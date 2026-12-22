@@ -1,0 +1,19 @@
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "miyanokagami",
+	"main": ".svelte-kit/cloudflare/_worker.js",
+	"compatibility_date": "2026-12-01",
+	"compatibility_flags": ["nodejs_compat"],
+	"build": {
+		"command": "pnpm run build",
+		"watch_dir": ["src", "static"]
+	},
+	"assets": {
+		"directory": ".svelte-kit/cloudflare",
+		"binding": "ASSETS"
+	},
+
+	// Leave IDs unset for automatic provisioning on first deployment.
+	"d1_databases": [{ "binding": "DB" }],
+	"kv_namespaces": [{ "binding": "CACHE" }]
+}
