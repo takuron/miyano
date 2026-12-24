@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::valid_text;
+use super::{Traffic, valid_text};
 
 /// Metric keys and shared string values for local snapshots and filtered reports.
 // // 本地快照与过滤后的上报数据使用的指标键和共享字符串值。
@@ -9,9 +9,12 @@ pub(crate) type Fields = BTreeMap<&'static str, Arc<str>>;
 
 /// Complete local observations, independent of Board configuration.
 // // 与 Board 配置无关的完整本机观测结果。
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Snapshot {
     fields: Fields,
+    /// Raw local network totals kept separate from filtered metrics.
+    // // 与可筛选指标分开存放的本地网络原始累计量。
+    pub(crate) traffic: Option<Traffic>,
 }
 
 impl Snapshot {

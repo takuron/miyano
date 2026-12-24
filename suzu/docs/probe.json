@@ -1,21 +1,21 @@
 {
   "profile": "miyano-suzu-first-release",
-  "registry_revision": 5,
+  "registry_revision": 7,
   "wire_value_type": "string",
   "summary": {
-    "total": 70,
+    "total": 71,
     "by_level": {
       "L0": 10,
-      "L1": 58,
+      "L1": 59,
       "L2": 2
     },
     "board_only": 1,
-    "combined_total": 71,
+    "combined_total": 72,
     "by_group": {
       "状态与公告": 2,
       "操作系统与内核": 4,
       "主机身份与时间": 2,
-      "探针自身": 8,
+      "探针自身": 9,
       "处理器": 10,
       "调度与负载": 3,
       "物理内存": 6,
@@ -30,15 +30,16 @@
   "rules": [
     "按 Linux VPS 或物理机优先筛选。仅采集当前权限和命名空间内可见的信息。无需外部查询、云厂商 API、扫描服务端口或提升权限。其他系统有同口径本地接口时可适配。",
     "Agent 在本机权限范围内尝试采集全部已实现的本机字段，Board 权限只影响发送。L2 须按目标显式授权才可发送，禁止公开。L1 默认不公开，message 仅供运营者发布单行纯文本公告。",
-    "Suzu 计划采集 70 项。Board 安全忽略未知键和 Board 专属键，不解析其值，不报错，也不覆盖本地观测。",
+    "Suzu 计划采集 71 项。Board 安全忽略未知键和 Board 专属键，不解析其值，不报错，也不覆盖本地观测。",
     "上报仍使用字符串 k、v。计数、非负数、百分比、负载三元组和单行纯文本按字段定义转换。bool01 只允许字符串 0 或 1，privateIP 为本表限定的单个私网地址。本机无读数或无权采集时省略。真实零值照常发送。",
-    "每轮尽量复用同一批本机读取结果。静态信息可在启动和配置刷新时读并缓存，获准共享的静态项仍随每次完整快照发送。不得只在连接建立时发送一次。",
-    "速率和 CPU 时间比例用两次有效观测及单调时钟。首次、计数器倒退、统计范围变化或分母非正时跳过受影响的派生值。CPU 分母为 user、nice、system、idle、iowait、irq、softirq、steal 增量之和，不重复叠加 guest。",
+    "静态信息启动时缓存，假定运行中无 CPU 和内存热插拔。仅按本地定时器发布完整快照，目标汇报只读取最新已发布的版本，不补采。",
+    "速率和 CPU 时间比例用相邻有效观测及单调时钟。首次、计数器倒退、统计范围变化或分母非正时跳过受影响的派生值。CPU 分母为 user、nice、system、idle、iowait、irq、softirq、steal 增量之和，不重复叠加 guest。",
     "Linux 内存表标注 kB 的计数乘 1024。网络方向以主机为准，沿用相同网卡集合并去重。优先使用网卡独立统计项。丢弃计数不能直接当作端到端丢包率。",
     "cgroup 只报告探针所处目标组的显式限制。若探针仅运行在独立服务组，不应把该组上限当作整台 VPS 的规格。系统级和容器级数字分开展示。",
     "公网出口地址可由 Board 从可信请求上下文观察，代理或 NAT 环境下仅代表可见出口。流量套餐、余额、续费、归属地等交给管理员配置或独立数据源。",
     "agent.interval_s 取目标 Board 的 report_interval_secs。agent.heartbeat_rtt_ms 和 response_ms 各自按目标维护。",
-    "各目标独立维护流量起点。首次只记读数，之后仅在当前流量报告收到匹配的 stored 时推进到其采样时刻。断线期间延续区间，无法确认连续性时重新起算。"
+    "各目标在内存中独立维护字节、错误和丢弃的共同起点。首次只记读数，收到匹配的区间报告 stored 才推进。暂时缺项时整组暂缓，失去连续性时重新起算。进程退出即丢弃进度。",
+    "快照记录本地采样完成时间 agent.sampled_at。每个目标生成新报告时独立确定 reported_at，重试保留原报告及其全部字段。"
   ],
   "entries": [
     {
@@ -130,8 +131,8 @@
       "level": "L0",
       "kind": "bool",
       "value_format": "bool01",
-      "source_hint": "本轮自检",
-      "note": "核心采集循环与编码自检通过为 1，明确失败为 0。禁用、无权限或不支持的可选项不触发失败。"
+      "source_hint": "当前版本常量",
+      "note": "现版本固定为字符串 1，不影响设备声明状态。"
     },
     {
       "id": "agent.heartbeat_rtt_ms",
@@ -169,12 +170,22 @@
     {
       "id": "agent.interval_s",
       "group": "探针自身",
-      "label": "采样周期",
+      "label": "汇报周期",
       "level": "L1",
       "kind": "s",
       "value_format": "count",
       "source_hint": "生效配置",
-      "note": "本目标 report_interval_secs，至少 60 秒。不计重试和心跳。"
+      "note": "本目标 report_interval_secs，至少 60 秒。独立于本地采集周期、重试和心跳。"
+    },
+    {
+      "id": "agent.sampled_at",
+      "group": "探针自身",
+      "label": "本地采样时间",
+      "level": "L1",
+      "kind": "time",
+      "value_format": "count",
+      "source_hint": "本机快照",
+      "note": "本轮采集完成时的 UTC Unix 整数秒。随快照保存，允许重复或省略，不参与协议裁决。"
     },
     {
       "id": "agent.collection_ms",
@@ -184,7 +195,7 @@
       "kind": "ms",
       "value_format": "measure",
       "source_hint": "进程单调时钟",
-      "note": "从开始采集到形成指标集的耗时，不包含发送和等待 ACK。"
+      "note": "仅本次本机指标采集和构建耗时，不含状态文件、筛选、编码、签名、网络和 ACK 等待。"
     },
     {
       "id": "agent.rss_bytes",
@@ -214,7 +225,7 @@
       "kind": "pct",
       "value_format": "percent",
       "source_hint": "/proc/stat",
-      "note": "相邻观测间全部逻辑 CPU 的平均忙碌率，按总处理能力归一到 0～100%。"
+      "note": "整机忙碌率。按总时间增量扣除 idle、iowait 和 steal 增量后的占比计算。"
     },
     {
       "id": "cpu.arch",
@@ -433,8 +444,8 @@
       "level": "L1",
       "kind": "B",
       "value_format": "count",
-      "source_hint": "/proc/meminfo",
-      "note": "SwapTotal，零表示不可用。"
+      "source_hint": "系统 Swap 统计或 Windows 固定值",
+      "note": "SwapTotal 转换为字节。无 Swap 时为零，Windows 始终为零。"
     },
     {
       "id": "swap.in_bytes_per_s",
@@ -494,7 +505,7 @@
       "kind": "pct",
       "value_format": "percent",
       "source_hint": "文件系统容量",
-      "note": "100 × 已用字节 / 总字节。总量为零时省略使用率。"
+      "note": "所有本地持久化文件系统去重后，100 × 已用合计 / 总量合计。总量为零时省略。"
     },
     {
       "id": "disk.inode_used_pct",
@@ -514,7 +525,7 @@
       "kind": "B",
       "value_format": "count",
       "source_hint": "文件系统容量",
-      "note": "汇总选定并去重的文件系统已用空间。"
+      "note": "按去重后的本地持久化文件系统汇总已分配空间，不含未用保留块。"
     },
     {
       "id": "disk.available_bytes",
@@ -524,7 +535,7 @@
       "kind": "B",
       "value_format": "count",
       "source_hint": "文件系统容量",
-      "note": "汇总同一文件系统集合中当前权限可用的字节数。"
+      "note": "对同一集合汇总普通用户可用字节，运行账户不改变计算口径。"
     },
     {
       "id": "disk.total_bytes",
@@ -534,7 +545,7 @@
       "kind": "B",
       "value_format": "count",
       "source_hint": "文件系统容量",
-      "note": "已用与可用之和，可能不含保留空间。"
+      "note": "已用与普通用户可用之和，排除未用保留空间。"
     },
     {
       "id": "disk.read_bytes_per_s",
@@ -614,7 +625,7 @@
       "kind": "time",
       "value_format": "count",
       "source_hint": "流量汇报记录",
-      "note": "上次收到匹配 stored 的流量报告的采样时间，初次起算用首个可靠观测时间。须早于 sampled_at。"
+      "note": "上次收到匹配 stored 的区间报告的 reported_at，初次起算用首次取得可靠计数的报告时间。须早于本次 reported_at。"
     },
     {
       "id": "net.tx_bytes",
@@ -624,7 +635,7 @@
       "kind": "B",
       "value_format": "count",
       "source_hint": "网卡计数器",
-      "note": "主机在 (net.window_start, sampled_at] 内累计发送的字节数。"
+      "note": "主机在 (net.window_start, reported_at] 内累计发送的字节数。"
     },
     {
       "id": "net.rx_bytes",
@@ -634,7 +645,7 @@
       "kind": "B",
       "value_format": "count",
       "source_hint": "网卡计数器",
-      "note": "主机在 (net.window_start, sampled_at] 内累计接收的字节数。"
+      "note": "主机在 (net.window_start, reported_at] 内累计接收的字节数。"
     },
     {
       "id": "net.tx_packets_per_s",
@@ -659,42 +670,42 @@
     {
       "id": "net.tx_errors",
       "group": "主机网络计数",
-      "label": "发送错误",
+      "label": "区间发送错误次数",
       "level": "L1",
       "kind": "n",
       "value_format": "count",
       "source_hint": "网卡统计 · tx_errors",
-      "note": "发送错误累计数。"
+      "note": "在 (net.window_start, reported_at] 内新增的发送错误次数，使用独立计数器。"
     },
     {
       "id": "net.rx_errors",
       "group": "主机网络计数",
-      "label": "接收错误",
+      "label": "区间接收错误次数",
       "level": "L1",
       "kind": "n",
       "value_format": "count",
       "source_hint": "网卡统计 · rx_errors",
-      "note": "接收错误累计数。"
+      "note": "在 (net.window_start, reported_at] 内新增的接收错误次数，使用独立计数器。"
     },
     {
       "id": "net.tx_dropped",
       "group": "主机网络计数",
-      "label": "发送丢包",
+      "label": "区间发送丢弃包数",
       "level": "L1",
       "kind": "n",
       "value_format": "count",
       "source_hint": "网卡统计 · tx_dropped",
-      "note": "发送丢弃累计数。使用独立计数器，不混入其他丢失计数。"
+      "note": "在 (net.window_start, reported_at] 内新增的发送丢弃包数，使用独立计数器。"
     },
     {
       "id": "net.rx_dropped",
       "group": "主机网络计数",
-      "label": "接收丢包",
+      "label": "区间接收丢弃包数",
       "level": "L1",
       "kind": "n",
       "value_format": "count",
       "source_hint": "网卡统计 · rx_dropped",
-      "note": "接收丢弃累计数。使用独立计数器，不混入其他丢失计数。"
+      "note": "在 (net.window_start, reported_at] 内新增的接收丢弃包数，使用独立计数器。"
     },
     {
       "id": "network.private_ip",
@@ -704,7 +715,7 @@
       "kind": "ip",
       "value_format": "privateIP",
       "source_hint": "本机接口地址",
-      "note": "只接受单个 RFC 1918 IPv4 或 IPv6 ULA 地址。优先使用显式选定的接口或地址。候选不唯一且未指定时省略。不带掩码、端口和接口名。"
+      "note": "只取本机单个 RFC 1918 IPv4 或 IPv6 ULA。优先使用指定地址或接口，否则在选定网卡中取唯一候选。歧义时省略，不带掩码、端口和接口名。"
     },
     {
       "id": "cgroup.cpu_limit_cores",
@@ -767,5 +778,17 @@
     "只在生成新快照时填充 Agent 的结果。重传和切换通道重试时必须保持原始 JSON 不变。Board 观测独立存储，不改写签名载荷。",
     "edge.rtt_ms 缺失时视为未知。中间代理可能是 Cloudflare 看到的连接对端。握手 RTT 应标示为建连时观测，不能代表后续业务耗时。",
     "展示接入延迟时，WSS 优先显示当前连接的心跳 RTT，HTTPS 使用本次接入 RTT。业务上报耗时单独展示。三者都不代表面板访客到服务器的延迟。"
-  ]
+  ],
+  "numeric_precision": {
+    "protocol_max_fraction_digits": 8,
+    "agent_max_fraction_digits": {
+      "count": 0,
+      "percent": 2,
+      "rate": 2,
+      "ms": 3,
+      "cgroup.cpu_limit_cores": 6,
+      "load.avg": 8
+    },
+    "note": "负载保留原始精度至多 8 位。仅在输出时四舍五入，去除多余尾零，不用科学计数法。"
+  }
 }

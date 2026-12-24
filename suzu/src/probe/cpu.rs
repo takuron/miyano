@@ -89,6 +89,72 @@ fn linux_cores(cpuinfo: &str, threads: usize) -> Option<usize> {
     (processors.len() == threads).then_some(cores.len())
 }
 
+#[cfg(target_os = "linux")]
+/// Last CPU and context switch readings for monotonic deltas.
+// // 保存计算增量所需的上一轮 CPU 时间和上下文切换计数。
+#[derive(Default)]
+pub(super) struct Cpu {
+    ticks: Option<[u64; 8]>,
+    switches: Option<(std::time::Instant, u64)>,
+}
+
+#[cfg(target_os = "linux")]
+fn ticks(stat: &str) -> Option<[u64; 8]> {
+    let mut parts = stat
+        .lines()
+        .find_map(|s| s.strip_prefix("cpu "))?
+        .split_whitespace();
+    let mut ticks = [0; 8];
+    for t in &mut ticks {
+        *t = parts.next()?.parse().ok()?;
+    }
+    Some(ticks)
+}
+
+#[cfg(target_os = "linux")]
+impl Cpu {
+    /// Computes whole-machine CPU shares and context switches per second.
+    // // 计算整机 CPU 时间占比与每秒上下文切换次数。
+    pub(super) fn sample(&mut self, out: &mut Snapshot, stat: &str, now: std::time::Instant) {
+        use crate::data::{percent, rate};
+        let switches = super::linux::number(stat, "ctxt").map(|v| (now, v));
+        let last = std::mem::replace(&mut self.switches, switches);
+        if let (Some((then, old)), Some((_, new))) = (last, switches)
+            && let Some(delta) = new.checked_sub(old)
+        {
+            out.field(
+                "cpu.context_switches_per_s",
+                rate(delta.into(), now.duration_since(then)),
+            );
+        }
+
+        // 先替换基线。任一分项倒退都会使本轮共同分母失效。
+        let current = ticks(stat);
+        let previous = std::mem::replace(&mut self.ticks, current);
+        let (Some(before), Some(after)) = (previous, current) else {
+            return;
+        };
+        let mut delta = [0u128; 8];
+        for i in 0..8 {
+            let Some(d) = after[i].checked_sub(before[i]) else {
+                return;
+            };
+            delta[i] = d.into();
+        }
+        let [user, nice, system, _, wait, irq, softirq, steal] = delta;
+        let total = delta.iter().sum();
+        for (key, value) in [
+            ("cpu.used_pct", user + nice + system + irq + softirq),
+            ("cpu.user_pct", user),
+            ("cpu.system_pct", system),
+            ("cpu.iowait_pct", wait),
+            ("cpu.steal_pct", steal),
+        ] {
+            out.field(key, percent(value, total));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,5 +183,41 @@ mod tests {
             linux_cores(&sample.replace("processor: 2", "processor: 0"), 3),
             None
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod usage_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+    #[test]
+    fn excludes_idle_wait_steal_and_duplicate_guest() {
+        let mut cpu = Cpu::default();
+        let start = Instant::now();
+        let mut read = |s: &str, ms| {
+            let mut out = Snapshot::default();
+            cpu.sample(&mut out, s, start + Duration::from_millis(ms));
+            out
+        };
+        assert!(read("cpu  0 0 0 0 0 0 0 0\nctxt 3", 0).fields().is_empty());
+        let stat = "cpu  10 5 12 40 20 1 2 10 5 2\nctxt 12";
+        let out = read(stat, 1500);
+        for (key, value) in [
+            ("cpu.used_pct", "30"),
+            ("cpu.user_pct", "10"),
+            ("cpu.system_pct", "12"),
+            ("cpu.iowait_pct", "20"),
+            ("cpu.steal_pct", "10"),
+            ("cpu.context_switches_per_s", "6"),
+        ] {
+            assert_eq!(out.fields()[key].as_ref(), value);
+        }
+        assert!(!read(stat, 2000).fields().contains_key("cpu.used_pct"));
+        assert!(
+            read("cpu  0 0 0 0 0 0 0 0\nctxt 0", 3000)
+                .fields()
+                .is_empty()
+        );
+        assert!(read(stat, 4000).fields().contains_key("cpu.used_pct"));
     }
 }

@@ -2,45 +2,48 @@ use super::board::BoardController;
 use super::sampling::Sampling;
 use super::schedule::until_next_tick;
 use crate::config::Config;
-use crate::data::{Snapshot, SnapshotStore};
+use crate::console;
+use crate::data::SnapshotStore;
+use std::io;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// Runs the monotonic sampling and per-target preparation loop.
+///
+/// # Errors
+/// Returns a write error if the requested console output fails.
 // // 运行使用单调时钟的常驻采样和分目标字段准备循环。
-pub(crate) fn run(config: Config, store: Arc<SnapshotStore>) -> ! {
-    let mut sampling = Sampling::new(config.interval, store);
+// //
+// // # 错误
+// // 启用调试输出后，写入失败时返回对应错误。
+pub(crate) fn run(config: Config, store: Arc<SnapshotStore>, started: Instant) -> io::Result<()> {
+    let mut sampling = Sampling::new(config.interval, config.network, Arc::clone(&store), started);
     let mut boards: Vec<_> = config
         .boards
         .into_iter()
         .map(BoardController::new)
         .collect();
-    if cfg!(debug_assertions) {
-        eprintln!("miyanosuzu: 已加载 {} 个上报目标", boards.len());
-    }
     let start = Instant::now();
     loop {
         let elapsed = start.elapsed();
-        tick(elapsed, sampling.due(elapsed), &mut boards, || {
-            sampling.observe()
-        });
+        if sampling.tick(elapsed) && config.sample_debug {
+            // 发布后再读取同一版本，终端写入期间不持有快照锁。
+            let snapshot = store.latest();
+            console::write_snapshot(io::stdout().lock(), elapsed, &snapshot)?;
+        }
+        prepare_due(elapsed, &mut boards, &store);
         // 工作结束后重新读钟，避免累积处理耗时。
         thread::sleep(until_next_tick(start.elapsed()));
     }
 }
 
-fn tick(
-    elapsed: Duration,
-    local_due: bool,
-    boards: &mut [BoardController],
-    mut observe: impl FnMut() -> Arc<Snapshot>,
-) {
-    // 本地时钟与汇报时钟不同步时按需补采，多个目标共用本轮同一个版本。
-    let mut snapshot = local_due.then(&mut observe);
+fn prepare_due(elapsed: Duration, boards: &mut [BoardController], store: &SnapshotStore) {
+    // 汇报时钟只读缓存，同刻到期的目标共用同一版本。
+    let mut snapshot = None;
     for board in boards {
         if board.due(elapsed) {
-            board.prepare(snapshot.get_or_insert_with(&mut observe));
+            board.prepare(snapshot.get_or_insert_with(|| store.latest()));
         }
     }
 }
@@ -61,49 +64,28 @@ mod tests {
     }
 
     #[test]
-    fn independent_targets_reuse_one_observation_and_skip_missed_ticks() {
+    fn targets_read_last_published_version_between_local_ticks() {
         let mut local = Schedule::new(NonZeroU64::new(7).unwrap());
-        let mut boards = [target(60, "net.tx_bytes"), target(90, "net.rx_bytes")];
-        let mut observations = Vec::new();
-
-        // 第 180 秒汇报同时到期，第 420 秒本地与目标同时到期，均只采一次。
-        for sec in (0..=180).chain([420, 421]) {
+        let store = SnapshotStore::default();
+        let mut boards = [
+            target(60, "agent.sampled_at"),
+            target(90, "agent.sampled_at"),
+        ];
+        for sec in 0..=180 {
             let elapsed = Duration::from_secs(sec);
-            tick(elapsed, local.due(elapsed), &mut boards, || {
-                observations.push(sec);
-                let mut snapshot = Snapshot::default();
-                snapshot.field("net.tx_bytes", Some(sec.to_string()));
-                snapshot.field("net.rx_bytes", Some((sec * 2).to_string()));
-                Arc::new(snapshot)
-            });
-            let tx = boards[0].latest();
-            let rx = boards[1].latest();
-            assert_eq!(tx.len(), 1);
-            assert_eq!(rx.len(), 1);
-            let (last_tx, last_rx) = if sec < 420 {
-                (sec / 60 * 60, sec / 90 * 90)
-            } else {
-                (420, 420)
-            };
-            assert_eq!(tx["net.tx_bytes"].as_ref(), last_tx.to_string());
-            assert_eq!(rx["net.rx_bytes"].as_ref(), (last_rx * 2).to_string());
+            if local.due(elapsed) {
+                let mut snapshot = crate::data::Snapshot::default();
+                snapshot.field("agent.sampled_at", Some(sec.to_string()));
+                store.publish(snapshot);
+            }
+            prepare_due(elapsed, &mut boards, &store);
+            for (board, period) in boards.iter().zip([60, 90]) {
+                let expected = sec / period * period / 7 * 7;
+                assert_eq!(
+                    board.latest()["agent.sampled_at"].as_ref(),
+                    expected.to_string()
+                );
+            }
         }
-        let expected: Vec<_> = (0..=180)
-            .filter(|s| s % 7 == 0 || s % 60 == 0 || s % 90 == 0)
-            .chain([420])
-            .collect();
-        assert_eq!(observations, expected);
-    }
-
-    #[test]
-    fn local_clock_runs_without_targets() {
-        let mut calls = 0;
-        for due in [true, false, true] {
-            tick(Duration::ZERO, due, &mut [], || {
-                calls += 1;
-                Arc::new(Snapshot::default())
-            });
-        }
-        assert_eq!(calls, 2);
     }
 }

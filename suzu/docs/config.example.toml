@@ -4,8 +4,15 @@
 config_version = 1
 device_uuid = "00112233-4455-4677-8899-aabbccddeeff"
 
-# 本地定时观测，最短 1 秒。汇报到期时如无同刻观测会补采一次。
+# 本地定时观测，最短 1 秒。建议短于最短汇报周期，汇报只读最新快照。
 sample_interval_secs = 10
+
+# 可省略此表。接口列表为空时自动选择，显式填写时使用本机接口名。
+[network]
+interfaces = []
+exclude_interfaces = []
+private_ip_interface = ""
+private_ip_address = ""
 
 [status_file]
 # 默认不读取文件，始终汇报状态 8，无消息。
@@ -20,10 +27,11 @@ psk_base64 = "<此 Board 为本设备分配的 32 字节密钥的标准 Base64>"
 report_interval_secs = 300
 ack_timeout_secs = 30
 
-# default 只共享 CPU、内存、磁盘、Swap 使用率。all 也会共享状态文件中的消息。
+# default 共享 CPU、内存、磁盘、Swap 使用率。无 Swap 时改报总量 0。all 也会共享状态文件中的消息。
 permissions = "default"
 # 权限只控制本目标的上报内容，不影响本地采集。
 # all 不自动上报私网地址和主机名。需要上报主机名时可将 whitelist 改为 ["system.hostname"]。
+# 如需分享本地采样时间，可将 "agent.sampled_at" 加入白名单。汇报时间始终随报告发送。
 # 区间流量功能实现后，按需将 whitelist 改为 ["net.window_start", "net.tx_bytes", "net.rx_bytes"]。
 whitelist = []
 blacklist = []

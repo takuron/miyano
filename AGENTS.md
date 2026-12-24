@@ -17,10 +17,10 @@
 | 目录 | 用途 | 优先查看 |
 |---|---|---|
 | 仓库根目录 | 项目说明、协作规范和开发记录 | [README.md](README.md)、[日志脚本](llm_log.py)、[开发日志](llm_log.txt) |
-| [suzu/](suzu/) | Rust 2024 探针，负责采样、签名、上报与重试 | [项目结构设计](suzu/docs/architecture.md)、[首版探针参数](suzu/docs/probe.md)、[配置草案](suzu/docs/config.md)、[程序入口](suzu/src/main.rs)、[配置加载](suzu/src/config/mod.rs)、[依赖和包配置](suzu/Cargo.toml) |
-| [suzu/src/probe/](suzu/src/probe/) | 按类别全量采集本机信息，构造快照 | [采集入口](suzu/src/probe/mod.rs)、[采集口径](suzu/docs/probe.md) |
-| [suzu/src/data/](suzu/src/data/) | 探针数据模型、字段值校验和进程内快照存储 | [模块入口](suzu/src/data/mod.rs)、[快照模型](suzu/src/data/snapshot.rs)、[读写锁与存储](suzu/src/data/store.rs)、[字段值](suzu/src/data/value.rs) |
-| [suzu/src/config/](suzu/src/config/) | 解析参数、选择配置路径、校验 TOML | [命令行](suzu/src/config/cli.rs)、[路径](suzu/src/config/path.rs)、[设置](suzu/src/config/settings.rs) |
+| [suzu/](suzu/) | Rust 2024 探针，负责采样、签名、上报与重试 | [项目结构设计](suzu/docs/architecture.md)、[首版探针参数](suzu/docs/probe.md)、[配置草案](suzu/docs/config.md)、[程序入口](suzu/src/main.rs)、[调试输出](suzu/src/console.rs)、[配置加载](suzu/src/config/mod.rs)、[依赖和包配置](suzu/Cargo.toml) |
+| [suzu/src/probe/](suzu/src/probe/) | 按类别全量采集本机信息，维护差分基线并构造快照 | [采集入口](suzu/src/probe/mod.rs)、[磁盘](suzu/src/probe/disk/mod.rs)、[网络](suzu/src/probe/network/mod.rs)、[采集口径](suzu/docs/probe.md) |
+| [suzu/src/data/](suzu/src/data/) | 探针数据模型、字段值校验和进程内快照存储 | [模块入口](suzu/src/data/mod.rs)、[快照模型](suzu/src/data/snapshot.rs)、[网卡选择与累计计数](suzu/src/data/network.rs)、[读写锁与存储](suzu/src/data/store.rs)、[字段值](suzu/src/data/value.rs) |
+| [suzu/src/config/](suzu/src/config/) | 解析参数、选择配置路径、校验 TOML | [命令行](suzu/src/config/cli.rs)、[路径](suzu/src/config/path.rs)、[设置](suzu/src/config/settings.rs)、[网络采集配置](suzu/src/config/network.rs) |
 | [suzu/src/controller/](suzu/src/controller/) | 常驻循环、采样协调与每个 Board 的汇报时钟 | [主循环](suzu/src/controller/runtime.rs)、[时钟](suzu/src/controller/schedule.rs)、[采样](suzu/src/controller/sampling.rs)、[目标控制器](suzu/src/controller/board.rs) |
 | [suzu/src/report/](suzu/src/report/) | 按 Board 的权限筛选待上报字段，补充目标专属值 | [权限策略](suzu/src/report/policy.rs)、[字段组装](suzu/src/report/builder.rs) |
 | [kagami/](kagami/) | SvelteKit 面板与 Workers 部署单元 | [本地开发与部署](kagami/README.md)、[pnpm 脚本](kagami/package.json)、[适配器](kagami/svelte.config.js)、[Wrangler 配置](kagami/wrangler.jsonc) |
@@ -51,7 +51,7 @@
 在仓库根目录执行下列命令。若当前目录为 `suzu/` 或 `kagami/`，将脚本路径换成 `../llm_log.py`。
 
 ```sh
-python3 llm_log.py "修复 MiyaNoSuzu 重试时覆盖原始采样时间的问题，补充跨通道重传测试。"
+python3 llm_log.py "修复 MiyaNoSuzu 重试时覆盖原始汇报时间的问题，补充跨通道重传测试。"
 ```
 
 - 摘要使用一个非空的单行中文参数。写清受影响的模块、行为变化和必要的验证结果。避免只写“更新代码”或“修复问题”。未执行的测试不能写成已通过。
@@ -60,40 +60,42 @@ python3 llm_log.py "修复 MiyaNoSuzu 重试时覆盖原始采样时间的问题
 
 ### 3.3 内部实现注释
 
-内部注释使用中文，简短地写在对应代码块之前。说明操作目的、先后顺序和不能破坏的约束。多阶段操作可编号，避免逐行复述语法。例如，处理采样时间时要解释为什么必须先判断顺序。
+内部注释使用中文，简短地写在对应代码块之前。说明操作目的、先后顺序和不能破坏的约束。多阶段操作可编号，避免逐行复述语法。例如，处理汇报时间时要解释为什么必须先判断顺序。
 
 ```rust
-// 1. 先识别重复或迟到的采样，避免无符号时间戳相减时下溢。
-if sampled_at <= latest {
+// 1. 先识别重复或迟到的报告，避免无符号时间戳相减时下溢。
+if reported_at <= latest {
     return Decision::Ignored;
 }
 
-// 2. 只有新采样才受最小间隔限制，同一采样可以在一分钟内重传。
-if sampled_at - latest < MIN_SAMPLE_INTERVAL_SECS {
+// 2. 只有新报告才受最小间隔限制，同一报告可以在一分钟内重传。
+if reported_at - latest < MIN_REPORT_INTERVAL_SECS {
     return Decision::Interval;
 }
 ```
 
-### 3.4 MiyaNoSuzu 的 Rust 公共 API
+### 3.4 MiyaNoSuzu 的命令行与 Rust 公共 API
+
+**命令行语言。** Suzu 写入标准输出和标准错误的所有提示、用法、标题、诊断及错误消息统一使用英文。采集值、文件路径等原始数据保留原文。采集调试模式在本地完整显示已采集字段，包括主机名和私网地址。Board 的字段授权规则独立生效。
 
 所有公开类型、字段、枚举变体、常量、函数、方法和 trait 都要提供双语说明。先用英文 `///` 编写 Rustdoc，概述行为，必要时补充约束和单位。函数按需包含 `# Arguments`、`# Returns`、`# Errors`。紧接着逐行提供中文译文，每行以 `// //` 开头，使生成的 Rustdoc 保持英文。
 
 ```rust
-/// Validates the sampling interval.
+/// Validates the reporting interval.
 ///
 /// # Arguments
 /// * `seconds` - Requested interval in whole seconds.
 ///
 /// # Errors
 /// Returns `IntervalError::TooShort` for intervals below 60 seconds.
-// // 校验采样周期。
+// // 校验汇报周期。
 // //
 // // # 参数
-// // * `seconds` - 请求的采样周期，单位为整秒。
+// // * `seconds` - 请求的汇报周期，单位为整秒。
 // //
 // // # 错误
 // // 周期不足 60 秒时返回 `IntervalError::TooShort`。
-pub fn validate_interval(seconds: u64) -> Result<(), IntervalError> {
+pub fn validate_report_interval(seconds: u64) -> Result<(), IntervalError> {
     if seconds < 60 {
         return Err(IntervalError::TooShort);
     }
@@ -131,7 +133,7 @@ export function formatUsage(percent?: number): string {
 以 [miyano 协议](protocol/README.md) 为两端共同依据。修改报文、指标、时序或错误码时，同步检查两端实现、协议正文、Schema 和联调向量。说明新旧版本能否互通，不要静默改变 v1 的线上格式。
 
 - **认证**　保留 v1 的 `probe/v1/...` 签名上下文。WSS 和 HTTPS POST 共用业务包校验，先检查包头和时间窗，再按原始字节验签，最后解析负载。单靠 JSON Schema 无法检查重复对象成员或跨包约束。
-- **重试**　同一采样保留设备 UUID、`sampled_at` 和原始 JSON 字节，每次发送重新签发。只有验签通过且匹配该采样的 `stored` 或 `ignored` ACK 才能完成确认。
+- **重试**　同一报告保留设备 UUID、`reported_at` 和原始 JSON 字节，每次发送重新签发。只有验签通过且匹配该报告的 `stored` 或 `ignored` ACK 才能完成确认。
 - **展示**　允许仅报状态的空 `data` 数组。区分未提供、零值和不可用。保存新快照后不沿用已隐藏的旧值。设备声明状态与连接状态分开，`message` 经服务端校验后仅按纯文本渲染。
 
 ## 5. 验证与发布

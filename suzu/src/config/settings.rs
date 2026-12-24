@@ -9,9 +9,15 @@ const DEFAULT_INTERVAL_SECS: i64 = 10;
 // // 本地采样调度设置和各 Board 的上报策略。
 #[derive(Debug)]
 pub(crate) struct Config {
+    /// Enables local snapshot output only when requested on the command line.
+    // // 仅在命令行显式请求时启用本地快照输出。
+    pub(crate) sample_debug: bool,
     /// Local observation period in whole seconds.
     // // 本地观测周期，单位为整秒。
     pub(crate) interval: NonZeroU64,
+    /// Local network selection shared by all samples.
+    // // 所有本地采样共用的网络范围。
+    pub(crate) network: crate::data::NetworkOptions,
     /// Targets in TOML declaration order, without credentials.
     // // 按 TOML 声明顺序排列的目标，不含凭证。
     pub(crate) boards: Vec<BoardSettings>,
@@ -32,14 +38,14 @@ pub(crate) struct BoardSettings {
 impl BoardSettings {
     fn parse(table: &toml::Table) -> Result<Self, &'static str> {
         let report_interval = interval(table, "report_interval_secs", 300, 60)
-            .ok_or("report_interval_secs 必须为至少 60 秒的整数")?;
+            .ok_or("report_interval_secs must be an integer of at least 60 seconds")?;
         let permissions = match table.get("permissions") {
             None => Template::Default,
             Some(value) => match value.as_str() {
                 Some("all") => Template::All,
                 Some("default") => Template::Default,
                 Some("none") => Template::None,
-                _ => return Err("permissions 必须为 all、default 或 none"),
+                _ => return Err("permissions must be all, default, or none"),
             },
         };
         Ok(Self {
@@ -63,7 +69,7 @@ fn interval(table: &toml::Table, key: &str, default: i64, minimum: u64) -> Optio
 fn field_list(value: Option<&toml::Value>) -> Result<BTreeSet<String>, &'static str> {
     let mut fields = BTreeSet::new();
     if let Some(value) = value {
-        let error = "权限名单必须是非空键名组成的字符串数组，不能重复或使用通配符";
+        let error = "Each permission list must be an array of unique, nonempty field names without wildcards";
         for entry in value.as_array().ok_or(error)? {
             let key = entry.as_str().ok_or(error)?;
             if key.trim().is_empty() || key.contains(['*', '?']) || !fields.insert(key.to_owned()) {
@@ -86,34 +92,44 @@ pub(super) fn parse(source: &str) -> Result<Config, &'static str> {
     // TOML 原始错误可能包含密钥所在行，不将其传给日志。
     let table = source
         .parse::<toml::Table>()
-        .map_err(|_| "配置文件 TOML 格式错误")?;
+        .map_err(|_| "Invalid TOML syntax")?;
     if table
         .get("config_version")
         .and_then(toml::Value::as_integer)
         != Some(1)
     {
-        return Err("config_version 必须为整数 1");
+        return Err("config_version must be the integer 1");
     }
     if table.keys().any(|key| {
         !matches!(
             key.as_str(),
-            "config_version" | "sample_interval_secs" | "device_uuid" | "boards" | "status_file"
+            "config_version"
+                | "sample_interval_secs"
+                | "device_uuid"
+                | "boards"
+                | "status_file"
+                | "network"
         )
     }) {
-        return Err("存在未知的顶层配置项");
+        return Err("Unknown top-level configuration key");
     }
     let interval = interval(&table, "sample_interval_secs", DEFAULT_INTERVAL_SECS, 1)
-        .ok_or("sample_interval_secs 必须为至少 1 秒的整数")?;
+        .ok_or("sample_interval_secs must be a positive integer in seconds")?;
 
     // 只保留上报策略和周期，避免将入口及密钥带入缓存。
     let mut boards = Vec::new();
     if let Some(value) = table.get("boards") {
-        let error = "boards 必须是表数组";
+        let error = "boards must be an array of tables";
         for entry in value.as_array().ok_or(error)? {
             boards.push(BoardSettings::parse(entry.as_table().ok_or(error)?)?);
         }
     }
-    Ok(Config { interval, boards })
+    Ok(Config {
+        sample_debug: false,
+        interval,
+        boards,
+        network: super::network::parse(table.get("network"))?,
+    })
 }
 
 #[cfg(test)]

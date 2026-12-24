@@ -2,7 +2,7 @@
 
 [协议总览](README.md) · [Report 负载规范](report.md) · [机器可读总表](field-registry.json) · [分组索引](#分组索引)
 
-**修订 5，共 38 组、609 个唯一 ID。** ✅ 共 71 项，包含 [Suzu 首版探针的 70 项参数](../suzu/docs/probe.md)及仅由 Board 观测的 `edge.rtt_ms`。❎ 共 538 项。4 个 Report 顶层必填字段单列，不计入上述统计。
+**修订 7，共 38 组、610 个唯一 ID。** ✅ 共 72 项，包含 [Suzu 首版探针的 71 项参数](../suzu/docs/probe.md)及仅由 Board 观测的 `edge.rtt_ms`。❎ 共 538 项。4 个 Report 顶层必填字段单列，不计入上述统计。
 
 ## 如何读表
 
@@ -16,7 +16,7 @@
 | 级别 | ID 数量 | 建议策略 |
 |---|---:|---|
 | L0 | 33 | 低风险，可作为公开候选 |
-| L1 | 356 | 默认隐藏，允许管理员逐项批准公开 |
+| L1 | 357 | 默认隐藏，允许管理员逐项批准公开 |
 | L2 | 220 | 仅授权管理员按需查看，禁止公开 |
 
 默认场景为个人匿名状态页的低频快照。L0 也可能因设备身份、历史曲线或业务敏感性而需要隐藏。组合字段按更高风险处理。精确位置、用户和资产标识需单独评估必要性。
@@ -31,7 +31,7 @@ Agent 控制采集和上报，Board 在服务端按权限生成独立的公开�
 |---|---|---|---|---|---|
 | `version` | 负载格式版本 | L0 | ✅ | | |
 | `status` | 整机声明，0 离线、4 降级、8 正常 | L0 | ✅ | | |
-| `sampled_at` | 采样时间，Unix 秒 | L0 | ✅ | | |
+| `reported_at` | 汇报时间，Unix 秒 | L0 | ✅ | | |
 | `data` | 必填对象数组，可为空，逐条按 k 裁剪 | 按条目 | ✅ | | |
 
 以上 4 项不计入指标总数。`data` 中的每项仅含字符串 `k` 与 `v`。示例为 `{"k":"message","v":"计划维护，预计十分钟后恢复。"}`。同一键每个快照最多出现一次。设备 UUID、签发时间、HMAC、握手头、ACK 和汇报地址均不属于本目录。
@@ -57,6 +57,9 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 
 ## 特殊字段约定
 
+- `measure`、`percent` 和 `load` 各分量最多 8 位小数，详见[业务规则](fields.md)第 3 节。
+- `cpu.used_pct` 扣除 idle、iowait 和 steal。`disk.used_pct` 按本地持久化文件系统容量加权。Windows 或确认无 Swap 时 Suzu 用 `swap.total_bytes="0"` 表示不可用。
+- Suzu 本版 `agent.healthy` 固定为 `"1"`，不参与设备状态判断。`agent.collection_ms` 只计算本轮本机采集耗时。
 - `message` 为 L1，设备向 Board 共享后，仍须管理员按设备明确批准才可公开。遵守[字段解释与展示](fields.md)第 7 节的 1～512 个 Unicode 标量值、最多 2,048 个 UTF-8 字节、单行纯文本及禁用字符规则。服务端校验，按文本节点显示，不解析 HTML、Markdown 或链接。不得自动拼入异常信息。
 - `diagnostic.note`、`diagnostic.last_error`、`system.logs` 只用于内部脱敏摘要，均属 L2，暂不实现。禁止将诊断内容回退到公告。
 - 内存、磁盘和 Swap 允许已用量为 0。已知总量为 0 表示不可用，不能退回百分比。全部缺项表示未提供。具体值可计算时优先。禁止借公开百分比输出隐藏的字节数。
@@ -77,7 +80,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 | 02 | [操作系统与内核](#group-02) | 17 | 4 | 13 | 1 | 13 | 3 |
 | 03 | [主机身份与时间](#group-03) | 19 | 2 | 17 | 0 | 8 | 11 |
 | 04 | [云平台与地理](#group-04) | 19 | 0 | 19 | 1 | 9 | 9 |
-| 05 | [探针自身](#group-05) | 25 | 8 | 17 | 2 | 9 | 14 |
+| 05 | [探针自身](#group-05) | 26 | 9 | 17 | 2 | 10 | 14 |
 | 06 | [处理器](#group-06) | 35 | 10 | 25 | 2 | 28 | 5 |
 | 07 | [调度与负载](#group-07) | 5 | 3 | 2 | 0 | 5 | 0 |
 | 08 | [物理内存](#group-08) | 29 | 6 | 23 | 1 | 26 | 2 |
@@ -111,7 +114,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 | 36 | [备份与恢复](#group-36) | 14 | 0 | 14 | 0 | 1 | 13 |
 | 37 | [安全状态](#group-37) | 15 | 0 | 15 | 0 | 0 | 15 |
 | 38 | [资源账单与到期提醒](#group-38) | 8 | 0 | 8 | 0 | 0 | 8 |
-| | **合计** | **609** | **71** | **538** | **33** | **356** | **220** |
+| | **合计** | **610** | **72** | **538** | **33** | **357** | **220** |
 
 <a id="group-01"></a>
 
@@ -209,6 +212,8 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 
 ## 05　探针自身
 
+`agent.sampled_at` 记录本地快照采集完成时间。Board 可选择是否展示，不影响顶层 `reported_at` 的处理。
+
 | ID | 数据含义 | 单位或形式 | 级别 | 准备实现 | Suzu（Agent）最低版本 | Kagami（Board）最低版本 |
 |---|---|---|---|---|---|---|
 | `agent.healthy` | 探针自检通过 | 布尔 | L0 | ✅ | | |
@@ -217,7 +222,8 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 | `agent.arch` | 构建架构 | 枚举 | L1 | ❎ | | |
 | `agent.os` | 构建目标系统 | 枚举 | L1 | ❎ | | |
 | `agent.uptime_s` | 进程运行时长 | 秒 | L1 | ✅ | | |
-| `agent.interval_s` | 采样周期 | 秒 | L1 | ✅ | | |
+| `agent.interval_s` | 汇报周期 | 秒 | L1 | ✅ | | |
+| `agent.sampled_at` | 本地采样时间 | Unix 秒 | L1 | ✅ | | |
 | `agent.collection_ms` | 本轮采集耗时 | 毫秒 | L1 | ✅ | | |
 | `agent.cpu_pct` | 占整机CPU比例 | 百分比 | L1 | ❎ | | |
 | `agent.rss_bytes` | 常驻内存 | 字节 | L1 | ✅ | | |
@@ -426,7 +432,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 
 ## 13　主机网络计数
 
-修订 5 起，收发字节数覆盖 `(net.window_start, sampled_at]`。上次汇报以 Agent 收到匹配的 `stored` 为准。断线时允许区间延长，重叠部分按[业务规则第 6 节](fields.md)去重。旧版无起点的系统计数不得计入。
+收发字节、错误和丢弃计数共用汇报区间。六项分别授权，共同覆盖 `(net.window_start, reported_at]`。上次汇报以 Agent 收到匹配的 `stored` 为准。断线时允许区间延长，重叠部分按[业务规则第 6 节](fields.md)去重。暂时缺少已支持且获授权的项时，整组暂缓。
 
 | ID | 数据含义 | 单位或形式 | 级别 | 准备实现 | Suzu（Agent）最低版本 | Kagami（Board）最低版本 |
 |---|---|---|---|---|---|---|
@@ -439,10 +445,10 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 | `net.rx_packets` | 累计收包数 | 计数或整数 | L1 | ❎ | | |
 | `net.tx_packets_per_s` | 发包速率 | 次/秒 | L1 | ✅ | | |
 | `net.rx_packets_per_s` | 收包速率 | 次/秒 | L1 | ✅ | | |
-| `net.tx_errors` | 发送错误 | 计数或整数 | L1 | ✅ | | |
-| `net.rx_errors` | 接收错误 | 计数或整数 | L1 | ✅ | | |
-| `net.tx_dropped` | 发送丢包 | 计数或整数 | L1 | ✅ | | |
-| `net.rx_dropped` | 接收丢包 | 计数或整数 | L1 | ✅ | | |
+| `net.tx_errors` | 区间发送错误次数 | 计数或整数 | L1 | ✅ | | |
+| `net.rx_errors` | 区间接收错误次数 | 计数或整数 | L1 | ✅ | | |
+| `net.tx_dropped` | 区间发送丢弃包数 | 计数或整数 | L1 | ✅ | | |
+| `net.rx_dropped` | 区间接收丢弃包数 | 计数或整数 | L1 | ✅ | | |
 | `net.tx_util_pct` | 上行带宽利用率 | 百分比 | L1 | ❎ | | |
 | `net.rx_util_pct` | 下行带宽利用率 | 百分比 | L1 | ❎ | | |
 | `net.link_mbps` | 链路协商速率 | 兆比特/秒 | L1 | ❎ | | |

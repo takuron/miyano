@@ -6,3 +6,12 @@ use sysinfo::System;
 pub(super) fn collect(out: &mut Snapshot) {
     out.field("system.hostname", System::host_name().ok());
 }
+
+/// Reads whole seconds since system boot.
+// // 读取系统自启动以来经过的整秒数。
+pub(super) fn sample(out: &mut Snapshot) {
+    out.field(
+        "uptime_s",
+        System::uptime().ok().and_then(crate::data::count),
+    );
+}

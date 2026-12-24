@@ -8,4 +8,7 @@ sysinfo = { version = "0.40.5", default-features = false, features = ["system"] 
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 
 [target."cfg(unix)".dependencies]
-nix = { version = "0.30.1", default-features = false, features = ["feature"] }
+nix = { version = "0.30.1", default-features = false, features = ["feature", "fs", "net"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+sysinfo = { version = "0.40.5", default-features = false, features = ["disk", "network"] }

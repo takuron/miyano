@@ -35,7 +35,8 @@ fn load_from(
     let candidates = explicit.into_iter().chain([system]).map(Ok).chain(portable);
     let mut missing = Vec::new();
     for candidate in candidates {
-        let path = candidate.map_err(|err| format!("无法定位可执行文件：{err}"))?;
+        let path =
+            candidate.map_err(|err| format!("Cannot locate the executable: {}", err.kind()))?;
         // 仅缺失时回退，避免掩盖更高优先级配置的权限或格式错误。
         match fs::read_to_string(&path) {
             Ok(source) => {
@@ -44,10 +45,19 @@ fn load_from(
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 missing.push(path.display().to_string());
             }
-            Err(err) => return Err(format!("无法读取配置文件 {}：{err}", path.display())),
+            Err(err) => {
+                return Err(format!(
+                    "Cannot read configuration file {}: {}",
+                    path.display(),
+                    err.kind()
+                ));
+            }
         }
     }
-    Err(format!("未找到配置文件，已查找：{}", missing.join("、")))
+    Err(format!(
+        "Configuration file not found. Searched {}",
+        missing.join(", ")
+    ))
 }
 
 #[cfg(test)]
@@ -77,6 +87,7 @@ mod tests {
         let configured = || load(Some(explicit.clone()));
 
         let error = configured().unwrap_err();
+        assert!(error.starts_with("Configuration file not found."));
         for name in ["explicit.toml", "system.toml", "config.toml"] {
             assert!(error.contains(name));
         }
@@ -97,9 +108,16 @@ mod tests {
         assert_eq!(configured().unwrap().interval.get(), 1);
 
         write(&explicit, 0);
-        assert!(configured().unwrap_err().contains("explicit.toml"));
+        let invalid = configured().unwrap_err();
+        assert!(
+            invalid.contains(
+                "explicit.toml: sample_interval_secs must be a positive integer in seconds"
+            )
+        );
         fs::write(&system, [0xff]).unwrap();
-        assert!(load(None).unwrap_err().contains("system.toml"));
+        let unreadable = load(None).unwrap_err();
+        assert!(unreadable.starts_with("Cannot read configuration file "));
+        assert!(unreadable.contains("system.toml"));
         fs::remove_dir_all(dir).unwrap();
     }
 }

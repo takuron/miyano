@@ -6,7 +6,7 @@
   "required": [
     "version",
     "status",
-    "sampled_at",
+    "reported_at",
     "data"
   ],
   "additionalProperties": false,
@@ -23,7 +23,8 @@
         8
       ]
     },
-    "sampled_at": {
+    "reported_at": {
+      "description": "生成本份报告的 UTC Unix 整数秒，同一报告重传时保持不变。",
       "type": "integer",
       "minimum": 1,
       "maximum": 9007199254740991

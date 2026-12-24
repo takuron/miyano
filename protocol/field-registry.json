@@ -1,5 +1,5 @@
 {
-  "registry_revision": 5,
+  "registry_revision": 7,
   "scope": "Report.data[].k + Board observations",
   "wire_value_type": "string",
   "levels": {
@@ -15,7 +15,9 @@
     "message 是服务器对外公告，L1，须显式批准公开。diagnostic.note 是内部说明，L2。两者均须按纯文本处理。",
     "禁止收集密码、私钥、令牌、PSK、原始环境变量、完整命令行、带凭证的连接串、原始请求正文及原始日志。",
     "所有集合和坐标对均待定义编码，此处没有隐含新数据类型。",
-    "修订 5 起，net.tx_bytes 和 net.rx_bytes 按 (net.window_start, sampled_at] 汇报。无起点的旧值不计入，区间重叠按 fields.md 第 6 节处理。"
+    "measure、percent 和 load 的各分量最多 8 位小数，含尾零。count 仅允许整数。",
+    "reported_at 是 Report 和 ACK 的汇报时间。agent.sampled_at 是可选的本地采样时间，只供业务使用。",
+    "收发字节、错误和丢弃计数共用 (net.window_start, reported_at] 区间，各项单独去重。"
   ],
   "kinds": {
     "ms": "毫秒",
@@ -69,8 +71,8 @@
       "kagami_min_version": null
     },
     {
-      "id": "sampled_at",
-      "label": "采样时间，Unix 秒",
+      "id": "reported_at",
+      "label": "汇报时间，Unix 秒",
       "level": "L0",
       "planned": true,
       "suzu_min_version": null,
@@ -87,16 +89,16 @@
   ],
   "summary": {
     "groups": 38,
-    "total": 609,
-    "planned": 71,
+    "total": 610,
+    "planned": 72,
     "not_planned": 538,
     "board_observations": 1,
     "by_level": {
       "L0": 33,
-      "L1": 356,
+      "L1": 357,
       "L2": 220
     },
-    "agent_fields": 70
+    "agent_fields": 71
   },
   "entries": [
     {
@@ -767,7 +769,9 @@
       "planned": true,
       "suzu_min_version": null,
       "kagami_min_version": null,
-      "value_format": "bool01"
+      "value_format": "bool01",
+      "note": "现版本固定为字符串 1，不影响设备声明状态。",
+      "source_hint": "当前版本常量"
     },
     {
       "id": "agent.heartbeat_rtt_ms",
@@ -829,13 +833,27 @@
     {
       "id": "agent.interval_s",
       "group": "探针自身",
-      "label": "采样周期",
+      "label": "汇报周期",
       "level": "L1",
       "kind": "s",
       "planned": true,
       "suzu_min_version": null,
       "kagami_min_version": null,
-      "value_format": "count"
+      "value_format": "count",
+      "note": "本目标 report_interval_secs，至少 60 秒。独立于本地采集周期、重试和心跳。"
+    },
+    {
+      "id": "agent.sampled_at",
+      "group": "探针自身",
+      "label": "本地采样时间",
+      "level": "L1",
+      "kind": "time",
+      "value_format": "count",
+      "source_hint": "本机快照",
+      "note": "本轮采集完成时的 UTC Unix 整数秒。随快照保存，允许重复或省略，不参与协议裁决。",
+      "planned": true,
+      "suzu_min_version": null,
+      "kagami_min_version": null
     },
     {
       "id": "agent.collection_ms",
@@ -846,7 +864,8 @@
       "planned": true,
       "suzu_min_version": null,
       "kagami_min_version": null,
-      "value_format": "measure"
+      "value_format": "measure",
+      "note": "仅本次本机指标采集和构建耗时，不含状态文件、筛选、编码、签名、网络和 ACK 等待。"
     },
     {
       "id": "agent.cpu_pct",
@@ -1030,7 +1049,8 @@
       "planned": true,
       "suzu_min_version": null,
       "kagami_min_version": null,
-      "value_format": "percent"
+      "value_format": "percent",
+      "note": "整机忙碌率。按总时间增量扣除 idle、iowait 和 steal 增量后的占比计算。"
     },
     {
       "id": "cpu.arch",
@@ -1776,7 +1796,9 @@
       "planned": true,
       "suzu_min_version": null,
       "kagami_min_version": null,
-      "value_format": "count"
+      "value_format": "count",
+      "note": "SwapTotal 转换为字节。无 Swap 时为零，Windows 始终为零。",
+      "source_hint": "系统 Swap 统计或 Windows 固定值"
     },
     {
       "id": "swap.cached_bytes",
@@ -1903,7 +1925,8 @@
       "planned": true,
       "suzu_min_version": null,
       "kagami_min_version": null,
-      "value_format": "percent"
+      "value_format": "percent",
+      "note": "所有本地持久化文件系统去重后，100 × 已用合计 / 总量合计。总量为零时省略。"
     },
     {
       "id": "disk.inode_used_pct",
@@ -1925,7 +1948,8 @@
       "planned": true,
       "suzu_min_version": null,
       "kagami_min_version": null,
-      "value_format": "count"
+      "value_format": "count",
+      "note": "按去重后的本地持久化文件系统汇总已分配空间，不含未用保留块。"
     },
     {
       "id": "disk.available_bytes",
@@ -1936,7 +1960,8 @@
       "planned": true,
       "suzu_min_version": null,
       "kagami_min_version": null,
-      "value_format": "count"
+      "value_format": "count",
+      "note": "对同一集合汇总普通用户可用字节，运行账户不改变计算口径。"
     },
     {
       "id": "disk.total_bytes",
@@ -1947,7 +1972,8 @@
       "planned": true,
       "suzu_min_version": null,
       "kagami_min_version": null,
-      "value_format": "count"
+      "value_format": "count",
+      "note": "已用与普通用户可用之和，排除未用保留空间。"
     },
     {
       "id": "disk.reserved_bytes",
@@ -2463,7 +2489,7 @@
       "kagami_min_version": null,
       "value_format": "count",
       "source_hint": "流量汇报记录",
-      "note": "上次收到匹配 stored 的流量报告的采样时间，初次起算用首个可靠观测时间。须早于 sampled_at。"
+      "note": "上次收到匹配 stored 的区间报告的 reported_at，初次起算用首次取得可靠计数的报告时间。须早于本次 reported_at。"
     },
     {
       "id": "net.tx_bytes",
@@ -2476,7 +2502,7 @@
       "kagami_min_version": null,
       "value_format": "count",
       "source_hint": "网卡计数器",
-      "note": "主机在 (net.window_start, sampled_at] 内累计发送的字节数。"
+      "note": "主机在 (net.window_start, reported_at] 内累计发送的字节数。"
     },
     {
       "id": "net.rx_bytes",
@@ -2489,7 +2515,7 @@
       "kagami_min_version": null,
       "value_format": "count",
       "source_hint": "网卡计数器",
-      "note": "主机在 (net.window_start, sampled_at] 内累计接收的字节数。"
+      "note": "主机在 (net.window_start, reported_at] 内累计接收的字节数。"
     },
     {
       "id": "net.tx_packets",
@@ -2536,46 +2562,50 @@
     {
       "id": "net.tx_errors",
       "group": "主机网络计数",
-      "label": "发送错误",
+      "label": "区间发送错误次数",
       "level": "L1",
       "kind": "n",
       "planned": true,
       "suzu_min_version": null,
       "kagami_min_version": null,
-      "value_format": "count"
+      "value_format": "count",
+      "note": "在 (net.window_start, reported_at] 内新增的发送错误次数，使用独立计数器。"
     },
     {
       "id": "net.rx_errors",
       "group": "主机网络计数",
-      "label": "接收错误",
+      "label": "区间接收错误次数",
       "level": "L1",
       "kind": "n",
       "planned": true,
       "suzu_min_version": null,
       "kagami_min_version": null,
-      "value_format": "count"
+      "value_format": "count",
+      "note": "在 (net.window_start, reported_at] 内新增的接收错误次数，使用独立计数器。"
     },
     {
       "id": "net.tx_dropped",
       "group": "主机网络计数",
-      "label": "发送丢包",
+      "label": "区间发送丢弃包数",
       "level": "L1",
       "kind": "n",
       "planned": true,
       "suzu_min_version": null,
       "kagami_min_version": null,
-      "value_format": "count"
+      "value_format": "count",
+      "note": "在 (net.window_start, reported_at] 内新增的发送丢弃包数，使用独立计数器。"
     },
     {
       "id": "net.rx_dropped",
       "group": "主机网络计数",
-      "label": "接收丢包",
+      "label": "区间接收丢弃包数",
       "level": "L1",
       "kind": "n",
       "planned": true,
       "suzu_min_version": null,
       "kagami_min_version": null,
-      "value_format": "count"
+      "value_format": "count",
+      "note": "在 (net.window_start, reported_at] 内新增的接收丢弃包数，使用独立计数器。"
     },
     {
       "id": "net.tx_util_pct",
@@ -2727,7 +2757,8 @@
       "planned": true,
       "suzu_min_version": null,
       "kagami_min_version": null,
-      "value_format": "privateIP"
+      "value_format": "privateIP",
+      "note": "只取本机单个 RFC 1918 IPv4 或 IPv6 ULA。优先使用指定地址或接口，否则在选定网卡中取唯一候选。歧义时省略，不带掩码、端口和接口名。"
     },
     {
       "id": "network.addresses",
