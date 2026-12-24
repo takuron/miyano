@@ -1,0 +1,47 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use super::valid_text;
+
+/// Metric keys and shared string values for local snapshots and filtered reports.
+// // 本地快照与过滤后的上报数据使用的指标键和共享字符串值。
+pub(crate) type Fields = BTreeMap<&'static str, Arc<str>>;
+
+/// Complete local observations, independent of Board configuration.
+// // 与 Board 配置无关的完整本机观测结果。
+#[derive(Default)]
+pub(crate) struct Snapshot {
+    fields: Fields,
+}
+
+impl Snapshot {
+    /// Returns unfiltered local values for in-process use only.
+    // // 返回未过滤的本地数据，仅供进程内部使用。
+    pub(crate) fn fields(&self) -> &Fields {
+        &self.fields
+    }
+
+    /// Inserts a valid value, skipping missing or unsafe text.
+    // // 写入有效字段，跳过缺失值或不符合纯文本约束的内容。
+    pub(crate) fn field(&mut self, key: &'static str, value: Option<String>) {
+        if let Some(value) = value.filter(|value| valid_text(value)) {
+            self.fields.insert(key, value.into());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_and_invalid_fields_are_omitted() {
+        let mut snapshot = Snapshot::default();
+        snapshot.field("os.name", None);
+        snapshot.field("cpu.model", Some("bad\nvalue".into()));
+        snapshot.field("os.kernel", Some("bad\u{202e}value".into()));
+        snapshot.field("os.version", Some("24.04".into()));
+        assert_eq!(snapshot.fields().len(), 1);
+        assert_eq!(&*snapshot.fields()["os.version"], "24.04");
+    }
+}

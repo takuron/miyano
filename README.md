@@ -1,6 +1,6 @@
 # miyano
 
-miyano 是一套服务器探针与监控面板。当前已初始化两个项目，采集、上报和面板业务仍待实现。
+miyano 是一套服务器探针与监控面板。探针已实现本地采样调度和启动信息采集，动态指标、上报和面板业务仍待实现。
 
 | 项目 | 角色 | 技术栈 |
 |---|---|---|
@@ -17,11 +17,19 @@ miyano 是一套服务器探针与监控面板。当前已初始化两个项目�
 
 ## 运行 MiyaNoSuzu
 
-探针采集范围见[首版探针参数](suzu/docs/probe.md)，常驻上报设计见 [TOML 配置草案](suzu/docs/config.md)和[配置模板](suzu/docs/config.example.toml)。当前程序尚未读取配置。在仓库根目录运行 Rust 示例程序。
+在仓库根目录运行本地调度循环，无需配置真实设备凭证。
 
 ```sh
-cargo run --manifest-path suzu/Cargo.toml
+cargo run --manifest-path suzu/Cargo.toml -- --config suzu/docs/config.example.toml
 ```
+
+启动时尝试读取全部已实现的本机字段，包括主机名。即使没有配置 Board 或权限为 `none`，也会生成一份完整的[进程内快照](suzu/src/data/snapshot.rs)。各 Board 的权限只控制发送内容，主机名仍需逐项授权才能上报。
+
+主循环启动即触发一次，之后每秒唤醒检查，按 `sample_interval_secs` 触发采样入口（默认 10 秒）。调试构建只提示触发、目标数和本地字段数，不打印字段值。按 Ctrl+C 停止。当前尚未读取状态 JSON 或连接 Board。
+
+配置查找顺序为 `--config` 指定的路径、系统默认路径、可执行文件同目录的 `config.toml`。Unix 系统（含 Linux）默认使用 `/etc/miyanosuzu/config.toml`，Windows 默认使用 `%ProgramData%\miyanosuzu\config.toml`。仅在文件不存在时回退。
+
+详见 [Suzu 项目结构设计](suzu/docs/architecture.md)、[TOML 配置草案](suzu/docs/config.md)、[配置模板](suzu/docs/config.example.toml)和[首版探针参数](suzu/docs/probe.md)。
 
 ## 开发 MiyaNoKagami
 

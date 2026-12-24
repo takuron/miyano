@@ -2,13 +2,33 @@
 
 [首版探针参数](probe.md) · [配置模板](config.example.toml) · [状态文件示例](status.example.json) · [传输规范](../../protocol/transport.md) · [Report 负载规范](../../protocol/report.md)
 
-本文约定 Suzu 如何读取配置并自主上报。当前 [Rust 入口](../src/main.rs) 仍是示例程序，尚未实现配置读取、命令行参数或常驻循环。配置格式独立版本化，沿用 miyano v1 的报文和 ACK，无需修改 Board 协议。
+**当前实现范围。** [Rust 主循环](../src/main.rs)支持常驻调度和 `--config`。[配置读取](../src/config.rs)检查 TOML 语法、顶层键名、`config_version`、`sample_interval_secs`，以及各 Board 的 `permissions`、`whitelist`、`blacklist`、`report_interval_secs`。以下配置可在本地试采系统和探针版本，启动时只读一次，无需真实凭证。
+
+```toml
+config_version = 1
+sample_interval_secs = 10
+```
+
+当前允许省略 `boards`。本地始终尝试采集所有已实现的启动字段，包括主机名，生成一份[启动快照](probe.md)。`permissions`、`whitelist`、`blacklist` 仅控制该目标接收的内容。已实现[发送前的字段筛选](../src/board.rs)，由调用方在生成新 Report 时按目标补充获准的 `agent.interval_s`，尚未启动网络发送。
+
+主循环以启动时刻为基准，每秒唤醒一次。每次处理后休眠到下一个整秒，避免处理耗时造成累计漂移。若调度延迟跨过多个周期，只触发当前周期一次。动态采集、读取状态文件和上报尚未实现，设备 UUID、入口、密钥及状态文件设置暂不校验。下文描述完整上报版本的配置设计。
 
 ## 1. 文件位置和加载
 
-- Linux 默认读取 **`/etc/miyano/suzu.toml`**。可用 `miyanosuzu --config <路径>` 指定唯一配置文件，相对路径以进程启动时的工作目录为准。未指定时不搜索工作目录。其他平台在约定默认位置前显式指定路径。
-- 使用 UTF-8 编码的 TOML 1.0。启动时一次读入并完整校验，通过后才采样、联网。文件缺失、不可读、字段缺失（无默认值）、未知字段、重复定义、类型或取值错误均以非零状态退出。修改后重启生效。
-- 文件含明文凭证和私有入口，建议归运行账户所有，权限 `0600`。不要提交实际配置。错误只指出字段位置和原因，例如“第 2 个 Board 的 psk_base64 解码长度错误”，不打印原始行、密钥、完整入口、认证头或消息正文。
+启动时按以下顺序查找，使用首个找到的文件，不合并配置。
+
+| 优先级 | 位置 | 规则 |
+|---|---|---|
+| 1 | 命令行 | `miyanosuzu --config <路径>`，相对路径以启动时的工作目录为准。省略参数时跳过 |
+| 2 | 系统默认 | Linux、macOS、BSD 等 Unix 系统使用 `/etc/miyanosuzu/config.toml`。Windows 使用 `%ProgramData%\miyanosuzu\config.toml`，环境变量缺失或不是绝对路径时使用 `C:\ProgramData\miyanosuzu\config.toml` |
+| 3 | 程序目录 | 可执行文件同目录的 `config.toml`。从其他工作目录启动时也查找程序所在目录 |
+
+沿用旧版系统配置时，请将文件移到新的系统默认路径，或用 `--config` 显式指定旧文件。
+
+仅当文件或其父目录不存在时继续查找。即使显式指定的路径不存在，也会尝试系统默认位置和程序目录。文件不可读或配置无效时立即报错退出。全部缺失时列出查找过的路径并退出。
+
+- 使用 UTF-8 编码的 TOML 1.0。启动时一次读入并完整校验，通过后才采样、联网。字段缺失（无默认值）、未知字段、重复定义、类型或取值错误均以非零状态退出。修改后重启生效。
+- 文件含明文凭证和私有入口，建议只允许运行账户和管理员访问，Unix 下可设为 `0600`。不要提交实际配置。错误只指出字段位置和原因，例如“第 2 个 Board 的 psk_base64 解码长度错误”，不打印原始行、密钥、完整入口、认证头或消息正文。
 
 ## 2. 单个和多个 Board
 
@@ -73,7 +93,7 @@ whitelist = ["cpu.used_pct"]
 | `default` | 仅 `cpu.used_pct`、`mem.used_pct`、`disk.used_pct`、`swap.used_pct`。隐藏具体容量、负载、运行时间、网络、磁盘 I/O、往返耗时和消息 |
 | `none` | 仅汇报状态，发送 `"data":[]`。仍按周期发送并等待 ACK |
 
-`whitelist` 是可选的本地逐项授权，`blacklist` 用于排除。键名区分大小写，不使用通配符，同一列表内不得重复。无需查询对方的字段目录。本地没有采集能力的键不产生数据。`network.private_ip` 和 `system.hostname` 默认不采集，只有对目标单独授权后才能采集和发送，且禁止公开。`edge.rtt_ms` 仅由 Board 观测。Report 中的同名项会被安全忽略。
+`whitelist` 是可选的本地逐项授权，`blacklist` 用于排除。键名区分大小写，不使用通配符，同一列表内不得重复。无需查询对方的字段目录。本地没有采集能力的键不产生数据。`network.private_ip` 和 `system.hostname` 只有对目标单独授权后才能发送，且禁止公开。即使使用 `all` 也须显式加入白名单。`edge.rtt_ms` 仅由 Board 观测。Report 中的同名项会被安全忽略。
 
 比如在主面板的 `[[boards]]` 内加入以下配置，最终只共享 CPU、内存、磁盘使用率和可用的上报往返耗时。
 
@@ -83,7 +103,7 @@ whitelist = ["response_ms", "message"]
 blacklist = ["swap.used_pct", "message"]
 ```
 
-- 按所有目标实际需要的并集做本地观测，按目标过滤后再编码。只报状态时可跳过资源指标采集。采集失败或观测窗口不足时省略该项，保留真实零值，不沿用旧值。速率按相邻有效观测的实际经过时间计算。
+- 按本机能力全量观测，各连接任务在编码前独立过滤。只报状态的目标不会改变本地采集范围。采集失败或观测窗口不足时省略该项，保留真实零值，不沿用旧值。速率按相邻有效观测的实际经过时间计算。
 - `response_ms` 只取本目标最近一次未重传且收到有效匹配 ACK 的业务往返时间，首次或归属不明时省略。不得使用其他 Board 的耗时或 Ping 延迟。
 - 名单控制直接发送的键。按[字段解释与展示](../../protocol/fields.md)第 5 节，Board 仍可用容量数据计算使用率。例如禁止 `mem.used_pct` 却允许 `mem.used_bytes` 和 `mem.total_bytes` 时，面板仍可显示内存使用率。
 

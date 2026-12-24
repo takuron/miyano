@@ -1,4 +1,5 @@
-# MiyaNoSuzu 配置草案。复制到 /etc/miyano/suzu.toml，替换所有占位符。
+# MiyaNoSuzu 配置草案。复制到系统默认位置或程序同目录的 config.toml，替换所有占位符。
+# 依次查找 --config 指定路径、系统默认位置、程序目录，仅文件缺失时回退。
 # 顶层字段写在所有表之前。UUID 取自协议测试向量，部署时换成自己的。
 config_version = 1
 device_uuid = "00112233-4455-4677-8899-aabbccddeeff"
@@ -21,8 +22,8 @@ ack_timeout_secs = 30
 
 # default 只共享 CPU、内存、磁盘、Swap 使用率。all 也会共享状态文件中的消息。
 permissions = "default"
-# all 不自动包含私网地址和主机名。以下只控制本地共享，不用于校验收到的报文。
-# 可用 ["response_ms", "message"] 增加授权，用 ["swap.used_pct"] 排除 Swap。
+# 权限只控制本目标的上报内容，不影响本地采集。
+# all 不自动上报私网地址和主机名。需要上报主机名时可将 whitelist 改为 ["system.hostname"]。
 whitelist = []
 blacklist = []
 
