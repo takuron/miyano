@@ -24,6 +24,7 @@ ack_timeout_secs = 30
 permissions = "default"
 # 权限只控制本目标的上报内容，不影响本地采集。
 # all 不自动上报私网地址和主机名。需要上报主机名时可将 whitelist 改为 ["system.hostname"]。
+# 区间流量功能实现后，按需将 whitelist 改为 ["net.window_start", "net.tx_bytes", "net.rx_bytes"]。
 whitelist = []
 blacklist = []
 

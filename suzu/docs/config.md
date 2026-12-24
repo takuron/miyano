@@ -2,14 +2,14 @@
 
 [首版探针参数](probe.md) · [配置模板](config.example.toml) · [状态文件示例](status.example.json) · [传输规范](../../protocol/transport.md) · [Report 负载规范](../../protocol/report.md)
 
-**当前实现范围。** [Rust 主循环](../src/main.rs)支持常驻调度和 `--config`。[配置读取](../src/config.rs)检查 TOML 语法、顶层键名、`config_version`、`sample_interval_secs`，以及各 Board 的 `permissions`、`whitelist`、`blacklist`、`report_interval_secs`。以下配置可在本地试采系统和探针版本，启动时只读一次，无需真实凭证。
+**当前实现范围。** [Rust 主循环](../src/controller/runtime.rs)支持常驻调度和 `--config`。[配置读取](../src/config/mod.rs)检查 TOML 语法、顶层键名、`config_version`、`sample_interval_secs`，以及各 Board 的 `permissions`、`whitelist`、`blacklist`、`report_interval_secs`。以下配置可在本地试采系统和探针版本，启动时只读一次，无需真实凭证。
 
 ```toml
 config_version = 1
 sample_interval_secs = 10
 ```
 
-当前允许省略 `boards`。本地始终尝试采集所有已实现的启动字段，包括主机名，生成一份[启动快照](probe.md)。`permissions`、`whitelist`、`blacklist` 仅控制该目标接收的内容。已实现[发送前的字段筛选](../src/board.rs)，由调用方在生成新 Report 时按目标补充获准的 `agent.interval_s`，尚未启动网络发送。
+当前允许省略 `boards`。本地始终尝试采集所有已实现的启动字段，包括主机名，生成一份[启动快照](probe.md)。`permissions`、`whitelist`、`blacklist` 仅控制该目标接收的内容。[目标控制器](../src/controller/board.rs)启动时及各自周期到期时调用[字段组装](../src/report/builder.rs)，按目标补充获准的 `agent.interval_s`，只保留本目标最近一次准备的字段。此阶段不生成签名包、不连接 Board。
 
 主循环以启动时刻为基准，每秒唤醒一次。每次处理后休眠到下一个整秒，避免处理耗时造成累计漂移。若调度延迟跨过多个周期，只触发当前周期一次。动态采集、读取状态文件和上报尚未实现，设备 UUID、入口、密钥及状态文件设置暂不校验。下文描述完整上报版本的配置设计。
 
@@ -107,6 +107,12 @@ blacklist = ["swap.used_pct", "message"]
 - `response_ms` 只取本目标最近一次未重传且收到有效匹配 ACK 的业务往返时间，首次或归属不明时省略。不得使用其他 Board 的耗时或 Ping 延迟。
 - 名单控制直接发送的键。按[字段解释与展示](../../protocol/fields.md)第 5 节，Board 仍可用容量数据计算使用率。例如禁止 `mem.used_pct` 却允许 `mem.used_bytes` 和 `mem.total_bytes` 时，面板仍可显示内存使用率。
 
+**区间流量授权（待实现）。** `default` 和 `none` 下，如需汇报距上次确认以来的收发字节数，把以下三个键加入该目标的白名单。只允许单向时去掉另一方向。原先只列字节数的配置需补上起点。若 `net.window_start` 被排除，两个方向都省略。若两个方向都不发送，也省略起点。速率字段单独授权。
+
+```toml
+whitelist = ["net.window_start", "net.tx_bytes", "net.rx_bytes"]
+```
+
 ## 4. 服务器状态文件
 
 默认不读取状态文件，始终汇报 `status = 8`，不附带消息。要启用，在顶层标量之后、第一个 `[[boards]]` 之前加入以下配置。
@@ -149,6 +155,8 @@ directory = "/run/miyano"
 **本地观测。** 启动即观测，随后按 `sample_interval_secs` 更新观测窗口。仅本地观测不发包，不消耗 Board 配额，也不替换待重试快照。某个 Board 到期时，若同刻已有观测则复用，否则按需补采一次，不移动原有定时器。补采也更新本地观测窗口。只需状态时取本次状态生成时间。
 
 **各 Board 的汇报时钟。** 传输规范第 2、7 节的 T 对应各自的 `report_interval_secs`。确认首次运行时立即生成首份 Report。重启时每个目标距已知上次快照至少 60 秒，无法确认时先等 60 秒。此后从各自首轮起每 T 秒生成新快照。暂停恢复时跳过错过的周期，只生成最新一份。重连、ACK 和重试不重置周期。
+
+**各目标的流量进度。** Suzu 独立保存每个目标上次收到有效 `stored` 的流量报告对应的采样时间和计数。断线期间新样本替代旧样本，起点保持不变。恢复后按原有时钟与退避规则发送，区间可以长于 T。另一目标的确认不改变本目标的进度。详见[流量统计设计](architecture.md)第 6 节。
 
 线上 `sampled_at` 取本轮实际采样时间，`signed_at` 取实际发送前的时间，均为 UTC Unix 整数秒。同一 Board 的相邻新快照必须满足 `sampled_at` 至少递增 60 秒。若因调度延迟或时钟回拨不足 60 秒，推迟到满足条件时重新采样。若签发时间早于采样时间，暂停发送并校时。
 

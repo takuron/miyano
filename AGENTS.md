@@ -17,10 +17,12 @@
 | 目录 | 用途 | 优先查看 |
 |---|---|---|
 | 仓库根目录 | 项目说明、协作规范和开发记录 | [README.md](README.md)、[日志脚本](llm_log.py)、[开发日志](llm_log.txt) |
-| [suzu/](suzu/) | Rust 2024 探针，负责采样、签名、上报与重试 | [项目结构设计](suzu/docs/architecture.md)、[首版探针参数](suzu/docs/probe.md)、[配置草案](suzu/docs/config.md)、[主循环](suzu/src/main.rs)、[采样配置](suzu/src/config.rs)、[依赖和包配置](suzu/Cargo.toml) |
+| [suzu/](suzu/) | Rust 2024 探针，负责采样、签名、上报与重试 | [项目结构设计](suzu/docs/architecture.md)、[首版探针参数](suzu/docs/probe.md)、[配置草案](suzu/docs/config.md)、[程序入口](suzu/src/main.rs)、[配置加载](suzu/src/config/mod.rs)、[依赖和包配置](suzu/Cargo.toml) |
 | [suzu/src/probe/](suzu/src/probe/) | 按类别全量采集本机信息，构造快照 | [采集入口](suzu/src/probe/mod.rs)、[采集口径](suzu/docs/probe.md) |
 | [suzu/src/data/](suzu/src/data/) | 探针数据模型、字段值校验和进程内快照存储 | [模块入口](suzu/src/data/mod.rs)、[快照模型](suzu/src/data/snapshot.rs)、[读写锁与存储](suzu/src/data/store.rs)、[字段值](suzu/src/data/value.rs) |
-| [suzu/src/board.rs](suzu/src/board.rs) | 按 Board 的权限筛选待上报字段，补充目标专属值 | [配置草案](suzu/docs/config.md) |
+| [suzu/src/config/](suzu/src/config/) | 解析参数、选择配置路径、校验 TOML | [命令行](suzu/src/config/cli.rs)、[路径](suzu/src/config/path.rs)、[设置](suzu/src/config/settings.rs) |
+| [suzu/src/controller/](suzu/src/controller/) | 常驻循环、采样协调与每个 Board 的汇报时钟 | [主循环](suzu/src/controller/runtime.rs)、[时钟](suzu/src/controller/schedule.rs)、[采样](suzu/src/controller/sampling.rs)、[目标控制器](suzu/src/controller/board.rs) |
+| [suzu/src/report/](suzu/src/report/) | 按 Board 的权限筛选待上报字段，补充目标专属值 | [权限策略](suzu/src/report/policy.rs)、[字段组装](suzu/src/report/builder.rs) |
 | [kagami/](kagami/) | SvelteKit 面板与 Workers 部署单元 | [本地开发与部署](kagami/README.md)、[pnpm 脚本](kagami/package.json)、[适配器](kagami/svelte.config.js)、[Wrangler 配置](kagami/wrangler.jsonc) |
 | [kagami/src/routes/](kagami/src/routes/) | 页面、路由和请求处理 | [页面布局](kagami/src/routes/+layout.svelte)、[首页](kagami/src/routes/+page.svelte)、[服务端加载示例](kagami/src/routes/+page.server.ts) |
 | [kagami/src/lib/](kagami/src/lib/) | 可复用的组件和逻辑 | [库入口](kagami/src/lib/index.ts)，平台绑定类型见 [app.d.ts](kagami/src/app.d.ts) |

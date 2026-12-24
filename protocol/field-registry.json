@@ -1,5 +1,5 @@
 {
-  "registry_revision": 4,
+  "registry_revision": 5,
   "scope": "Report.data[].k + Board observations",
   "wire_value_type": "string",
   "levels": {
@@ -14,7 +14,8 @@
     "公开级别不授予采集权限。未计划实现的字段不启用采集、上报或展示。",
     "message 是服务器对外公告，L1，须显式批准公开。diagnostic.note 是内部说明，L2。两者均须按纯文本处理。",
     "禁止收集密码、私钥、令牌、PSK、原始环境变量、完整命令行、带凭证的连接串、原始请求正文及原始日志。",
-    "所有集合和坐标对均待定义编码，此处没有隐含新数据类型。"
+    "所有集合和坐标对均待定义编码，此处没有隐含新数据类型。",
+    "修订 5 起，net.tx_bytes 和 net.rx_bytes 按 (net.window_start, sampled_at] 汇报。无起点的旧值不计入，区间重叠按 fields.md 第 6 节处理。"
   ],
   "kinds": {
     "ms": "毫秒",
@@ -86,16 +87,16 @@
   ],
   "summary": {
     "groups": 38,
-    "total": 608,
-    "planned": 70,
+    "total": 609,
+    "planned": 71,
     "not_planned": 538,
     "board_observations": 1,
     "by_level": {
       "L0": 33,
-      "L1": 355,
+      "L1": 356,
       "L2": 220
     },
-    "agent_fields": 69
+    "agent_fields": 70
   },
   "entries": [
     {
@@ -2452,26 +2453,43 @@
       "value_format": "measure"
     },
     {
+      "id": "net.window_start",
+      "group": "主机网络计数",
+      "label": "流量统计起点",
+      "level": "L1",
+      "kind": "time",
+      "planned": true,
+      "suzu_min_version": null,
+      "kagami_min_version": null,
+      "value_format": "count",
+      "source_hint": "流量汇报记录",
+      "note": "上次收到匹配 stored 的流量报告的采样时间，初次起算用首个可靠观测时间。须早于 sampled_at。"
+    },
+    {
       "id": "net.tx_bytes",
       "group": "主机网络计数",
-      "label": "累计上行字节",
+      "label": "自上次汇报以来累计上行字节",
       "level": "L1",
       "kind": "B",
       "planned": true,
       "suzu_min_version": null,
       "kagami_min_version": null,
-      "value_format": "count"
+      "value_format": "count",
+      "source_hint": "网卡计数器",
+      "note": "主机在 (net.window_start, sampled_at] 内累计发送的字节数。"
     },
     {
       "id": "net.rx_bytes",
       "group": "主机网络计数",
-      "label": "累计下行字节",
+      "label": "自上次汇报以来累计下行字节",
       "level": "L1",
       "kind": "B",
       "planned": true,
       "suzu_min_version": null,
       "kagami_min_version": null,
-      "value_format": "count"
+      "value_format": "count",
+      "source_hint": "网卡计数器",
+      "note": "主机在 (net.window_start, sampled_at] 内累计接收的字节数。"
     },
     {
       "id": "net.tx_packets",

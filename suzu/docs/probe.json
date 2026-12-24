@@ -1,16 +1,16 @@
 {
   "profile": "miyano-suzu-first-release",
-  "registry_revision": 4,
+  "registry_revision": 5,
   "wire_value_type": "string",
   "summary": {
-    "total": 69,
+    "total": 70,
     "by_level": {
       "L0": 10,
-      "L1": 57,
+      "L1": 58,
       "L2": 2
     },
     "board_only": 1,
-    "combined_total": 70,
+    "combined_total": 71,
     "by_group": {
       "状态与公告": 2,
       "操作系统与内核": 4,
@@ -22,7 +22,7 @@
       "交换空间": 6,
       "资源压力": 3,
       "存储空间与IO": 10,
-      "主机网络计数": 10,
+      "主机网络计数": 11,
       "网络身份与配置": 1,
       "资源控制组": 4
     }
@@ -30,14 +30,15 @@
   "rules": [
     "按 Linux VPS 或物理机优先筛选。仅采集当前权限和命名空间内可见的信息。无需外部查询、云厂商 API、扫描服务端口或提升权限。其他系统有同口径本地接口时可适配。",
     "Agent 在本机权限范围内尝试采集全部已实现的本机字段，Board 权限只影响发送。L2 须按目标显式授权才可发送，禁止公开。L1 默认不公开，message 仅供运营者发布单行纯文本公告。",
-    "Suzu 计划采集 69 项。Board 安全忽略未知键和 Board 专属键，不解析其值，不报错，也不覆盖本地观测。",
+    "Suzu 计划采集 70 项。Board 安全忽略未知键和 Board 专属键，不解析其值，不报错，也不覆盖本地观测。",
     "上报仍使用字符串 k、v。计数、非负数、百分比、负载三元组和单行纯文本按字段定义转换。bool01 只允许字符串 0 或 1，privateIP 为本表限定的单个私网地址。本机无读数或无权采集时省略。真实零值照常发送。",
     "每轮尽量复用同一批本机读取结果。静态信息可在启动和配置刷新时读并缓存，获准共享的静态项仍随每次完整快照发送。不得只在连接建立时发送一次。",
     "速率和 CPU 时间比例用两次有效观测及单调时钟。首次、计数器倒退、统计范围变化或分母非正时跳过受影响的派生值。CPU 分母为 user、nice、system、idle、iowait、irq、softirq、steal 增量之和，不重复叠加 guest。",
     "Linux 内存表标注 kB 的计数乘 1024。网络方向以主机为准，沿用相同网卡集合并去重。优先使用网卡独立统计项。丢弃计数不能直接当作端到端丢包率。",
     "cgroup 只报告探针所处目标组的显式限制。若探针仅运行在独立服务组，不应把该组上限当作整台 VPS 的规格。系统级和容器级数字分开展示。",
     "公网出口地址可由 Board 从可信请求上下文观察，代理或 NAT 环境下仅代表可见出口。流量套餐、余额、续费、归属地等交给管理员配置或独立数据源。",
-    "agent.interval_s 取目标 Board 的 report_interval_secs。agent.heartbeat_rtt_ms 和 response_ms 各自按目标维护。"
+    "agent.interval_s 取目标 Board 的 report_interval_secs。agent.heartbeat_rtt_ms 和 response_ms 各自按目标维护。",
+    "各目标独立维护流量起点。首次只记读数，之后仅在当前流量报告收到匹配的 stored 时推进到其采样时刻。断线期间延续区间，无法确认连续性时重新起算。"
   ],
   "entries": [
     {
@@ -606,24 +607,34 @@
       "note": "同一网卡集合接收字节增量除以实际经过秒数。"
     },
     {
+      "id": "net.window_start",
+      "group": "主机网络计数",
+      "label": "流量统计起点",
+      "level": "L1",
+      "kind": "time",
+      "value_format": "count",
+      "source_hint": "流量汇报记录",
+      "note": "上次收到匹配 stored 的流量报告的采样时间，初次起算用首个可靠观测时间。须早于 sampled_at。"
+    },
+    {
       "id": "net.tx_bytes",
       "group": "主机网络计数",
-      "label": "累计上行字节",
+      "label": "自上次汇报以来累计上行字节",
       "level": "L1",
       "kind": "B",
       "value_format": "count",
       "source_hint": "网卡计数器",
-      "note": "所选网卡当前计数周期内累计发送字节。重启或重置后可降低，不能跨快照相加。"
+      "note": "主机在 (net.window_start, sampled_at] 内累计发送的字节数。"
     },
     {
       "id": "net.rx_bytes",
       "group": "主机网络计数",
-      "label": "累计下行字节",
+      "label": "自上次汇报以来累计下行字节",
       "level": "L1",
       "kind": "B",
       "value_format": "count",
       "source_hint": "网卡计数器",
-      "note": "所选网卡当前计数周期内累计接收字节。重启或重置后可降低，不能跨快照相加。"
+      "note": "主机在 (net.window_start, sampled_at] 内累计接收的字节数。"
     },
     {
       "id": "net.tx_packets_per_s",
