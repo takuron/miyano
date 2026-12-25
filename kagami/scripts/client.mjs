@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { request } from 'node:https';
 import WebSocket from 'ws';
 
 export function localClient() {
@@ -32,6 +33,36 @@ export function client(uuid, psk, url, ca) {
 	function connect(path = url, auth = headers()) {
 		return new WebSocket(path, { headers: auth, ca, perMessageDeflate: false, handshakeTimeout: 5000 });
 	}
+	// 使用与 WSS 相同的本地证书，禁止自动重定向和无界响应。
+	function post(bytes) {
+		const target = new URL('report', url);
+		target.protocol = 'https:';
+		return new Promise((resolve, reject) => {
+			const req = request(target, {
+				method: 'POST', ca, signal: AbortSignal.timeout(15000),
+				headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length }
+			}, res => {
+				const chunks = [];
+				let length = 0;
+				res.on('data', chunk => {
+					length += chunk.length;
+					if (length > 65536) res.destroy(Error('响应过长'));
+					else chunks.push(chunk);
+				});
+				res.on('error', reject);
+				res.on('end', () => {
+					const { statusCode: status, headers } = res;
+					if (headers['cache-control'] !== 'no-store' || headers['content-encoding'] ||
+						(status === 200 ? headers['content-type'] !== 'application/octet-stream' : length !== 0)) {
+						return reject(Error('无效的 POST 响应'));
+					}
+					resolve({ status, headers, body: Buffer.concat(chunks) });
+				});
+			});
+			req.on('error', reject);
+			req.end(bytes);
+		});
+	}
 	function packet(payload, seconds = now()) {
 		const bytes = Buffer.concat([Buffer.from([1, 1]), identity(seconds), Buffer.from(payload)]);
 		return Buffer.concat([bytes, tag('agent-report', bytes)]);
@@ -47,5 +78,5 @@ export function client(uuid, psk, url, ca) {
 			!['stored', 'ignored'].includes(value.status)) throw Error('ACK 不匹配');
 		return value.status;
 	}
-	return { connect, headers, packet, ack, url };
+	return { connect, headers, packet, post, ack, url };
 }

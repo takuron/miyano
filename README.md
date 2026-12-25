@@ -1,6 +1,6 @@
 # miyano
 
-miyano 是一套服务器探针与监控面板。探针已实现启动信息缓存、周期采样和分目标字段准备。面板后端已实现 WSS 接收、签名 ACK 和 D1 存储。探针网络发送、HTTPS 降级与监控展示仍待实现。
+miyano 是一套服务器探针与监控面板。探针已实现启动信息缓存、周期采样和分目标字段准备。面板后端已实现 WSS 和 HTTPS POST 接收、签名 ACK 和 D1 存储。探针网络发送、自动降级与监控展示仍待实现。
 
 | 项目 | 角色 | 技术栈 |
 |---|---|---|
@@ -53,4 +53,4 @@ pnpm dev
 
 在 `kagami/` 中执行 `pnpm preview` 可用本地 Workers 运行时预览，执行 `pnpm run deploy:check` 可预演部署。两种开发模式共享本地 D1 和 KV，无需 Cloudflare 账户。详见[开发与部署说明](kagami/README.md)。
 
-在 Suzu 接入上报前，可用面板自带的[本地 WSS 调试流程](kagami/README.md#本地-wss-调试)验证握手、上报、签名 ACK 和数据写入。
+在 Suzu 接入上报前，可用面板自带的[本地上报调试流程](kagami/README.md#本地上报调试)验证 WSS 握手、HTTPS 首报、跨通道重传、签名 ACK 和数据写入。

@@ -1,0 +1,41 @@
+import type { ExecutionContext } from '@cloudflare/workers-types';
+import { commitReport, InvalidReport, type EdgeObservation, type ReportSession } from '../storage/index.ts';
+import { authenticate } from './auth.ts';
+import { decodeReport, envelope, Rejected, signAck } from './packet.ts';
+
+type Channel =
+	| { uuid: string; session: ReportSession; postEdge?: never }
+	| { uuid?: never; session?: never; postEdge?: EdgeObservation & { source: 'post' } };
+
+/**
+ * 两种通道共用原始字节验签、报告校验、原子裁决和 ACK 签发。
+ * @param receivedMs 收齐完整二进制包的 Unix 毫秒，凭证回源时不得重取
+ * @returns 已签名的 ACK 字节或可由通道映射的失败原因
+ */
+export async function receiveReport(
+	env: App.Platform['env'], ctx: ExecutionContext, data: ArrayBuffer, receivedMs: number, channel: Channel
+) {
+	try {
+		const packet = envelope(data, channel.uuid, receivedMs);
+		let auth = await authenticate(env, ctx, packet, 'report');
+		const report = decodeReport(packet);
+		const submit = () => commitReport(env.DB, packet.uuid, auth.revision, report,
+			{ ...auth, postEdge: channel.postEdge }, channel.session);
+		let decision = await submit();
+		// 凭证可能仅重新封装。首次身份不匹配时未占配额，允许回源重验同一个包。
+		if (decision === 'unauthorized') {
+			auth = await authenticate(env, ctx, packet, 'refresh');
+			decision = await submit();
+		}
+		if (decision !== 'stored' && decision !== 'ignored') return decision;
+		return await signAck(auth.hmac, packet.uuid, report.reported_at, decision);
+	} catch (error) {
+		if (error instanceof InvalidReport) return 'invalid';
+		if (error instanceof Rejected) {
+			if (error.code === 1008) return 'unauthorized';
+			if (error.code === 1009) return 'oversize';
+			return 'protocol';
+		}
+		return 'busy';
+	}
+}

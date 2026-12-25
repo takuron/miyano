@@ -27,12 +27,12 @@
 | [kagami/docs/](kagami/docs/) | 面板架构与实施计划 | [数据接收与分析核心](kagami/docs/ingestion.md)、[D1 数据库字段规范](kagami/docs/database.md) |
 | [kagami/src/routes/](kagami/src/routes/) | 页面、路由和请求处理 | [页面布局](kagami/src/routes/+layout.svelte)、[首页](kagami/src/routes/+page.svelte)、[服务端加载示例](kagami/src/routes/+page.server.ts) |
 | [kagami/src/lib/](kagami/src/lib/) | 可复用的组件和逻辑 | [库入口](kagami/src/lib/index.ts)，平台绑定类型见 [app.d.ts](kagami/src/app.d.ts) |
-| [kagami/src/worker.ts](kagami/src/worker.ts) | 优先分派 WSS，普通页面请求交给 SvelteKit | [Worker 配置](kagami/wrangler.jsonc)、[独立适配器输出](kagami/wrangler.adapter.jsonc)、[入口类型](kagami/src/adapter.d.ts) |
-| [kagami/src/lib/server/protocol/](kagami/src/lib/server/protocol/) | WSS 认证、解析、限流与配置缓存、签名确认 | [连接](kagami/src/lib/server/protocol/socket.ts)、[数据包](kagami/src/lib/server/protocol/packet.ts)、[认证缓存](kagami/src/lib/server/protocol/auth.ts)、[测试向量](kagami/tests/protocol.test.mjs) |
-| [kagami/scripts/](kagami/scripts/) | 本地隔离调试 | [初始化和登记](kagami/scripts/debug.mjs)、[客户端](kagami/scripts/client.mjs)、[样例写入](kagami/scripts/send.mjs)、[WSS 联调](kagami/scripts/check-wss.mjs) |
+| [kagami/src/worker.ts](kagami/src/worker.ts) | 优先分派 WSS 和 HTTPS POST，普通页面请求交给 SvelteKit | [Worker 配置](kagami/wrangler.jsonc)、[独立适配器输出](kagami/wrangler.adapter.jsonc)、[入口类型](kagami/src/adapter.d.ts) |
+| [kagami/src/lib/server/protocol/](kagami/src/lib/server/protocol/) | 上报认证、解析、限流与配置缓存、签名确认 | [路由](kagami/src/lib/server/protocol/router.ts)、[POST](kagami/src/lib/server/protocol/http.ts)、[共用处理](kagami/src/lib/server/protocol/report.ts)、[WSS 连接](kagami/src/lib/server/protocol/socket.ts)、[数据包](kagami/src/lib/server/protocol/packet.ts)、[认证缓存](kagami/src/lib/server/protocol/auth.ts)、[测试向量](kagami/tests/protocol.test.mjs) |
+| [kagami/scripts/](kagami/scripts/) | 本地隔离调试 | [初始化和登记](kagami/scripts/debug.mjs)、[客户端](kagami/scripts/client.mjs)、[样例写入](kagami/scripts/send.mjs)、[WSS 与 HTTPS 联调](kagami/scripts/check-transport.mjs) |
 | [kagami/src/lib/server/ingest/](kagami/src/lib/server/ingest/) | 校验已验签报告的业务字段，构造快照与历史点 | [字段目录](kagami/src/lib/server/ingest/catalog.ts)、[值转换](kagami/src/lib/server/ingest/fields.ts)、[快照](kagami/src/lib/server/ingest/snapshot.ts)、[区间累计](kagami/src/lib/server/ingest/traffic.ts) |
 | [kagami/src/lib/server/storage/](kagami/src/lib/server/storage/) | 服务端 D1 操作、连接内计算状态与配置版本核对 | [入口](kagami/src/lib/server/storage/index.ts)、[设备和凭证](kagami/src/lib/server/storage/devices.ts)、[报告裁决与写入](kagami/src/lib/server/storage/reports.ts)、[配置](kagami/src/lib/server/storage/settings.ts) |
-| [kagami/migrations/](kagami/migrations/)、[kagami/tests/](kagami/tests/) | 数据库迁移和隔离测试 | [四张业务表](kagami/migrations/0001_board.sql)、[本地 D1 测试](kagami/tests/storage.test.mjs) |
+| [kagami/migrations/](kagami/migrations/)、[kagami/tests/](kagami/tests/) | 数据库迁移和隔离测试 | [四张业务表](kagami/migrations/0001_board.sql)、[本地 D1 测试](kagami/tests/storage.test.mjs)、[跨通道测试](kagami/tests/http.test.mjs) |
 | [kagami/static/](kagami/static/) | 按原路径公开的静态资源 | [robots.txt](kagami/static/robots.txt)，此处禁止存放私有配置 |
 | [protocol/](protocol/) | Agent 与 Board 共用的通信契约 | [协议总览与联调顺序](protocol/README.md) |
 
@@ -151,7 +151,7 @@ export function formatUsage(percent?: number): string {
 |---|---|---|
 | Rust | `suzu/` | `cargo fmt --check`、`cargo clippy --all-targets`、`cargo test` |
 | 面板代码 | `kagami/` | 首次安装执行 `pnpm install --frozen-lockfile`，修改后执行 `pnpm check` 和 `pnpm build`。界面变化在 `pnpm dev` 下检查交互和布局 |
-| 面板数据收集与存储 | `kagami/` | `pnpm test` 使用临时 D1。修改迁移时另用 `pnpm db:migrate --persist-to <临时目录>` 验证本地建表 |
+| 面板数据收集与存储 | `kagami/` | `pnpm test` 使用临时 D1。收包入口变更时按[本地调试说明](kagami/README.md#本地上报调试)启动 TLS 服务，运行 `pnpm debug:check`。修改迁移时另用 `pnpm db:migrate --persist-to <临时目录>` 验证本地建表 |
 | Workers、绑定或部署 | `kagami/` | `pnpm run deploy:check` 会执行构建和部署预演。用 `pnpm preview` 验证受影响的路由、资源或本地 D1/KV。涉及部署按钮时单独检出该目录验证 |
 | 通信协议 | 仓库根目录及受影响的子项目 | 对照传输规范第 9 节和封装规范第 5 节及业务规则第 5、8 节。按改动复算签名、长度，检查有效包、拒绝路径、重传和边界值 |
 | 文档或工具 | 仓库根目录 | 检查链接、文件路径与命令。日志脚本在临时副本中测试追加、异常输入和子目录调用，避免写入测试日志 |

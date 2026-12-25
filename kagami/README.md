@@ -1,6 +1,6 @@
 # MiyaNoKagami
 
-MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。SvelteKit 在 Cloudflare Workers 上处理服务端渲染和动态请求，Workers Static Assets 提供静态文件。当前后端支持 WSS 握手、逐包验签、D1 写入和签名 ACK。HTTPS POST 降级、定时 HTTP 请求和前端查询尚未接入。
+MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。SvelteKit 在 Cloudflare Workers 上处理服务端渲染和动态请求，Workers Static Assets 提供静态文件。当前后端支持 WSS 和 HTTPS POST 上报，两种通道共用逐包验签、限流、D1 写入和签名 ACK。定时对外请求和前端查询尚未接入。
 
 [后端设计草案](docs/ingestion.md)说明周期上报接收、定时 HTTP 请求、数据分析与轮换，以及验收计划。设备快照、历史流量差分、加密凭证和全局配置的字段与建表 SQL 见 [D1 数据库字段规范](docs/database.md)。
 
@@ -11,7 +11,7 @@ MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。S
 | 命令 | 用途 |
 |---|---|
 | `pnpm db:migrate` | 向本地 DB 应用待执行的 [D1 迁移](migrations/)，新建开发库时先运行一次 |
-| `pnpm test` | 复算[协议向量](tests/protocol.test.mjs)，使用 Wrangler 的临时 D1 运行[存储测试](tests/storage.test.mjs)，不读取开发库或远程绑定 |
+| `pnpm test` | 复算[协议向量](tests/protocol.test.mjs)，使用 Wrangler 的临时 D1 运行[存储测试](tests/storage.test.mjs)和[跨通道测试](tests/http.test.mjs)，不读取开发库或远程绑定 |
 | `pnpm dev` | Vite 热更新，默认地址为 http://localhost:5173 。开发首页会检查 D1 查询和 KV 读取 |
 | `pnpm check` | 检查 TypeScript 和 Svelte 组件 |
 | `pnpm build` | 通过 Cloudflare 适配器生成 Worker 入口和静态文件 |
@@ -21,7 +21,7 @@ MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。S
 
 [wrangler.jsonc](wrangler.jsonc) 的 `build.command` 负责调用 `pnpm run build`。预览和部署都可以从干净的检出目录开始，无需提交 `.svelte-kit/`。主入口为 [src/worker.ts](src/worker.ts)。[适配器专用配置](wrangler.adapter.jsonc) 将 SvelteKit 生成文件写入 `.svelte-kit/cloudflare/_worker.js`，主配置用别名 `kagami-adapter` 引入它。两份配置必须分开，避免适配器覆盖手写入口。
 
-## 本地 WSS 调试
+## 本地上报调试
 
 使用 Node.js 24 或 26、pnpm 12 和支持 `-addext` 的 OpenSSL。在 `kagami/` 运行以下命令。此流程只绑定本机回环地址，使用 `.local-debug/state/` 的 D1 和 KV。它与普通 `pnpm dev`、`pnpm preview` 的数据库相互隔离。
 
@@ -31,17 +31,19 @@ pnpm debug:seed
 pnpm debug:serve
 ```
 
-另开终端，在同一目录执行 `pnpm debug:send`，写入包含 CPU、健康状态及双向流量的模拟报告。客户端验证证书、ACK 签名、UUID 和汇报时间。连续两份新报告应至少相隔 60 秒。执行 `pnpm debug:check` 可用独立的临时设备检查拒绝路径、原生 Ping/Pong、重传与限流，结束后自动注销该设备。
+另开终端，在同一目录执行 `pnpm debug:send`（WSS）或 `pnpm debug:post`（HTTPS POST）。两者使用同一设备，各生成一份包含 CPU、健康状态及双向流量的模拟报告，验证证书、ACK 签名、UUID 和汇报时间。连续两份新报告应至少相隔 60 秒。
+
+执行 `pnpm debug:check` 可用独立的临时设备检查拒绝路径、原生 Ping/Pong、POST 首报、双向重传、并发去重和跨通道限流，结束后自动注销这些设备。
 
 | 文件或命令 | 用途 |
 |---|---|
 | `.dev.vars` | 本机 Worker 使用的入口父路径及 PSK 加密主密钥。初始化只补缺失项 |
-| `.local-debug/agent.json` | 调试客户端的 HTTPS 父链接、UUID 和设备 PSK。WSS 使用相同父路径，协议改为 wss 并追加 `ws` |
+| `.local-debug/agent.json` | 调试客户端的 HTTPS 父链接、UUID 和设备 PSK。WSS 使用相同父路径，协议改为 wss 并追加 `ws`。POST 保持 HTTPS 并追加 `report` |
 | `.local-debug/cert.pem`、`key.pem` | 90 天本机自签证书与私钥。调试客户端只在该连接信任此证书。到期后移走这两个文件再初始化 |
 | `pnpm debug:seed` | 迁移隔离库并登记设备，重复运行会核对凭证，保留已有数据 |
 | `pnpm debug:clear` | 停服后核对本机测试凭证并注销调试设备，级联清除快照和历史，保留本地参数与证书 |
 
-调试文件已被 Git 忽略。禁止复制到静态目录、提交仓库、贴入日志或用于线上部署。若主动轮换本机路径，需同步调试客户端的父链接。服务端主密钥不能发送给 Agent。普通 HTTP 预览和 Vite 开发服务器不用于 WSS 联调。
+调试文件已被 Git 忽略。禁止复制到静态目录、提交仓库、贴入日志或用于线上部署。若主动轮换本机路径，需同步调试客户端的父链接。服务端主密钥不能发送给 Agent。普通 HTTP 预览和 Vite 开发服务器不用于探针联调。
 
 ## 存储与绑定
 
@@ -61,7 +63,7 @@ Vite 通过 [SvelteKit 适配器](svelte.config.js) 获取本地绑定，Wrangle
 
 仅在服务端使用 [storage](src/lib/server/storage/index.ts)。调用方传入当前请求的 `platform.env.DB`。登记设备时调用 `registerDevice(db, uuid, psk, master)`，其中 UUID 为规范小写文本，PSK 和主密钥均已解码为 32 字节，`master` 包含 `version` 和 `bytes`。目前只加载版本 1 的主密钥。测试每次生成独立的临时密钥。
 
-WSS 接收层通过 [authenticate](src/lib/server/protocol/auth.ts) 获取不可导出的 HMAC 密钥和凭证版本，完成原始包验签、严格 JSON 解析、封装与时间窗检查。下面展示这些步骤完成后的内部调用。收齐时间由 Board 记录，`data` 保留原始字符串键值。
+[共用接收层](src/lib/server/protocol/report.ts)通过 [authenticate](src/lib/server/protocol/auth.ts) 获取不可导出的 HMAC 密钥和凭证版本，完成原始包验签、严格 JSON 解析、封装与时间窗检查。下面展示这些步骤完成后 WSS 的内部调用。收齐时间由 Board 记录，`data` 保留原始字符串键值。
 
 ```ts
 import { commitReport, type ReportSession } from '$lib/server/storage';
@@ -77,15 +79,19 @@ const decision = await commitReport(db, uuid, credential.revision, {
 }, credential, session);
 ```
 
-`commitReport` 先校验业务值，再按设备裁决。只有 `stored` 和 `ignored` 可以签发成功 ACK。`interval` 和 `rate` 表示最小间隔和滚动配额限制，`unauthorized` 要求重新检查身份，`busy` 表示暂时无法裁决。无效业务值抛出 `InvalidReport`，数据库异常或提交结果不明时按 `busy` 处理。独立的接入延迟用 `recordEdge` 写入，不占报告配额。
+`commitReport` 先校验业务值，再按设备裁决。只有 `stored` 和 `ignored` 可以签发成功 ACK。`interval` 和 `rate` 表示最小间隔和滚动配额限制，`unauthorized` 要求重新检查身份，`busy` 表示暂时无法裁决。无效业务值抛出 `InvalidReport`，数据库异常或提交结果不明时按 `busy` 处理。WSS 握手的接入延迟用 `recordEdge` 单独写入，不占报告配额。POST 将本次有效观测放入第五个参数的 `postEdge`，省略连接会话，只在 `stored` 时随快照提交。
 
-[接收缓存](docs/ingestion.md)在完成验签和业务校验后生效。满额缓存的剩余时间超过 1 秒且不超过 60 秒时直接拒绝。时钟偏差或人为重置配额时仍有误拒可能。配置和连接内计算状态均命中时，正常存储仅需一次 D1 批量往返。所有获准提交仍由 D1 原子检查。无需迁移数据库或修改 Agent。
+[接收缓存](docs/ingestion.md)在完成验签和业务校验后生效。满额缓存的剩余时间超过 1 秒且不超过 60 秒时直接拒绝。时钟偏差或人为重置配额时仍有误拒可能。凭证和配置命中且无冲突时，POST 正常存储需一次 D1 状态读取和一次批量提交。WSS 还可复用连接内状态，省去状态读取。所有获准提交仍由 D1 原子检查。无需迁移数据库或修改 Agent。
 
 设备维护使用 `rotateCredential`、`setDeviceEnabled`、`deleteDevice`，注销会级联删除凭证与历史。全局配置用 `readSettings` 和 `saveSetting` 按修订号读写，首次创建传入版本 0，保存时把 `CACHE` 作为第五个参数传入以主动失效缓存。示例和边界用例见[本地 D1 测试](tests/storage.test.mjs)。
 
 ## 部署到 Cloudflare Workers
 
-### 启用 WSS 接收
+### 启用 WSS 和 HTTPS POST 接收
+
+相对于同一 HTTPS 父目录，`ws` 只接收 WSS 升级，`report` 只接收 HTTPS POST。子路径精确匹配，无查询参数或末尾斜杠。POST 可直接首报，发送一个未压缩的 `application/octet-stream` 二进制 Report（60～65,536 字节），身份和签名均取自包内。成功时返回 HTTP 200、同类型的二进制 ACK 和 `Cache-Control: no-store`。跨通道重试保留原始 JSON 和汇报时间，逐次重新签发，已提交的报告在配额允许时返回 `ignored`。
+
+错误响应不带 ACK。HTTP 429 带 `Retry-After: 60`，`X-Probe-Error` 分别用 `interval` 和 `rate` 表示过密与超额。两种通道按 UUID 共用滚动 60 秒内的三个名额。详细处理见[接收顺序](docs/ingestion.md#2-接收顺序)。
 
 在自己的部署环境通过 [Workers Secrets](https://developers.cloudflare.com/workers/configuration/secrets/) 独立配置上表两个 Secret，应用业务迁移并登记设备。未配置路径时不开放接收入口。主密钥缺失或解密失败时拒绝请求。部署和构建不会加载调试脚本或预置测试设备。代理和访问日志应排除探针路径及认证头。
 

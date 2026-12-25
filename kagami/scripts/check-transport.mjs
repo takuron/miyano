@@ -68,12 +68,66 @@ async function check() {
 	console.log('本地 WSS 握手、Ping/Pong、验签、载荷拒绝、两种 ACK、跨连接限流均通过。');
 }
 
+async function checkChannels(first) {
+	const id = randomUUID();
+	const key = randomBytes(32);
+	const agent = createClient(id, key, client.url, readFileSync('.local-debug/cert.pem'));
+	const reported_at = Math.floor(Date.now() / 1000) - 120;
+	const report = { version: 1, reported_at, status: 8, data: [] };
+	const json = JSON.stringify(report);
+	const postAck = async (signedAt) => {
+		const res = await agent.post(agent.packet(json, signedAt));
+		assert.equal(res.status, 200);
+		return agent.ack(res.body, reported_at);
+	};
+	await registerDevice(DB, id, key, master);
+	let ws;
+	try {
+		if (first === 'post') {
+			const bad = agent.packet(json);
+			bad[30] ^= 1;
+			assert.equal((await agent.post(bad)).status, 401);
+			assert.equal((await agent.post(Buffer.alloc(65537))).status, 413);
+			assert.equal((await agent.post(agent.packet('{}'))).status, 400);
+			assert.equal(await postAck(reported_at + 110), 'stored');
+		}
+		ws = agent.connect();
+		await once(ws, 'open', timeout());
+		const wsAck = async () => {
+			ws.send(agent.packet(json, first === 'ws' ? reported_at + 110 : undefined));
+			const [data, binary] = await once(ws, 'message', timeout());
+			assert.equal(binary, true);
+			return agent.ack(data, reported_at);
+		};
+		if (first === 'both') {
+			const results = await Promise.all([wsAck(), postAck()]);
+			assert.deepEqual(results.sort(), ['ignored', 'stored']);
+		} else if (first === 'ws') {
+			assert.equal(await wsAck(), 'stored');
+			assert.equal(await postAck(), 'ignored');
+		} else assert.equal(await wsAck(), 'ignored');
+		for (const reason of ['interval', 'rate']) {
+			const seconds = reported_at + (reason === 'interval' ? 59 : 60);
+			const res = await agent.post(agent.packet(JSON.stringify({ ...report, reported_at: seconds })));
+			assert.equal(res.status, 429);
+			assert.equal(res.headers['retry-after'], '60');
+			assert.equal(res.headers['x-probe-error'], reason);
+		}
+	} finally {
+		ws?.terminate();
+		await deleteDevice(DB, id);
+	}
+}
+
 const proxy = await getPlatformProxy({ persist: { path: '.local-debug/state/v3' }, remoteBindings: false });
 const { DB, PSK_MASTER_KEY_V1 } = proxy.env;
+const master = { version: 1, bytes: Buffer.from(PSK_MASTER_KEY_V1, 'base64') };
 try {
-	await registerDevice(DB, uuid, psk, { version: 1, bytes: Buffer.from(PSK_MASTER_KEY_V1, 'base64') });
+	await registerDevice(DB, uuid, psk, master);
 	try {
 		await check();
+		for (const first of ['post', 'ws', 'both']) await checkChannels(first);
+		console.log('本地 HTTPS POST 首报、拒绝、双向重传、并发去重和跨通道限流均通过。');
 	} finally {
 		await deleteDevice(DB, uuid);
 	}

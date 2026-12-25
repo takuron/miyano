@@ -90,6 +90,8 @@ export interface ReportHints {
 	nonce: Uint8Array;
 	limitedUntilMs: number;
 	settings?: SettingsCache;
+	/** POST 到达时由 Board 独立取得的延迟，时间和读数均为毫秒。 */
+	postEdge?: EdgeObservation & { source: 'post' };
 	onFull: (untilMs: number) => void;
 }
 
@@ -132,12 +134,19 @@ export async function commitReport(
 
 		if (decision === 'stored') {
 			const settings = await readSettings(db, cache);
-			const edge = state.edge_at_ms !== null && state.edge_source && state.rtt !== null
+			let edge: EdgeObservation | null = state.edge_at_ms !== null && state.edge_source && state.rtt !== null
 				? { at: state.edge_at_ms, source: state.edge_source, rtt: state.rtt } : null;
+			// 每次冲突重试都与最新观测比较。只有 stored 分支能提交本次 POST 的延迟。
+			const observed = hints?.postEdge;
+			if (observed && (!edge || observed.at > edge.at)) {
+				validateEdge(observed);
+				edge = observed;
+			}
 			const { latest, history, summary, traffic } = buildSnapshot(report, state, settings.values, edge);
-			assignments = `, reported_at=?, received_ms=?, status=?, summary=?, traffic_state=?,
+			assignments = `, reported_at=?, received_ms=?, status=?, edge_at_ms=?, edge_source=?, summary=?, traffic_state=?,
 				tx_total_bytes=?, rx_total_bytes=?, ${categories.map((key) => key + '=?').join(',')}`;
-			values.push(report.reported_at, report.received_ms, report.status, JSON.stringify(summary),
+			values.push(report.reported_at, report.received_ms, report.status, edge?.at ?? null, edge?.source ?? null,
+				JSON.stringify(summary),
 				traffic.traffic_state, traffic.tx_total_bytes, traffic.rx_total_bytes, ...encode(latest));
 			// 旧配置计算出的摘要或历史不能在设置生效之后写回。
 			configGuard = ` AND coalesce((SELECT revision FROM board_settings WHERE key='probe.summary_fields'),0)=?

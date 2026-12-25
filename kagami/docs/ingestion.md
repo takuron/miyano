@@ -2,7 +2,7 @@
 
 面向个人自部署、每台设备通常 300 秒上报一次的场景。首版沿用一个 SvelteKit Worker 和一个 D1 数据库。范围限于 Agent 周期上报接收、Board 定时 HTTP 请求、数据分析与轮换。HTTP 请求暂按 Board 主动拉取预先配置的外部数据设计，具体来源和格式待定。KV 缓存加密凭证、解禁时间和全局设置。Worker 可提前拒绝超额报告，只有 D1 可以批准提交。首版无需新增常驻服务、消息队列或 Durable Objects。
 
-**当前进度。** 已实现 [D1 四表迁移](../migrations/0001_board.sql)、业务字段转换、按设备裁决、流量累计和历史槽位写入。入口为服务端 [commitReport](../src/lib/server/storage/reports.ts)，调用边界见[开发说明](../README.md)。[开发首页](../src/routes/+page.server.ts) 仍只检查绑定。第 2 节已实现 WSS 接入、验签、签名 ACK 和[本地联调](../README.md#本地-wss-调试)。HTTPS POST、定时请求和独立分析任务仍属计划，尚未提供前端查询。
+**当前进度。** 已实现 [D1 四表迁移](../migrations/0001_board.sql)、业务字段转换、按设备裁决、流量累计和历史槽位写入。入口为服务端 [commitReport](../src/lib/server/storage/reports.ts)，调用边界见[开发说明](../README.md)。[开发首页](../src/routes/+page.server.ts) 仍只检查绑定。第 2 节已实现 WSS 和 HTTPS POST 接入、验签、签名 ACK 和[本地联调](../README.md#本地上报调试)。定时对外请求和独立分析任务仍属计划，尚未提供前端查询。
 
 协议依据为 [v1 总览](https://github.com/takuron/miyano/blob/main/protocol/README.md)、[传输规范](https://github.com/takuron/miyano/blob/main/protocol/transport.md) 第 5～9 节、[Report 封装](https://github.com/takuron/miyano/blob/main/protocol/report.md) 和[字段规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md)。下文的表名、保留期、调度周期和部署步骤均为 Board 设计选择，不改变 v1 报文。
 
@@ -22,8 +22,8 @@ Cron → 轮流领取到期的外部 HTTP 数据源 → 重算已结束的时间
 
 | 位置（相对 kagami） | 职责 |
 |---|---|
-| [src/worker.ts](../src/worker.ts) | 优先路由 WSS，普通页面交给 SvelteKit |
-| `src/lib/server/protocol/` | 已实现 WSS 连接、Web Crypto HMAC、严格 JSON、Report 和 ACK 编解码、KV 缓存 |
+| [src/worker.ts](../src/worker.ts) | 优先路由 WSS 和 HTTPS POST，普通页面交给 SvelteKit |
+| `src/lib/server/protocol/` | [路由](../src/lib/server/protocol/router.ts)分派 [WSS](../src/lib/server/protocol/socket.ts) 和 [HTTPS POST](../src/lib/server/protocol/http.ts)，[共用处理](../src/lib/server/protocol/report.ts)负责验签、解析、提交与签发 ACK |
 | `src/lib/server/fields/` | 后续按需扩展字段定义与展示权限 |
 | `src/lib/server/ingest/` | 已实现字段目录、值校验、容量计算、流量去重和候选快照生成 |
 | `src/lib/server/storage/`、`migrations/` | 已实现设备和凭证管理、全局设置、D1 原子配额判定、条件写入与历史槽位轮换 |
@@ -34,16 +34,18 @@ Cron → 轮流领取到期的外部 HTTP 数据源 → 重算已结束的时间
 
 ## 2. 接收顺序
 
-1. **入口。** 从 Worker Secret 读取固定父路径，支持多段路径。当前只接收精确的 `ws` GET Upgrade。后续增加 `report` POST。拒绝查询串、编码分隔符、重复或末尾斜杠，无别名、无重定向。POST 要求未压缩的 `application/octet-stream`，允许首次直接提交。声明超长立即拒绝，未知长度累计超限即停。按来源防洪泛属于后续入口策略，独立于设备配额。
+1. **入口。** 从 Worker Secret 读取固定父路径，支持多段路径。精确匹配 `ws` GET Upgrade 和 `report` HTTPS POST。拒绝查询串、编码分隔符、重复或末尾斜杠，无别名、无重定向。POST 要求未压缩的 `application/octet-stream`，允许首次直接提交。声明超长立即拒绝，未知长度累计超限即停。只从包头读取 UUID 和签发时间，不依赖握手、Cookie 或连接状态。按来源防洪泛属于后续入口策略，独立于设备配额。
 2. **握手与连接。** 检查三个认证头的唯一性、格式、时钟、启用状态和 `probe/v1/ws-upgrade` 签名后才升级。使用 [Workers WebSocketPair](https://developers.cloudflare.com/workers/runtime-apis/websockets/)，连接内保留握手 UUID、处理中的标记和最近一次已提交的计算状态。每条消息重新认证，UUID 不符关闭 1008，同连接并发关闭 1013 及 `rate`，前一提交可能已成功。原生 Ping/Pong 不写业务表。
 3. **逐包认证。** 收齐包时记录 UTC Unix 毫秒，向下取整为 Unix 秒 r。检查总长 60～65,536 字节、版本、方向、UUID、无符号大端时间和含两端的 `[r−30, r+5]` 秒窗口。按 UUID 查当前有效密钥，用 `crypto.subtle.verify` 校验 `probe/v1/agent-report` 与原始头、原始 JSON 的拼接。禁止先解析或重新序列化。
 4. **封装。** 拒绝 BOM、非法 UTF-8、未配对代理码、重复对象成员和多份 JSON。普通 `JSON.parse` 会丢失重复成员信息，需能检查原始成员和数字的解析器。严格校验四个顶层成员、整数范围、`reported_at ≤ signed_at` 和所有条目。解码后的 `k` 全局唯一，未知键也参与。允许 `status` 为 0、4、8，均可带空数组。
 5. **业务。** 在值转换前丢弃未知键和 Board 专属键，不记录其原文。已知 Agent 字段先按完整字符串精确判界，再转换。计数上限为 2⁵³−1，小数最多八位。校验私网地址、容量关系和区间起点。消息按字段规则第 7 节检查解码后的单行纯文本、禁用字符、1～512 个 Unicode 标量与 2,048 字节上限。任一已知字段非法则整包拒绝，不占配额。
 6. **提交与回复。** 按第 4 节提交，确认结果后以 Board 当前时间、设备 UUID 和 `probe/v1/board-ack` 签发二进制 ACK。始终回显请求的 `reported_at`。POST 成功返回 200、二进制媒体类型和 `Cache-Control: no-store`。WSS 在原连接回复。错误不带 ACK，具体映射沿用传输规范第 8 节。
 
-**运行时边界。** [Worker 入口](../src/worker.ts) 在适配器之前检查可见 URL。仅处理 HTTPS 上的升级请求，精确匹配 `PROBE_PATH` 和子路径，拒绝查询串和未知升级路径。Workers [WebSocketPair](https://developers.cloudflare.com/workers/runtime-apis/websockets/) 在 `accept()` 前设置 `binaryType = 'arraybuffer'`，控制帧由运行时处理。SvelteKit 构建输出路径见 [wrangler.adapter.jsonc](../wrangler.adapter.jsonc)。线上入口仍需核验代理和边缘 URL 规范化行为。
+**运行时边界。** [Worker 入口](../src/worker.ts) 在适配器之前检查可见 URL。在 HTTPS 上处理升级和上报请求，精确匹配 `PROBE_PATH` 和子路径，拒绝查询串和未知升级路径。Workers [WebSocketPair](https://developers.cloudflare.com/workers/runtime-apis/websockets/) 在 `accept()` 前设置 `binaryType = 'arraybuffer'`，控制帧由运行时处理。SvelteKit 构建输出路径见 [wrangler.adapter.jsonc](../wrangler.adapter.jsonc)。线上入口仍需核验代理和边缘 URL 规范化行为。
 
-**接收缓存。** [认证模块](../src/lib/server/protocol/auth.ts) 在握手时读取设备密文，处理报告时合并读取以下三项。考虑到 [KV 的最终一致性](https://developers.cloudflare.com/kv/concepts/how-kv-works/)，缓存丢失或损坏时回源，后台写失败不改变 ACK。不会为未知设备创建负缓存。
+**POST 接入观测。** 请求到达时记录观测时刻，使用运行时提供的 `request.cf.clientTcpRtt`，只接受有限非负毫秒值。收齐请求体后另取时间检查签发窗口。只有 `stored` 才在同一批次写入新观测、快照及相应历史，不额外执行独立的 RTT 写入。发生并发冲突后重新比较观测时刻，保留较新的读数。缺少本次观测时保留已有值。
+
+**接收缓存。** [认证模块](../src/lib/server/protocol/auth.ts) 在握手时读取设备密文，处理 WSS 和 POST 报告时合并读取相同的三项。考虑到 [KV 的最终一致性](https://developers.cloudflare.com/kv/concepts/how-kv-works/)，缓存丢失或损坏时回源，后台写失败不改变 ACK。不会为未知设备创建负缓存。
 
 - `probe:v1:credential:<UUID>` 只缓存 D1 密文、nonce、主密钥版本和凭证修订号，TTL 900 秒。命中时在 Worker 内解封后逐包验签。握手检查 D1 启用状态、修订号和 nonce。所有获准的报告在原子更新内再次匹配身份。缓存过旧或验签失败时重新读取 D1，重新封装同一 PSK 后也可继续上报。
 - `probe:v1:rate:<UUID>` 仅在 D1 获准且满额后回填绝对解禁时间 `t3 + 60000`，TTL 65 秒。验签、封装及业务校验通过后再用 Worker 当前 Unix 毫秒计算剩余时间。仅在 `1000 < 剩余毫秒 ≤ 60000` 时直接返回 `rate`。命中不更新配额、缓存或快照。剩余恰好一秒、已过期、缺失、超出窗口或格式无效时均交给 D1。时间值决定是否拒绝，TTL 只负责清理。
@@ -51,14 +53,14 @@ Cron → 轮流领取到期的外部 HTTP 数据源 → 重算已结束的时间
 
 **误拒边界。** 正常运行时解禁时间保持不变或推迟，滞后的旧值通常只增加 D1 请求。最后一秒留给数据库裁决，可降低 Worker 时钟落后或排队导致的误拒风险。超过容错的时钟偏差、人工重置配额或恢复旧备份仍可能触发一次或多次提前拒绝。手动清空配额时应同时清理对应 KV 项。旧 PSK 命中尚未失效的密文时可能先收到 `rate`，不能借此提交或取得 ACK。
 
-**连接内复用。** 整批提交成功后，通过 `UPDATE … RETURNING` 取回行版本、上次汇报时间、接入观测和流量计算状态。仅在同一 WSS 连接、同一 UUID 和相同凭证 nonce 下复用，断线即丢弃。设备状态无需逐包写入 KV。其他连接抢先提交时，旧版本无法通过条件更新，下一轮重新读取 D1。
+**连接内复用。** 整批提交成功后，通过 `UPDATE … RETURNING` 取回行版本、上次汇报时间、接入观测和流量计算状态。仅在同一 WSS 连接、同一 UUID 和相同凭证 nonce 下复用，断线即丢弃。每次 POST 均独立处理，未命中满额拒绝条件时从 D1 读取最新设备状态。设备状态无需逐包写入 KV。其他连接抢先提交时，旧版本无法通过条件更新，下一轮重新读取 D1。
 
 | 凭证已命中且无冲突时的场景 | 单份报告的 D1 往返次数 |
 |---|---:|
 | 直接拒绝超额提交 | 0 |
-| 新连接首次存储，配置未命中 | 3 |
-| 新连接首次存储，配置命中 | 2 |
-| 同一连接后续存储，配置命中 | 1 |
+| WSS 首次存储或 POST 存储，配置未命中 | 3 |
+| WSS 首次存储或 POST 存储，配置命中 | 2 |
+| 同一 WSS 连接后续存储，配置命中 | 1 |
 
 表中不计握手和缓存未命中导致的额外凭证读取。一次批量请求包含多条 SQL，[D1 用量按实际读写行数计算](https://developers.cloudflare.com/d1/platform/pricing/)。[KV 按键计量](https://developers.cloudflare.com/kv/platform/pricing/)，合并读取三项仍计三次键读取。
 
@@ -178,4 +180,4 @@ CREATE TABLE dirty_hours (
 | 2. HTTP 请求 | 本地模拟来源和 Cron。验证同槽位重复触发、请求超时、重定向、超限、退避、租约被接管后旧任务迟到、无配置零请求。 |
 | 3. 分析轮换 | 固定 UTC 时钟，验证五分钟分段、槽位复用、方案 A 的端点缺项和实测零值、重叠流量区间、重复执行、计算中插入新点、崩溃恢复、过期清理与多来源公平性。测算实际读写行数。 |
 
-实现时在 `kagami/` 同步绑定类型和配置，使用本地 D1 应用迁移。执行 `pnpm check`、`pnpm build`、`pnpm run deploy:check`，在 `pnpm preview` 验证收包与定时任务，再单独检出面板目录验证构建。现阶段通过 `pnpm test` 验证协议向量、缓存和 D1 写入，通过 `pnpm debug:check` 验证本机 WSS，尚未启用 Cron 或访问外部数据源。
+实现时在 `kagami/` 同步绑定类型和配置，使用本地 D1 应用迁移。执行 `pnpm check`、`pnpm build`、`pnpm run deploy:check`，在 `pnpm preview` 验证收包与定时任务，再单独检出面板目录验证构建。现阶段通过 `pnpm test` 验证协议向量、缓存和 D1 写入，通过 `pnpm debug:check` 验证本机 TLS 下的 WSS、POST、跨通道重传、并发去重和限流，尚未启用 Cron 或访问外部数据源。

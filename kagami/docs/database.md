@@ -97,7 +97,7 @@
 | `bool01` | 布尔值 | 字符串 "0"、"1" 分别转为 false、true |
 | `plainText`、`privateIP` | 字符串 | 先校验单行文本或私网地址，保留原文，禁止把文本 "0" 转为数字 |
 
-每次 `stored` 完整替换 Agent 数据并重建或清空摘要。空数组和仅含未知键的报告也清空旧指标、消息与采样时间。未知键和 Agent 伪造的 Board 字段在值转换前跳过，不进 `extra`。Board 独立维护接入 RTT，更新混合来源的 `latency` 列时保留最新可信观测。握手只修改观测及相关缓存，不生成历史点。
+每次 `stored` 完整替换 Agent 数据并重建或清空摘要。空数组和仅含未知键的报告也清空旧指标、消息与采样时间。未知键和 Agent 伪造的 Board 字段在值转换前跳过，不进 `extra`。Board 独立维护接入 RTT，更新混合来源的 `latency` 列时保留最新可信观测。握手只修改观测及相关缓存，不生成历史点。HTTPS POST 的有效 RTT 随 `stored` 在同一次更新中写入，以请求到达时刻作为 `edge_at_ms`。已有同一时刻或更新的观测时保留原值。`ignored`、`interval` 和 `rate` 不刷新观测。
 
 ### 3.3 接收与并发控制
 
@@ -337,7 +337,7 @@ const rxBytes = a.d != null && b.d != null && a.ds != null && a.ds === b.ds
 | `updated_at` | INTEGER 必填 | 最近更新时刻，UTC Unix 秒，不早于创建时间 |
 
 1. **登记。** 先把标准 Base64 配置解码为 32 字节，再使用 [Web Crypto](https://developers.cloudflare.com/workers/runtime-apis/web-crypto/) 的 AES-256-GCM 封装。[GCM 参数](https://developer.mozilla.org/en-US/docs/Web/API/AesGcmParams)采用 96 位随机 IV 和 128 位标签。附加认证数据为 UTF-8 编码的 `kagami/psk/v1|设备UUID|主密钥版本|凭证修订号`，竖线为字面分隔符，UUID 使用规范小写文本，两个版本号均为无前导零的十进制。密文和 nonce 使用原始字节绑定。
-2. **认证。** WSS 握手和每条 Report 均按 UUID 检查启用状态及当前凭证。机密材料的持久化以 D1 为准，[KV 缓存](ingestion.md)中的凭证仅限加密封装。握手和报告获准前校验凭证修订号与 nonce，因满额缓存提前拒绝的报告不会执行 D1 复核。后续 POST 沿用相同约束。只在服务端内存解密并执行 HMAC。未知、禁用或缺少凭证拒绝认证。主密钥不可用或解密失败视为服务端故障，拒绝处理并返回 busy，不回显内部异常。快照提交再核对最新行和凭证行各自的 revision。
+2. **认证。** WSS 握手和每条 Report 均按 UUID 检查启用状态及当前凭证。机密材料的持久化以 D1 为准，[KV 缓存](ingestion.md)中的凭证仅限加密封装。握手和报告获准前校验凭证修订号与 nonce，因满额缓存提前拒绝的报告不会执行 D1 复核。POST 与 WSS 报告共用认证及限流缓存。只在服务端内存解密并执行 HMAC。未知、禁用或缺少凭证拒绝认证。主密钥不可用或解密失败视为服务端故障，拒绝处理并返回 busy，不回显内部异常。快照提交再核对最新行和凭证行各自的 revision。
 3. **轮换。** 替换设备 PSK 需要同步更新对应 Agent。轮换 Board 主密钥时先保留旧版本解密能力，分批重新封装相同 PSK，逐行条件更新并核验，Agent 无需调整。启停设备递增最新行的 revision。凭证轮换不修改历史或累计值。
 4. **隔离。** 主密钥独立备份，恢复时核对所有密钥版本。严禁将主密钥或明文 PSK 放入普通配置、日志、KV、摘要、历史和浏览器响应。常规监控查询不得联查凭证。
 

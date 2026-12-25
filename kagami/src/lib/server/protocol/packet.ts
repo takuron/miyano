@@ -1,6 +1,12 @@
 import { InvalidReport } from '../ingest/fields.ts';
 import type { Snapshot } from '../ingest/snapshot.ts';
 
+// 长度包含固定包头和 32 字节认证标签。
+/** v1 完整业务包的最小字节数。 */
+export const minPacketBytes = 60;
+/** v1 完整业务包的最大字节数。 */
+export const maxPacketBytes = 65536;
+
 const utf8 = new TextEncoder();
 const uuidPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 
@@ -48,12 +54,14 @@ export function handshake(headers: Pick<Headers, 'get'>, receivedMs: number) {
 	return { uuid, tag, signed: concat(utf8.encode('probe/v1/ws-upgrade'), identity(uuid, Number(time))) };
 }
 
-/** 先校验长度、方向、连接身份及签发窗口，保留原始签名字节和未解析的 JSON。 */
-export function envelope(packet: ArrayBuffer, uuid: string, receivedMs: number) {
+/** 从包头读取设备身份。WSS 额外核对握手 UUID，POST 传入 undefined。 */
+export function envelope(packet: ArrayBuffer, boundUuid: string | undefined, receivedMs: number) {
 	const bytes = new Uint8Array(packet);
-	if (bytes.length > 65536) throw new Rejected(1009);
-	if (bytes.length < 60 || bytes[0] !== 1 || bytes[1] !== 1) throw new Rejected(1002);
-	if (!uuidBytes(uuid).every((byte, i) => byte === bytes[2 + i])) throw new Rejected(1008);
+	if (bytes.length > maxPacketBytes) throw new Rejected(1009);
+	if (bytes.length < minPacketBytes || bytes[0] !== 1 || bytes[1] !== 1) throw new Rejected(1002);
+	const hex = Array.from(bytes.subarray(2, 18), byte => byte.toString(16).padStart(2, '0')).join('');
+	const uuid = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+	if (boundUuid !== undefined && boundUuid !== uuid) throw new Rejected(1008);
 	const seconds = Number(new DataView(packet).getBigUint64(18));
 	checkTime(seconds, receivedMs);
 	return {
