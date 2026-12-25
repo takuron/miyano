@@ -24,6 +24,7 @@
 | [suzu/src/controller/](suzu/src/controller/) | 常驻循环、采样协调与每个 Board 的汇报时钟 | [主循环](suzu/src/controller/runtime.rs)、[时钟](suzu/src/controller/schedule.rs)、[采样](suzu/src/controller/sampling.rs)、[目标控制器](suzu/src/controller/board.rs) |
 | [suzu/src/report/](suzu/src/report/) | 按 Board 的权限筛选待上报字段，补充目标专属值 | [权限策略](suzu/src/report/policy.rs)、[字段组装](suzu/src/report/builder.rs) |
 | [kagami/](kagami/) | SvelteKit 面板与 Workers 部署单元 | [本地开发与部署](kagami/README.md)、[pnpm 脚本](kagami/package.json)、[适配器](kagami/svelte.config.js)、[Wrangler 配置](kagami/wrangler.jsonc) |
+| [kagami/docs/](kagami/docs/) | 面板架构与实施计划 | [数据接收与分析核心](kagami/docs/ingestion.md)、[D1 数据库字段规范](kagami/docs/database.md) |
 | [kagami/src/routes/](kagami/src/routes/) | 页面、路由和请求处理 | [页面布局](kagami/src/routes/+layout.svelte)、[首页](kagami/src/routes/+page.svelte)、[服务端加载示例](kagami/src/routes/+page.server.ts) |
 | [kagami/src/lib/](kagami/src/lib/) | 可复用的组件和逻辑 | [库入口](kagami/src/lib/index.ts)，平台绑定类型见 [app.d.ts](kagami/src/app.d.ts) |
 | [kagami/static/](kagami/static/) | 按原路径公开的静态资源 | [robots.txt](kagami/static/robots.txt)，此处禁止存放私有配置 |

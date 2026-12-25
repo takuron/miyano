@@ -1,6 +1,6 @@
 {
-  "registry_revision": 7,
-  "scope": "Report.data[].k + Board observations",
+  "registry_revision": 8,
+  "scope": "Report.data[].k + Board observations and local statistics",
   "wire_value_type": "string",
   "levels": {
     "L0": "低风险，可作为公开候选",
@@ -8,7 +8,7 @@
     "L2": "仅授权管理员按需查看，禁止公开"
   },
   "notes": [
-    "本表登记上报键和 Board 观测项。wire_value_type 仅适用于 Report.data[].v，所有 v 均为字符串。kind 标识单位或含义。",
+    "本表登记上报键和 Board 观测及派生项。wire_value_type 仅适用于 Report.data[].v，所有 v 均为字符串。kind 标识单位或含义。",
     "planned 表示是否准备实现。suzu_min_version 和 kagami_min_version 分别记录首次支持该字段的产品版本，未确认时为 null。",
     "value_format 描述业务值格式，不限制传输。Board 在值转换前忽略未知键和 Board 专属键，绝不使用上报值覆盖或补齐本地观测。",
     "公开级别不授予采集权限。未计划实现的字段不启用采集、上报或展示。",
@@ -89,16 +89,17 @@
   ],
   "summary": {
     "groups": 38,
-    "total": 610,
-    "planned": 72,
+    "total": 612,
+    "planned": 74,
     "not_planned": 538,
     "board_observations": 1,
     "by_level": {
       "L0": 33,
-      "L1": 357,
+      "L1": 359,
       "L2": 220
     },
-    "agent_fields": 71
+    "agent_fields": 71,
+    "board_derived": 2
   },
   "entries": [
     {
@@ -2516,6 +2517,42 @@
       "value_format": "count",
       "source_hint": "网卡计数器",
       "note": "主机在 (net.window_start, reported_at] 内累计接收的字节数。"
+    },
+    {
+      "id": "net.tx_total_bytes",
+      "group": "主机网络计数",
+      "label": "截至本次汇报累计上传字节数",
+      "level": "L1",
+      "kind": "B",
+      "measured_by": "board",
+      "source_hint": "Kagami 本地统计，累计 net.tx_bytes 去重后的新增字节",
+      "note": "供历史两点差分，具体存储规则见 Kagami 数据库规范。",
+      "storage_type": "string",
+      "on_agent_report": "ignore",
+      "planned": true,
+      "suzu_min_version": null,
+      "kagami_min_version": null,
+      "derived_from": [
+        "net.tx_bytes"
+      ]
+    },
+    {
+      "id": "net.rx_total_bytes",
+      "group": "主机网络计数",
+      "label": "截至本次汇报累计下载字节数",
+      "level": "L1",
+      "kind": "B",
+      "measured_by": "board",
+      "source_hint": "Kagami 本地统计，累计 net.rx_bytes 去重后的新增字节",
+      "note": "供历史两点差分，具体存储规则见 Kagami 数据库规范。",
+      "storage_type": "string",
+      "on_agent_report": "ignore",
+      "planned": true,
+      "suzu_min_version": null,
+      "kagami_min_version": null,
+      "derived_from": [
+        "net.rx_bytes"
+      ]
     },
     {
       "id": "net.tx_packets",

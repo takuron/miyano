@@ -1,0 +1,161 @@
+# MiyaNoKagami 后端周期接收、HTTP 请求与分析轮换
+
+**设计草案，尚未实施。** 面向个人自部署、每台设备通常 300 秒上报一次的场景。首版沿用一个 SvelteKit Worker 和一个 D1 数据库。范围限于 Agent 周期上报接收、Board 定时 HTTP 请求、数据分析与轮换。HTTP 请求暂按 Board 主动拉取预先配置的外部数据设计，具体来源和格式待定。KV 不参与裁决或调度。首版无需新增常驻服务、消息队列或 Durable Objects。
+
+当前 [开发首页](../src/routes/+page.server.ts) 只验证绑定，[Wrangler 配置](../wrangler.jsonc) 尚无业务迁移。Suzu 已按目标筛选字段，编码、发送与 ACK 处理仍待实现。先用固定协议向量独立开发 Board，再与 Agent 联调。
+
+协议依据为 [v1 总览](https://github.com/takuron/miyano/blob/main/protocol/README.md)、[传输规范](https://github.com/takuron/miyano/blob/main/protocol/transport.md) 第 5～9 节、[Report 封装](https://github.com/takuron/miyano/blob/main/protocol/report.md) 和[字段规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md)。下文的表名、保留期、调度周期和部署步骤均为 Board 设计选择，不改变 v1 报文。
+
+## 1. 模块与数据流
+
+```text
+WSS 握手 → 身份校验 → 二进制消息 ─┐
+HTTPS POST → 限长读取原始请求体 ──┴→ 验签 → 严格解析 → 字段校验
+                                                        ↓
+                                             按设备裁决 + D1 提交
+                                                        ↓
+                                               签名 ACK 或错误
+
+Cron → 领取到期的 HTTP 任务 → 请求与校验 → D1 独立观测点
+Cron → 轮流领取到期的外部 HTTP 数据源 → 重算已结束的时间窗口 → 提交汇总 → 分批清理
+```
+
+| 拟建位置（相对 kagami） | 职责 |
+|---|---|
+| `src/routes/` 下的探针端点 | 精确路由、HTTP 映射、WSS 升级和连接生命周期 |
+| `src/lib/server/protocol/` | 字节布局、Web Crypto HMAC、严格 JSON、Report 和 ACK 编解码 |
+| `src/lib/server/fields/` | 本端支持的字段定义、来源、值校验、资源容量和隐私等级 |
+| `src/lib/server/ingest/` | 计算候选时序及流量增量，协调存储裁决和签发 ACK |
+| `src/lib/server/storage/`、`migrations/` | D1 原子配额判定、条件写入、迁移、历史清理 |
+| `src/lib/server/jobs/` | Cron 分派、HTTP 拉取、任务租约与失败退避 |
+| `src/lib/server/analysis/` | 时间分桶、缺口标记、聚合、清理 |
+
+构建与运行只依赖 `kagami/`。在仓库维护阶段将支持的字段定义和测试向量同步到面板内，记录来源修订号，仓库级检查对照协议。部署按钮复制子目录后仍能独立测试和构建。字段总表修订 8 的 612 个 ID 中，计划项为 71 个 Agent 字段、1 个 Board 观测项和 2 个 Board 本地统计项。按实际支持的键解释，不能用计划清单限制通用封装。
+
+## 2. 接收顺序
+
+1. **入口。** 从 Worker Secret 读取固定父路径，支持多段路径。只接收精确的 `ws` GET Upgrade 和 `report` POST。拒绝查询串、编码分隔符、重复或末尾斜杠，无别名、无重定向。POST 要求未压缩的 `application/octet-stream`，允许首次直接提交。声明超长立即拒绝，未知长度累计超限即停。入口按来源防洪泛，独立于设备配额。
+2. **握手与连接。** 检查三个认证头的唯一性、格式、时钟、启用状态和 `probe/v1/ws-upgrade` 签名后才升级。使用 [Workers WebSocketPair](https://developers.cloudflare.com/workers/runtime-apis/websockets/)，只在连接内保留握手 UUID 和处理中的标记。每条消息重新认证，UUID 不符关闭 1008，同连接并发关闭 1013 及 `rate`，前一提交可能已成功。原生 Ping/Pong 不写业务表。
+3. **逐包认证。** 收齐包时记录 UTC Unix 毫秒，向下取整为 Unix 秒 r。检查总长 60～65,536 字节、版本、方向、UUID、无符号大端时间和含两端的 `[r−30, r+5]` 秒窗口。按 UUID 查当前有效密钥，用 `crypto.subtle.verify` 校验 `probe/v1/agent-report` 与原始头、原始 JSON 的拼接。禁止先解析或重新序列化。
+4. **封装。** 拒绝 BOM、非法 UTF-8、未配对代理码、重复对象成员和多份 JSON。普通 `JSON.parse` 会丢失重复成员信息，需能检查原始成员和数字的解析器。严格校验四个顶层成员、整数范围、`reported_at ≤ signed_at` 和所有条目。解码后的 `k` 全局唯一，未知键也参与。允许 `status` 为 0、4、8，均可带空数组。
+5. **业务。** 在值转换前丢弃未知键和 Board 专属键，不记录其原文。已知 Agent 字段先按完整字符串精确判界，再转换。计数上限为 2⁵³−1，小数最多八位。校验私网地址、容量关系和区间起点。消息按字段规则第 7 节检查解码后的单行纯文本、禁用字符、1～512 个 Unicode 标量与 2,048 字节上限。任一已知字段非法则整包拒绝，不占配额。
+6. **提交与回复。** 按第 4 节提交，确认结果后以 Board 当前时间、设备 UUID 和 `probe/v1/board-ack` 签发二进制 ACK。始终回显请求的 `reported_at`。POST 成功返回 200、二进制媒体类型和 `Cache-Control: no-store`。WSS 在原连接回复。错误不带 ACK，具体映射沿用传输规范第 8 节。
+
+**先验证运行时边界。** 当前适配器生成的 Worker 会处理路径和静态资源，SvelteKit 也可能规范化尾斜杠。原型先在 `+server.ts` 使用 `trailingSlash = 'ignore'` 并检查原始可见 URL。用 Wrangler 预览验证 101、二进制帧、原生 Pong、关闭原因和非法路径。如果框架提前重定向或丢失升级响应，在同一 Worker 增加薄入口，先分派探针请求，其余转交适配器。边缘已规范化的路径需要另测入口规则。禁止手改生成产物。
+
+## 3. D1 监控数据
+
+四张核心表的字段、类型、键、建表 SQL 和轮换规则以 [D1 数据库字段规范](database.md) 为准。
+
+- `probe_latest` 每台已登记设备一行，唯一设备标识为 `device_uuid`。设备身份、接收配额、当前快照、接入观测和流量进度分别维护。上报只替换 Agent 提供的当前数据，不能覆盖 Board 独立观测。
+- `probe_history` 按 `reported_at` 每五分钟保留首份已保存报告，按 `(device_uuid, slot)` 循环使用每台设备的 8,640 个槽位。无指标时也可保留状态。
+- `board_settings` 按键保存全局非敏感配置，与设备生命周期独立。
+- `probe_credentials` 按设备 UUID 保存加密凭证，启停设备更新最新行版本，轮换凭证更新凭证版本，让并发提交能核对验签时的有效凭证。禁止向日志或 KV 暴露凭证、认证头和完整入口。
+
+## 4. 跨实例一致性与 ACK
+
+Agent 定期主动汇报，默认 300 秒，最短 60 秒。Board 不按自己的时钟向 Agent 索取补报。收齐时刻用于检查 `signed_at`，通过认证后即使数据库排队也不重新计算签名时间窗。D1 原子裁决时刻 t（Unix 毫秒）用于配额，`reported_at`（s）用于快照顺序与新报告间隔。可选的 `agent.sampled_at` 只描述本地采样。
+
+| 按顺序判断 | 设备配额 | 业务变更 | 返回 |
+|---|---|---|---|
+| 认证、结构或业务值无效 | 不占 | 无 | 按协议拒绝 |
+| 同 UUID 在 `(t−60000, t]` 已有 3 次获准记录 | 不占，不延长窗口 | 无 | rate |
+| s ≤ 最近已存时间 L | 占一次 | 保持快照和原收齐时间 | ignored |
+| 0 < s−L < 60 秒 | 占一次 | 无 | interval |
+| 无 L 或 s−L ≥ 60 秒 | 占一次 | 替换快照，提交流量进度，按槽位规则写历史 | stored |
+
+两个限流错误用 HTTP 429、`Retry-After: 60`、`X-Probe-Error` 或 WSS 1013 和对应原因。只在 `stored` 时更新最后成功接收时间。即使声明离线，也要正常提交。握手、心跳、重复包不能证明有新数据。
+
+**兼容性。** 限流由收齐时刻改为原子裁决时刻。并发乱序或靠近 60 秒窗口边界时，获准结果可能变化。报文、签名和 ACK 格式不变，Agent 无需更新。已有按收齐时间写入配额的试验库可在停止接收满 60 秒后清空三个过期时刻再切换。
+
+**建议用版本条件写入。** 从 D1 主库读设备及接收状态，在 TypeScript 中计算候选结果。使用 [D1 batch](https://developers.cloudflare.com/d1/worker-api/d1-database/) 顺序执行同一事务内的语句。不要在网络往返之间持有事务。
+
+1. 每次尝试生成独立的内部随机写入标记。首条条件 UPDATE 同时匹配设备 UUID、最新行版本、启用状态和验签所用凭证版本。在该语句内读取数据库当前 UTC Unix 毫秒 t，检查并移动三个时间字段，详见[数据库规范第 3.3 节](database.md)。不得使用 Worker 预读时间或在提交后补写计数。
+2. 只有获准时才递增 revision 并写入本次标记。`ignored` 和 `interval` 同样占用一次配额。仅 `stored` 分支同时替换快照，并以 `INSERT … SELECT … WHERE` 核对本次标记和新版本后尝试写入历史。首条更新影响零行不会自动取消后续语句。
+3. 首条更新未命中时，用同批状态检查区分原因。身份或版本不匹配时重读重判，凭证变化须重新认证。只有版本与身份匹配、时钟正常且配额已满时才返回 `rate`。数据库时间早于上次获准时刻、超过冲突重试上限或提交结果未知时返回 503 或 WSS 1013 `busy`。
+4. 不按收齐时间排序。即使 A 最先收齐，若 B、C、D 已在本窗口占满名额，最后裁决的 A 返回 `rate`。若仍有名额且 A 已过时，则计入一次并回 `ignored`。
+
+### 保存区间计数
+
+按[字段规则第 6.3 节](https://github.com/takuron/miyano/blob/main/protocol/fields.md)对同一设备的六个区间计数分别去重。保存本份报告的原始区间值，同时将可确认的新增量交给本地统计逻辑。重复和迟到报告不重复计入。快照、去重进度、累计和入选的历史点在同一批次提交。
+
+## 5. 定时 HTTP 请求
+
+### 调度入口
+
+现有 `wrangler.jsonc` 直接指向适配器生成的 Worker。计划将入口调整为面板内维护的薄包装，`fetch` 委托现有 Worker，增加 `scheduled` 导出。打包时显式解析生成入口和任务模块，保持静态资源绑定不变。使用一个 [Cron Trigger](https://developers.cloudflare.com/workers/configuration/cron-triggers/) 每分钟唤醒，按 [scheduledTime](https://developers.cloudflare.com/workers/runtime-apis/handlers/scheduled/) 从 UTC 毫秒转换为秒计算计划槽位。租约有效期以实际执行时间计算。没有常驻计时器，也不依赖访问面板触发任务。
+
+### 独立 HTTP 数据源的候选任务表
+
+以下表只用于外部 HTTP 拉取方案，具体来源和格式待定。探针上报和历史轮换不依赖这些表。
+
+```sql
+CREATE TABLE jobs (
+    kind TEXT NOT NULL CHECK (kind IN ('pull', 'rollup')),
+    source_key TEXT NOT NULL,
+    period_s INTEGER NOT NULL CHECK (period_s >= 60 AND period_s % 60 = 0),
+    next_due_at INTEGER NOT NULL,
+    paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),
+    lease_token TEXT,
+    lease_until INTEGER NOT NULL DEFAULT 0,
+    failures INTEGER NOT NULL DEFAULT 0,
+    last_error_code TEXT,
+    PRIMARY KEY (kind, source_key)
+) WITHOUT ROWID;
+CREATE INDEX jobs_due ON jobs(kind, next_due_at, source_key) WHERE paused = 0;
+
+CREATE TABLE http_points (
+    source_key TEXT NOT NULL,
+    slot_at INTEGER NOT NULL,
+    observed_at INTEGER NOT NULL,
+    values_json TEXT NOT NULL CHECK (json_valid(values_json)),
+    PRIMARY KEY (source_key, slot_at)
+) WITHOUT ROWID;
+CREATE INDEX http_observed ON http_points(source_key, observed_at);
+
+CREATE TABLE hourly_rollups (
+    source_key TEXT NOT NULL,
+    hour_start INTEGER NOT NULL,
+    sample_count INTEGER NOT NULL,
+    stats_json TEXT NOT NULL CHECK (json_valid(stats_json)),
+    PRIMARY KEY (source_key, hour_start)
+) WITHOUT ROWID;
+
+CREATE TABLE dirty_hours (
+    source_key TEXT NOT NULL,
+    hour_start INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    PRIMARY KEY (source_key, hour_start)
+) WITHOUT ROWID;
+```
+
+`source_key` 使用内部命名空间区分各 HTTP 数据源，如 `http:weather`。只保存配置别名，禁止把 URL、认证参数或请求头写入任务表。移除数据源时同步撤销租约并清理相关任务、待分析记录与历史。
+
+### 执行规则
+
+1. **领取。** 每轮分别给拉取和分析设置批量上限，跳过暂停任务，按到期时间和来源排序，条件 UPDATE 检查到期、租约过期并写入独立令牌。仅变更一行者执行。示例参数为周期 5 分钟、租约 45 秒、请求超时 10 秒、并发上限 3，均需按实际接口调优。
+2. **请求。** 只允许管理员预置的支持幂等读取的 HTTPS GET 地址。固定域名、端口和路径，凭证从 Worker Secret 按别名读取。禁用自动重定向，禁止从 Agent 指标拼接请求目标。每个来源定义响应类型、字节上限、字段映射、单位和值域。首版只接受预先约定的数值型 JSON 数据，限制解码后字节数，不保存原始响应。没有配置时不发出任何请求。
+3. **成功。** 按计划槽位 `slot_at` 去重，实际收齐时间 `observed_at` 用于分析。D1 批次内验证租约令牌和有效期，写入观测点、标记待分析小时、推进至下一个未来槽位并释放租约。所有写入都要受同一租约条件保护。超时后的旧执行者无法覆盖新结果。外部 GET 可能重复执行，数据库只保留一个槽位结果。
+4. **失败。** 超时、429、5xx 按指数退避并尊重 Retry-After，认证或格式错误暂停该来源待修正。只记分类错误码和连续失败数，不写模拟零值，不刷新成功时间。错过多个槽位时只拉一次当前数据。单个失败来源不阻塞其他设备或 Agent ACK。
+
+外部数据源没有设备 PSK 身份，不参与 Report 配额、设备状态、流量去重或 ACK。即使与某台设备关联，也不得覆盖 Agent 字段。
+
+## 6. 数据分析与轮换
+
+**设备流量。** Kagami 为上传和下载各维护一个累计字节数。按方向去重累计。按方案 A，五分钟段首份快照只保存本次可统计方向的累计及连续段标记。未提供或无法确定增量时保留内部累计，省略该方向的快照与历史累计键，不事后补写。仅在两个端点都有值且连续段一致时相减，端点缺项则该方向不可用。原始区间值、累计值和速率分别处理。字段映射、去重示例和缺口判定见[数据库规范第 3.4、5.3 节](database.md)。
+
+**其他设备指标。** 内存、磁盘和 Swap 按容量规则区分未提供、不可用和零值。历史按 UTC 五分钟分段，保留当前及之前 8,639 段。保留点无法还原段内峰值或连续在线时长。
+
+**独立 HTTP 数据源。** 如启用第 5 节的拉取方案，按 `observed_at` 标记待处理的 UTC 小时。领取任务后读取 `dirty_hours.revision` 和该小时的观测点，按来源及单位分别计算有效样本数、最小值、最大值和总和。用租约和版本共同约束整小时覆盖及待处理记录删除。并发新增时保留待处理标记，重算不得重复累加。建议明细保留 7 天、小时汇总保留 90 天，按来源分批清理已完成的窗口。
+
+**设备容量估算。** 每台设备每天最多保留 288 个五分钟点，20 台设备最多占 172,800 个历史槽位。设备每分钟汇报一次时，20 台每天最多产生 28,800 次按周期触发的新快照更新和 5,760 次历史写入，另计重传、独立观测、索引和外部任务。对照 [D1 定价](https://developers.cloudflare.com/d1/platform/pricing/) 和[单库限制](https://developers.cloudflare.com/d1/platform/limits/)，实施时用实际写入行数和库体积复核。
+
+## 7. 实施顺序与验收
+
+| 阶段 | 交付及验收 |
+|---|---|
+| 1. 接收 | D1 迁移、设备测试凭证、POST 与 WSS 共用处理器。复算传输规范第 9 节的握手和 117/102/117/103 字节向量。覆盖签发窗口 −30/+5、重复成员、空数组清除旧值、59/60 秒边界、0/15/30/45/60 秒裁决配额、收齐与裁决顺序相反、同毫秒竞争、跨通道同包并发仅写一次、凭证变更和事务失败。 |
+| 2. HTTP 请求 | 本地模拟来源和 Cron。验证同槽位重复触发、请求超时、重定向、超限、退避、租约被接管后旧任务迟到、无配置零请求。 |
+| 3. 分析轮换 | 固定 UTC 时钟，验证五分钟分段、槽位复用、方案 A 的端点缺项和实测零值、重叠流量区间、重复执行、计算中插入新点、崩溃恢复、过期清理与多来源公平性。测算实际读写行数。 |
+
+实现时在 `kagami/` 同步绑定类型和配置，使用本地 D1 应用迁移。执行 `pnpm check`、`pnpm build`、`pnpm run deploy:check`，在 `pnpm preview` 验证收包与定时任务，再单独检出面板目录验证构建。当前文档只定义计划，未创建迁移、启用 Cron 或访问外部数据源。

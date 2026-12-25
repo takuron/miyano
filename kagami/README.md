@@ -2,6 +2,8 @@
 
 MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。SvelteKit 在 Cloudflare Workers 上处理服务端渲染和动态请求，Workers Static Assets 提供静态文件。当前项目已接通本地运行环境，尚未实现探针上报和监控展示。
 
+[后端设计草案](docs/ingestion.md)说明周期上报接收、定时 HTTP 请求、数据分析与轮换，以及验收计划。设备快照、历史流量差分、加密凭证和全局配置的字段与建表 SQL 见 [D1 数据库字段规范](docs/database.md)。
+
 ## 本地开发
 
 以下命令在 `package.json` 所在目录运行。使用 Node.js 24 或 26 和 pnpm 12，首次安装执行 `pnpm install --frozen-lockfile`。
