@@ -1,0 +1,463 @@
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { getPlatformProxy } from 'wrangler';
+import { canRejectFromCache } from '../src/lib/server/storage/reports.ts';
+import { settingsKey } from '../src/lib/server/storage/settings.ts';
+import { authenticate } from '../src/lib/server/protocol/auth.ts';
+import { client } from '../scripts/client.mjs';
+import { handshake } from '../src/lib/server/protocol/packet.ts';
+
+import {
+	registerDevice, readCredential, rotateCredential, setDeviceEnabled, deleteDevice,
+	InvalidReport, commitReport, recordEdge, saveSetting, readSettings
+} from '../src/lib/server/storage/index.ts';
+
+let proxy, db;
+
+before(async () => {
+	// 使用临时 D1，禁止复用开发数据库。
+	proxy = await getPlatformProxy({ persist: false, remoteBindings: false });
+	db = proxy.env.DB;
+	const sql = await readFile(new URL('../migrations/0001_board.sql', import.meta.url), 'utf8');
+	await db.batch(sql.split(';').filter((s) => s.trim()).map((s) => db.prepare(s)));
+});
+
+after(async () => proxy?.dispose());
+
+test('数据库时钟支持毫秒精度', async () => {
+	const now = await db.prepare("SELECT CAST(ROUND(unixepoch('subsec') * 1000) AS INTEGER) AS ms").first('ms');
+	assert.ok(Math.abs(Date.now() - now) < 60_000);
+});
+
+const randomKey = () => crypto.getRandomValues(new Uint8Array(32));
+const master = { version: 1, bytes: randomKey() };
+const start = Math.floor(Date.now() / 300000) * 300 - 600;
+
+async function device(psk = randomKey()) {
+	const uuid = crypto.randomUUID();
+	await registerDevice(db, uuid, psk, master);
+	return uuid;
+}
+
+async function deviceHints(id) {
+	const nonce = await db.prepare('SELECT nonce FROM probe_credentials WHERE device_uuid=?').bind(id).first('nonce');
+	return { nonce: new Uint8Array(nonce), limitedUntilMs: 0, onFull() {} };
+}
+
+function report(seconds = 0, fields = {}) {
+	const data = Object.entries(fields).map(([k, value]) => ({ k, v: String(value) }));
+	return { reported_at: start + seconds, received_ms: Date.now(), status: 8, data };
+}
+
+function latest(id) {
+	return db.prepare('SELECT * FROM probe_latest WHERE device_uuid=?').bind(id).first();
+}
+
+async function history(id) {
+	return (await db.prepare('SELECT * FROM probe_history WHERE device_uuid=? ORDER BY reported_at')
+		.bind(id).all()).results;
+}
+
+test('凭证加密、重复登记回滚、轮换、启停与注销级联', async () => {
+	await assert.rejects(registerDevice(db, 'invalid', randomKey(), master), TypeError);
+	const psk = randomKey();
+	const id = await device(psk);
+	await assert.rejects(registerDevice(db, id, randomKey(), master));
+	await assert.rejects(readCredential(db, id, randomKey));
+	const credential = await readCredential(db, id, () => master.bytes);
+	assert.equal(credential.hmac.extractable, false);
+	const data = new TextEncoder().encode('test');
+	const key = await crypto.subtle.importKey('raw', psk, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+	const tag = await crypto.subtle.sign('HMAC', key, data);
+	assert.ok(await crypto.subtle.verify('HMAC', credential.hmac, tag, data));
+	assert.equal(await rotateCredential(db, id, 1, randomKey(), master), true);
+	assert.equal(await rotateCredential(db, id, 1, randomKey(), master), false);
+	assert.equal(await commitReport(db, id, 1, report()), 'unauthorized');
+	assert.equal(await commitReport(db, id, 2, report()), 'stored');
+	await setDeviceEnabled(db, id, false);
+	assert.equal(await readCredential(db, id, () => master.bytes), null);
+	assert.equal(await commitReport(db, id, 2, report(60)), 'unauthorized');
+	await setDeviceEnabled(db, id, true);
+	assert.equal(await deleteDevice(db, id), true);
+	assert.equal(await latest(id), null);
+	assert.equal((await history(id)).length, 0);
+	assert.equal(await db.prepare('SELECT * FROM probe_credentials WHERE device_uuid=?').bind(id).first(), null);
+});
+
+test('三次配额覆盖重复和过密报告，超额不刷新时间', async () => {
+	const id = await device();
+	assert.equal(await commitReport(db, id, 1, report()), 'stored');
+	assert.equal(await commitReport(db, id, 1, report(59)), 'interval');
+	assert.equal(await commitReport(db, id, 1, report()), 'ignored');
+	const before = await latest(id);
+	assert.ok(before.t1 >= before.t2 && before.t2 >= before.t3 && before.t3 > 0);
+	assert.equal(await commitReport(db, id, 1, report(60)), 'rate');
+	assert.deepEqual(await latest(id), before);
+});
+
+test('并发重复报告只写一次，历史和累计与赢家一致', async () => {
+	const id = await device();
+	const results = await Promise.all([100, 200].map((n) =>
+		commitReport(db, id, 1, report(0, { 'net.window_start': start - 60, 'net.tx_bytes': n }))));
+	assert.deepEqual(results.sort(), ['ignored', 'stored']);
+	const rows = await history(id);
+	assert.equal(rows.length, 1);
+	const row = await latest(id);
+	assert.equal(JSON.parse(rows[0].net).u, row.tx_total_bytes);
+	assert.equal(String(JSON.parse(row.net)['net.tx_bytes']), row.tx_total_bytes);
+});
+
+test('同起点延伸、五分钟首点和单方向缺项', async () => {
+	const id = await device();
+	const first = report(0, { 'net.window_start': start - 60, 'net.tx_bytes': 100, 'net.rx_bytes': 0 });
+	assert.equal(await commitReport(db, id, 1, first), 'stored');
+	await commitReport(db, id, 1, report(60, { 'net.window_start': start - 60, 'net.tx_bytes': 350 }));
+	assert.equal((await latest(id)).tx_total_bytes, '350');
+	await commitReport(db, id, 1, report(300, { 'net.window_start': start, 'net.rx_bytes': 0 }));
+	const row = await latest(id);
+	assert.equal(row.tx_total_bytes, '350');
+	assert.equal(JSON.parse(row.net)['net.tx_total_bytes'], undefined);
+	const points = await history(id);
+	assert.equal(points.length, 2);
+	assert.deepEqual(JSON.parse(points[0].net), { u: '100', us: start, d: '0', ds: start });
+	assert.deepEqual(JSON.parse(points[1].net), { d: '0', ds: start });
+});
+
+test('容量推导、缺失清空和 Board 接入观测隔离', async () => {
+	const id = await device();
+	const edge = { at: start * 1000, rtt: 0, source: 'upgrade' };
+	assert.equal(await recordEdge(db, id, 1, edge), true);
+	await commitReport(db, id, 1, report(0, {
+		'edge.rtt_ms': 99, 'mem.used_bytes': 3, 'mem.available_bytes': 5, 'mem.used_pct': 90,
+		'swap.total_bytes': 0, 'swap.used_pct': 50, 'load.avg': [1, 2, 3], 'system.hostname': 'test-host',
+		'net.tx_total_bytes': '900', message: 'test', unknown: true
+	}));
+	const point = (await history(id))[0];
+	assert.deepEqual(JSON.parse(point.mem), { m: 37.5 });
+	assert.deepEqual(JSON.parse(point.cpu), { l: 1 });
+	assert.deepEqual(JSON.parse(point.latency), { e: 0 });
+	assert.equal(point.sys, null);
+	assert.equal(point.net, null);
+	await commitReport(db, id, 1, { ...report(300), status: 0 });
+	const row = await latest(id);
+	assert.equal(row.sys, null);
+	assert.equal(row.mem, null);
+	assert.equal(row.status, 0);
+	assert.deepEqual(JSON.parse(row.latency), { 'edge.rtt_ms': 0 });
+	assert.equal((await history(id))[1].latency, null);
+});
+
+test('配置按版本写入，清空摘要不影响原始快照', async () => {
+	const id = await device();
+	const key = 'probe.summary_fields';
+	assert.deepEqual((await readSettings(db)).values[key], []);
+	await assert.rejects(saveSetting(db, key, ['unknown'], 0));
+	await assert.rejects(saveSetting(db, 'probe.history_fields', ['message'], 0));
+	assert.equal(await saveSetting(db, key, ['cpu.used_pct'], 0), true);
+	await commitReport(db, id, 1, report(0, { 'cpu.used_pct': 0 }));
+	assert.equal(await saveSetting(db, key, [], 0), false);
+	assert.deepEqual(JSON.parse((await latest(id)).summary), { 'cpu.used_pct': 0 });
+	assert.equal(await saveSetting(db, key, [], 1), true);
+	const row = await latest(id);
+	assert.equal(row.summary, '{}');
+	assert.deepEqual(JSON.parse(row.cpu), { 'cpu.used_pct': 0 });
+	assert.equal((await readSettings(db)).revisions[key], 2);
+});
+
+test('已知值和重复键先于裁决校验，未知值与 Board 专属值跳过', async () => {
+	const id = await device();
+	const valid = report(0, {
+		'cpu.used_pct': '100.00000000', 'agent.healthy': '0', 'network.private_ip': 'fd00::1',
+		message: '0', 'edge.rtt_ms': 'invalid', 'net.rx_total_bytes': 'invalid', unknown: 'invalid'
+	});
+	assert.equal(await commitReport(db, id, 1, valid), 'stored');
+	const row = await latest(id);
+	assert.deepEqual(JSON.parse(row.sys), { message: '0' });
+	assert.deepEqual(JSON.parse(row.agent), { 'agent.healthy': false });
+	assert.deepEqual(JSON.parse(row.net), { 'network.private_ip': 'fd00::1' });
+	assert.equal(row.latency, null);
+	for (const fields of [
+		{ message: 'a\nb' }, { message: '<test>' }, { message: '\ud800' }, { message: 'x'.repeat(513) },
+		{ 'net.tx_bytes': '01' }, { 'net.window_start': start }, { 'agent.sampled_at': start + 1 },
+		{ 'network.private_ip': '192.168.1.256' }, { 'network.private_ip': 'fd00::1::1' },
+		{ 'mem.used_bytes': 2, 'mem.total_bytes': 1 }, { 'cpu.used_pct': '100.00000001' },
+		{ 'response_ms': '9007199254740991.00000001' }, { 'response_ms': '1.000000000' },
+		{ 'load.avg': '1,2' }, { 'agent.healthy': 'true' }
+	]) {
+		await assert.rejects(commitReport(db, id, 1, report(0, fields)), InvalidReport);
+	}
+	const duplicate = { ...valid, data: [...valid.data, { k: 'unknown', v: 'x' }] };
+	await assert.rejects(commitReport(db, id, 1, duplicate), InvalidReport);
+	assert.deepEqual(await latest(id), row);
+});
+
+test('过期报告只更新最新行，轮换时清空旧槽位的分类', async () => {
+	const id = await device();
+	const old = start - 8640 * 300;
+	assert.equal(await commitReport(db, id, 1, report(old - start)), 'stored');
+	assert.equal((await history(id)).length, 0);
+	await db.prepare("INSERT INTO probe_history(device_uuid,slot,reported_at,status,cpu) VALUES (?,?,?,4,'{\"c\":1}')")
+		.bind(id, (old / 300) % 8640, old).run();
+	assert.equal(await commitReport(db, id, 1, report()), 'stored');
+	const points = await history(id);
+	assert.equal(points.length, 1);
+	assert.equal(points[0].reported_at, start);
+	assert.equal(points[0].cpu, null);
+});
+
+test('历史写入失败时整批回滚，重试可正常入库', async () => {
+	const id = await device();
+	const session = {};
+	const hints = await deviceHints(id);
+	assert.equal(await commitReport(db, id, 1, report(), hints, session), 'stored');
+	const before = await latest(id);
+	const cached = structuredClone(session);
+	await db.prepare("CREATE TRIGGER fail_history BEFORE INSERT ON probe_history BEGIN SELECT RAISE(ABORT, 'test'); END").run();
+	try {
+		await assert.rejects(commitReport(db, id, 1, report(300, {
+			'net.window_start': start - 60, 'net.tx_bytes': 15
+		}), hints, session), /test/);
+		assert.deepEqual(session, cached);
+		assert.deepEqual(await latest(id), before);
+		assert.equal((await history(id)).length, 1);
+	} finally {
+		await db.prepare('DROP TRIGGER fail_history').run();
+	}
+	assert.equal(await commitReport(db, id, 1, report(300), hints, session), 'stored');
+});
+
+test('超大累计、重叠区间和重新开始的连续段', async () => {
+	const id = await device();
+	const n = Number.MAX_SAFE_INTEGER;
+	for (const [offset, from, bytes] of [[0, -60, n], [300, -30, 10], [600, 0, 2]]) {
+		assert.equal(await commitReport(db, id, 1, report(offset, {
+			'net.window_start': start + from, 'net.tx_bytes': bytes
+		})), 'stored');
+	}
+	const points = await history(id);
+	assert.equal(points[1].net, null);
+	assert.deepEqual(JSON.parse(points[2].net), { u: '9007199254740993', us: start + 600 });
+	assert.equal((await latest(id)).tx_total_bytes, '9007199254740993');
+});
+
+test('数据库时钟回退返回 busy，旧名额过期后允许新报告', async () => {
+	const id = await device();
+	await db.prepare('UPDATE probe_latest SET t1=? WHERE device_uuid=?').bind(Date.now() + 60000, id).run();
+	assert.equal(await commitReport(db, id, 1, report()), 'busy');
+	await db.prepare('UPDATE probe_latest SET t1=1,t2=1,t3=1 WHERE device_uuid=?').bind(id).run();
+	assert.equal(await commitReport(db, id, 1, report()), 'stored');
+	assert.equal((await latest(id)).t2, 1);
+});
+
+test('四次并发只占三个名额，迟到的报告不回退快照', async () => {
+	const id = await device();
+	const results = await Promise.all([0, 1, 2, 3].map(() => commitReport(db, id, 1, report(60))));
+	assert.deepEqual(results.sort(), ['ignored', 'ignored', 'rate', 'stored']);
+	await db.prepare('UPDATE probe_latest SET t3=1 WHERE device_uuid=?').bind(id).run();
+	const before = await latest(id);
+	assert.equal(await commitReport(db, id, 1, report()), 'ignored');
+	const row = await latest(id);
+	assert.equal(row.reported_at, start + 60);
+	assert.equal(row.received_ms, before.received_ms);
+	assert.equal((await history(id)).length, 1);
+});
+
+test('独立观测只接受新值，关闭曲线后仍保存累计', async () => {
+	const id = await device();
+	const summaryKey = 'probe.summary_fields';
+	const historyKey = 'probe.history_fields';
+	const { revisions, values } = await readSettings(db);
+	await saveSetting(db, summaryKey, ['edge.rtt_ms'], revisions[summaryKey]);
+	await saveSetting(db, historyKey, [], revisions[historyKey]);
+	try {
+		const edge = { at: start * 1000, rtt: 2, source: 'post' };
+		assert.equal(await recordEdge(db, id, 1, edge), true);
+		assert.equal(await recordEdge(db, id, 1, { ...edge, at: edge.at - 1, rtt: 1 }), false);
+		const row = await latest(id);
+		assert.equal(row.t1, null);
+		assert.deepEqual(JSON.parse(row.summary), { 'edge.rtt_ms': 2 });
+		await commitReport(db, id, 1, report(0, {
+			'cpu.used_pct': 80, 'net.window_start': start - 60, 'net.rx_bytes': 0
+		}));
+		const [point] = await history(id);
+		assert.equal(point.cpu, null);
+		assert.equal(point.latency, null);
+		assert.deepEqual(JSON.parse(point.net), { d: '0', ds: start });
+	} finally {
+		await saveSetting(db, summaryKey, values[summaryKey], revisions[summaryKey] + 1);
+		await saveSetting(db, historyKey, values[historyKey], revisions[historyKey] + 1);
+	}
+});
+
+test('满额提示严格保留最后一秒，非法或过远的时间回源', () => {
+	const now = 1700000000000;
+	for (const delta of [1001, 59000, 60000]) assert.equal(canRejectFromCache(now + delta, now), true);
+	for (const delta of [-1, 0, 999, 1000, 1000.5, 60001, NaN, Infinity]) {
+		assert.equal(canRejectFromCache(now + delta, now), false);
+	}
+});
+
+// 统计实际 D1 读请求和批次，prepare/bind 只在本地构造语句。
+function traceDatabase() {
+	const calls = [];
+	const originals = new WeakMap();
+	const binding = {
+		prepare(sql) {
+			const statement = db.prepare(sql);
+			const instrument = (target) => {
+				const wrapper = {
+					bind: (...args) => instrument(target.bind(...args)),
+					first: (...args) => { calls.push('state'); return target.first(...args); },
+					all: (...args) => { calls.push('settings'); return target.all(...args); }
+				};
+				originals.set(wrapper, target);
+				return wrapper;
+			};
+			return instrument(statement);
+		},
+		batch(statements) {
+			calls.push('batch');
+			return db.batch(statements.map(s => originals.get(s)));
+		}
+	};
+	return { binding, calls };
+}
+
+test('KV 满额直接拒绝，仍先验签和校验业务值，凭证变更与 KV 故障可回源', async () => {
+	const psk = randomKey();
+	const id = await device(psk);
+	const kv = new Map();
+	const env = {
+		DB: db, PSK_MASTER_KEY_V1: Buffer.from(master.bytes).toString('base64'),
+		CACHE: {
+			get: async keys => new Map(keys.map(k => [k, kv.get(k)])),
+			put: async (key, value) => kv.set(key, value)
+		}
+	};
+	const ctx = { waitUntil: () => {} };
+	const signed = key => handshake(new Headers(client(id, key).headers()), Date.now());
+	const input = signed(psk);
+	const auth = await authenticate(env, ctx, input, 'upgrade');
+	const credential = 'probe:v1:credential:' + id;
+	const rate = 'probe:v1:rate:' + id;
+	const sealed = JSON.parse(kv.get(credential));
+	assert.deepEqual(Object.keys(sealed).sort(), ['key_version', 'nonce', 'psk_encrypted', 'revision']);
+	assert.equal(sealed.psk_encrypted.length, 48);
+	kv.set(credential, 'invalid');
+	assert.equal((await authenticate(env, ctx, input, 'upgrade')).revision, 1);
+	const noDB = { prepare() { assert.fail('命中限流缓存不应查询 D1'); } };
+	kv.set(rate, String(Date.now() + 30000));
+	const hinted = await authenticate({ ...env, DB: noDB }, ctx, input, 'report');
+	const before = await latest(id);
+	await assert.rejects(commitReport(noDB, id, 1, report(0, { message: '<>' }), hinted), InvalidReport);
+	assert.equal(await commitReport(noDB, id, 1, report(), hinted), 'rate');
+	assert.deepEqual(await latest(id), before);
+	await assert.rejects(authenticate(env, ctx, signed(randomKey()), 'report'), { code: 1008 });
+	kv.set(rate, 'corrupt');
+	const invalid = await authenticate(env, ctx, input, 'report');
+	assert.equal(invalid.limitedUntilMs, 0);
+	assert.equal(await commitReport(db, id, 1, report(), invalid), 'stored');
+	kv.delete(rate);
+	for (let i = 0; i < 2; i++) assert.equal(await commitReport(db, id, 1, report(), auth), 'ignored');
+	assert.equal(Number(kv.get(rate)), (await latest(id)).t3 + 60000);
+	assert.equal(await commitReport(db, id, 1, report(), hinted), 'rate');
+	await rotateCredential(db, id, 1, psk, master);
+	assert.equal(await commitReport(db, id, 1, report(), hinted), 'rate');
+	assert.equal(await commitReport(db, id, 1, report(), auth), 'unauthorized');
+	assert.equal((await authenticate(env, ctx, input, 'upgrade')).revision, 2);
+	const next = randomKey();
+	await rotateCredential(db, id, 2, next, master);
+	await assert.rejects(authenticate(env, ctx, input, 'upgrade'), { code: 1008 });
+	const fresh = signed(next);
+	assert.equal((await authenticate(env, ctx, fresh, 'upgrade')).revision, 3);
+	await setDeviceEnabled(db, id, false);
+	await assert.rejects(authenticate(env, ctx, fresh, 'upgrade'), { code: 1008 });
+	await setDeviceEnabled(db, id, true);
+	env.CACHE.get = env.CACHE.put = async () => { throw Error('KV unavailable'); };
+	assert.equal((await authenticate(env, ctx, fresh, 'upgrade')).revision, 3);
+});
+
+test('同一连接正常报告只需一个 D1 批次，重连复用全局配置，旧连接冲突后重算', async () => {
+	const psk = randomKey();
+	const id = await device(psk);
+	const { binding, calls } = traceDatabase();
+	const kv = new Map();
+	const env = {
+		DB: db, PSK_MASTER_KEY_V1: Buffer.from(master.bytes).toString('base64'),
+		CACHE: {
+			get: async keys => new Map(keys.map(k => [k, kv.get(k)])),
+			put: async (k, v) => kv.set(k, v)
+		}
+	};
+	const input = handshake(new Headers(client(id, psk).headers()), Date.now());
+	const first = {};
+	const second = {};
+	async function send(session, seconds, bytes) {
+		const auth = await authenticate(env, { waitUntil: () => {} }, input, 'report');
+		const data = { 'net.window_start': start - 60, 'net.tx_bytes': bytes };
+		return commitReport(binding, id, auth.revision, report(seconds, data), auth, session);
+	}
+	await recordEdge(db, id, 1, { at: start * 1000, source: 'upgrade', rtt: 26 });
+	assert.equal(await send(first, 0, 10), 'stored');
+	assert.deepEqual(calls.splice(0), ['state', 'settings', 'batch']);
+	assert.ok(kv.has(settingsKey));
+	assert.equal(await send(first, 60, 20), 'stored');
+	assert.deepEqual(calls.splice(0), ['batch']);
+	assert.equal(JSON.parse((await latest(id)).latency)['edge.rtt_ms'], 26);
+	assert.equal(await send(second, 120, 30), 'stored');
+	assert.deepEqual(calls.splice(0), ['state', 'batch']);
+	assert.equal(await send(first, 60, 20), 'rate');
+	assert.deepEqual(calls, []);
+	// 模拟 KV 延迟，第三次获准记录仍由 D1 保护。
+	kv.clear();
+	assert.equal(await send(first, 180, 40), 'rate');
+	assert.equal((await latest(id)).tx_total_bytes, '30');
+});
+
+test('并发连接交错，旧计算状态无法重复计入流量，重读后保存最新增量', async () => {
+	const id = await device();
+	const hints = await deviceHints(id);
+	const session = {};
+	const send = (t, bytes, connection) => commitReport(db, id, 1, report(t, {
+		'net.window_start': start + t - 60, 'net.tx_bytes': bytes
+	}), hints, connection);
+	assert.equal(await send(0, 10, session), 'stored');
+	assert.equal(await send(60, 20, {}), 'stored');
+	assert.equal(await send(120, 30, session), 'stored');
+	const row = await latest(id);
+	assert.equal(row.tx_total_bytes, '60');
+	assert.equal(row.revision, 3);
+	assert.equal(session.last.state.revision, 3);
+});
+
+test('缓存配置损坏或过期时回源，版本冲突不占配额、不写旧曲线', async () => {
+	const id = await device();
+	const { binding, calls } = traceDatabase();
+	const session = {};
+	const settings = { raw: '{', store(raw) { settings.raw = raw; } };
+	const hints = { ...await deviceHints(id), settings };
+	const key = 'probe.history_fields';
+	const { values, revisions } = await readSettings(db);
+	const send = offset => commitReport(binding, id, 1, report(offset, { 'cpu.used_pct': 20 }), hints, session);
+	assert.equal(await send(0), 'stored');
+	assert.deepEqual(calls.splice(0), ['state', 'settings', 'batch']);
+	const previous = settings.raw;
+	assert.ok(await saveSetting(db, key, [], revisions[key]));
+	try {
+		assert.equal(await send(300), 'stored');
+		assert.deepEqual(calls.splice(0), ['batch', 'state', 'settings', 'batch']);
+		assert.notEqual(settings.raw, previous);
+		const points = await history(id);
+		assert.deepEqual(JSON.parse(points[0].cpu), { c: 20 });
+		assert.equal(points[1].cpu, null);
+		assert.equal((await latest(id)).t3, null);
+		assert.equal(await send(600), 'stored');
+		assert.deepEqual(calls, ['batch']);
+	} finally {
+		const deleted = [];
+		const cache = { delete: async name => deleted.push(name) };
+		assert.ok(await saveSetting(db, key, values[key], revisions[key] + 1, cache));
+		assert.deepEqual(deleted, [settingsKey]);
+	}
+});

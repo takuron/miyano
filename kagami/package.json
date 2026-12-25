@@ -8,6 +8,14 @@
 		"build": "vite build",
 		"preview": "wrangler dev --local",
 		"prepare": "svelte-kit sync",
+		"db:migrate": "wrangler d1 migrations apply DB --local",
+		"debug:init": "node scripts/debug.mjs init",
+		"debug:seed": "pnpm db:migrate --persist-to .local-debug/state && node scripts/debug.mjs seed",
+		"debug:clear": "node scripts/debug.mjs clear",
+		"debug:serve": "wrangler dev --local --ip 127.0.0.1 --port 8787 --local-protocol https --https-key-path .local-debug/key.pem --https-cert-path .local-debug/cert.pem --persist-to .local-debug/state --log-level error",
+		"debug:send": "node scripts/send.mjs",
+		"debug:check": "node scripts/check-wss.mjs",
+		"test": "node --test tests/*.test.mjs",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
 		"deploy:check": "wrangler deploy --dry-run",
@@ -22,7 +30,8 @@
 		"svelte-check": "^4.7.8",
 		"typescript": "^6.0.3",
 		"vite": "^8.3.8",
-		"wrangler": "^4.176.0"
+		"wrangler": "^4.176.0",
+		"ws": "8.23.1"
 	},
 	"packageManager": "pnpm@12.29.0"
 }

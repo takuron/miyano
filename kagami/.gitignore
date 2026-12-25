@@ -26,3 +26,6 @@ vite.config.ts.timestamp-*
 # Cloudflare local secrets
 .dev.vars
 .dev.vars.*
+
+# 本地调试设备、证书及隔离的 Wrangler 状态
+.local-debug/

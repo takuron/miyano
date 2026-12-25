@@ -1,6 +1,6 @@
 # MiyaNoKagami · D1 数据库字段规范 v1
 
-**设计稿，尚未迁移。** 本文定义 [Board 接收与分析核心](ingestion.md) 的四张表。第 9 节给出建表 SQL 和查询示例。账号、探针入口和独立 HTTP 请求任务不在本规范内。
+本文定义 [Board 接收与分析核心](ingestion.md) 的四张表。第 9 节给出[首版迁移](../migrations/0001_board.sql)和本地验证步骤。现阶段已实现服务端收集与存储，读取、展示和端点差分为后续设计。账号、探针入口和独立 HTTP 请求任务不在本规范内。
 
 依据 [Report v1](https://github.com/takuron/miyano/blob/main/protocol/report.md)、[传输规范第 6 节](https://github.com/takuron/miyano/blob/main/protocol/transport.md)、[字段规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md) 和[字段总表修订 8](https://github.com/takuron/miyano/blob/main/protocol/field-registry.json)。线上格式不变。数据库的类型转换、摘要和历史短键仅在 Board 内使用。
 
@@ -113,6 +113,8 @@
 | `rx_total_bytes` | TEXT 必填，默认 `'0'` | 自登记以来确认计入的下行总字节数 |
 
 WSS 与 POST 跨实例共用三个名额。D1 执行原子条件更新时取一次数据库当前时间 `t`，单位为毫秒。窗口为 `(t−60000, t]`。三个时间按实际获准顺序保存，允许同毫秒重复，空位只在末尾。`received_ms` 记录收齐时间，不参与配额计算。
+
+通过验签及载荷校验后，若[满额缓存](ingestion.md)的解禁时间比 Worker 当前时刻晚 1,000 毫秒以上且不超过 60,000 毫秒，可直接拒绝，不占名额。所有其他请求按以下 D1 规则处理。
 
 1. 认证或格式校验失败不进入数据库配额判定。若数据库时钟回退至 `t < t1`，返回 `busy`，保持原记录。
 2. 若 `t3` 非空且 `t - t3 < 60000`，返回 `rate`，不改变任何时间字段。恰好相差 60,000 毫秒时允许通过。
@@ -278,7 +280,7 @@ WSS 与 POST 跨实例共用三个名额。D1 执行原子条件更新时取一�
 
 容量、CPU 占用率以百分比表示，网络和磁盘速率以 B/s 表示，三种延迟以 ms 表示。`load.avg` 只保留 1 分钟分量。新增同类曲线可使用该列的新短键，已经分配的短键和单位保持稳定。
 
-### 5.3 任意两个历史点的流量差分
+### 5.3 任意两个历史点的流量差分（后续读取规则）
 
 取同一设备两个仍在窗口内的历史点 A、B，满足 A.reported_at < B.reported_at。第 9.1 节的查询从两个 `net` 对象取数。每个方向独立判定，任一端缺少该方向或连续段不同，实际区间流量为未知。两端都有值但连续性不足时，内部差值仅表示两次提交间新确认的字节数，不得分摊到缺失时段。
 
@@ -322,7 +324,7 @@ const rxBytes = a.d != null && b.d != null && a.ds != null && a.ds === b.ds
 
 ## 7. 设备凭证表 `probe_credentials`
 
-每台设备每个 Board 使用独立的 32 字节随机 PSK。服务端需要用原密钥校验 Report 和签发 ACK。D1 只持久化经认证加密的凭证，主密钥按版本保存在 [Workers Secrets](https://developers.cloudflare.com/workers/configuration/secrets/) 中。以下为拟定的内部封装，不改变传输协议的 HMAC 算法和签名上下文。
+每台设备每个 Board 使用独立的 32 字节随机 PSK。服务端需要用原密钥校验 Report 和签发 ACK。D1 只持久化经认证加密的凭证，主密钥按版本保存在 [Workers Secrets](https://developers.cloudflare.com/workers/configuration/secrets/) 中。以下为服务端内部封装，不改变传输协议的 HMAC 算法和签名上下文。
 
 | 字段 | D1 类型与默认 | 含义与约束 |
 |---|---|---|
@@ -335,7 +337,7 @@ const rxBytes = a.d != null && b.d != null && a.ds != null && a.ds === b.ds
 | `updated_at` | INTEGER 必填 | 最近更新时刻，UTC Unix 秒，不早于创建时间 |
 
 1. **登记。** 先把标准 Base64 配置解码为 32 字节，再使用 [Web Crypto](https://developers.cloudflare.com/workers/runtime-apis/web-crypto/) 的 AES-256-GCM 封装。[GCM 参数](https://developer.mozilla.org/en-US/docs/Web/API/AesGcmParams)采用 96 位随机 IV 和 128 位标签。附加认证数据为 UTF-8 编码的 `kagami/psk/v1|设备UUID|主密钥版本|凭证修订号`，竖线为字面分隔符，UUID 使用规范小写文本，两个版本号均为无前导零的十进制。密文和 nonce 使用原始字节绑定。
-2. **认证。** WSS 握手、WSS 每条 Report 和 POST 均按 UUID 查询启用状态及当前凭证。只在服务端内存解密并执行 HMAC。未知、禁用或缺少凭证拒绝认证。主密钥不可用或解密失败视为服务端故障，拒绝处理并返回 busy，不回显内部异常。快照提交再核对最新行和凭证行各自的 revision。
+2. **认证。** WSS 握手和每条 Report 均按 UUID 检查启用状态及当前凭证。机密材料的持久化以 D1 为准，[KV 缓存](ingestion.md)中的凭证仅限加密封装。握手和报告获准前校验凭证修订号与 nonce，因满额缓存提前拒绝的报告不会执行 D1 复核。后续 POST 沿用相同约束。只在服务端内存解密并执行 HMAC。未知、禁用或缺少凭证拒绝认证。主密钥不可用或解密失败视为服务端故障，拒绝处理并返回 busy，不回显内部异常。快照提交再核对最新行和凭证行各自的 revision。
 3. **轮换。** 替换设备 PSK 需要同步更新对应 Agent。轮换 Board 主密钥时先保留旧版本解密能力，分批重新封装相同 PSK，逐行条件更新并核验，Agent 无需调整。启停设备递增最新行的 revision。凭证轮换不修改历史或累计值。
 4. **隔离。** 主密钥独立备份，恢复时核对所有密钥版本。严禁将主密钥或明文 PSK 放入普通配置、日志、KV、摘要、历史和浏览器响应。常规监控查询不得联查凭证。
 
@@ -350,7 +352,9 @@ const rxBytes = a.d != null && b.d != null && a.ds != null && a.ds === b.ds
 | `revision` | INTEGER 必填，默认 1 | 本键的配置版本，按旧版本条件更新，成功后递增 |
 | `updated_at` | INTEGER 必填 | Board 写入时的 UTC Unix 秒。并发控制使用版本号 |
 
-### 8.1 建议首批配置
+上报端可复用 KV 中的配置和版本。摘要与历史使用的设置版本必须与 D1 原子更新时的值一致。管理读写以 D1 为准，设置变更后可清除缓存，无需迁移数据库。
+
+### 8.1 首批配置
 
 | 键 | JSON 类型及缺省值 | 作用与边界 |
 |---|---|---|
@@ -360,120 +364,15 @@ const rxBytes = a.d != null && b.d != null && a.ds != null && a.ds === b.ds
 
 仅接受已知键及匹配的值。缺行使用缺省值，显式空数组可覆盖默认列表。上述配置均不接受 JSON null。首次创建发生冲突时重读，更新时比较 revision。恢复默认可将值写回缺省值并递增版本。配置损坏时停止使用异常值。摘要字段选择变化时清空或重建相关摘要。协议时间窗、最小汇报间隔、历史槽位布局、密钥和完整探针入口不放入此表。
 
-## 9. 建表参考 SQL
+## 9. 建表与验证
 
-四表采用 STRICT 类型约束及 WITHOUT ROWID。服务端校验 UUID 格式、分类、累计短键的十进制格式、跨字段关系和配置语义。下列 SQL 面向空库。尚无已发布的业务表迁移。若本地已按旧草案建表，先备份，再用原设备 UUID 关联并从汇报时间重算槽位。旧草案若已按位保存累计值，迁移时先确认单位及能否整除 8，再用整数除法一次性转换为字节。历史只迁移有可信连续段的方向到 `net`，保留同列其他指标。旧历史若缺少逐份去重进度，不能从速率或稀疏样本重建累计值。应隔离旧历史，从新基线启用差分。
+[0001_board.sql](../migrations/0001_board.sql) 是空库建表的唯一 SQL 来源。四表使用 STRICT 和 WITHOUT ROWID，在数据库中约束 UUID 格式、分类 JSON 类型、累计列与 JSON 一致性、历史槽位和累计短键配对。字段来源、值转换与业务关系由 [ingest](../src/lib/server/ingest/) 校验。
 
-```sql
-CREATE TABLE probe_latest (
-    device_uuid TEXT PRIMARY KEY CHECK (
-        length(device_uuid) = 36 AND substr(device_uuid, 9, 1) = '-'
-        AND substr(device_uuid, 14, 1) = '-' AND substr(device_uuid, 19, 1) = '-'
-        AND substr(device_uuid, 24, 1) = '-' AND length(replace(device_uuid, '-', '')) = 32
-        AND replace(device_uuid, '-', '') NOT GLOB '*[^0-9a-f]*'
-    ),
-    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-    status INTEGER CHECK (status IN (0, 4, 8)),
-    reported_at INTEGER CHECK (reported_at BETWEEN 1 AND 9007199254740991),
-    received_ms INTEGER CHECK (received_ms >= 0),
-    edge_at_ms INTEGER CHECK (edge_at_ms >= 0),
-    edge_source TEXT CHECK (edge_source IN ('post', 'upgrade')),
-    t1 INTEGER CHECK (t1 >= 0),
-    t2 INTEGER CHECK (t2 >= 0),
-    t3 INTEGER CHECK (t3 >= 0),
-    revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
-    write_token TEXT,
-    tx_total_bytes TEXT NOT NULL DEFAULT '0' CHECK (
-        tx_total_bytes = '0' OR (tx_total_bytes GLOB '[1-9]*' AND tx_total_bytes NOT GLOB '*[^0-9]*')
-    ),
-    rx_total_bytes TEXT NOT NULL DEFAULT '0' CHECK (
-        rx_total_bytes = '0' OR (rx_total_bytes GLOB '[1-9]*' AND rx_total_bytes NOT GLOB '*[^0-9]*')
-    ),
-    traffic_state TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(traffic_state) AND json_type(traffic_state) = 'object'),
-    summary TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(summary) AND json_type(summary) = 'object'),
-    sys TEXT CHECK (sys IS NULL OR (json_valid(sys) AND json_type(sys) = 'object')),
-    platform TEXT CHECK (platform IS NULL OR (json_valid(platform) AND json_type(platform) = 'object')),
-    agent TEXT CHECK (agent IS NULL OR (json_valid(agent) AND json_type(agent) = 'object')),
-    cpu TEXT CHECK (cpu IS NULL OR (json_valid(cpu) AND json_type(cpu) = 'object')),
-    mem TEXT CHECK (mem IS NULL OR (json_valid(mem) AND json_type(mem) = 'object')),
-    disk TEXT CHECK (disk IS NULL OR (json_valid(disk) AND json_type(disk) = 'object')),
-    net TEXT CHECK (net IS NULL OR (json_valid(net) AND json_type(net) = 'object')),
-    latency TEXT CHECK (latency IS NULL OR (json_valid(latency) AND json_type(latency) = 'object')),
-    gpu TEXT CHECK (gpu IS NULL OR (json_valid(gpu) AND json_type(gpu) = 'object')),
-    power TEXT CHECK (power IS NULL OR (json_valid(power) AND json_type(power) = 'object')),
-    runtime TEXT CHECK (runtime IS NULL OR (json_valid(runtime) AND json_type(runtime) = 'object')),
-    service TEXT CHECK (service IS NULL OR (json_valid(service) AND json_type(service) = 'object')),
-    virt TEXT CHECK (virt IS NULL OR (json_valid(virt) AND json_type(virt) = 'object')),
-    web TEXT CHECK (web IS NULL OR (json_valid(web) AND json_type(web) = 'object')),
-    data_services TEXT CHECK (data_services IS NULL OR (json_valid(data_services) AND json_type(data_services) = 'object')),
-    ops TEXT CHECK (ops IS NULL OR (json_valid(ops) AND json_type(ops) = 'object')),
-    extra TEXT CHECK (extra IS NULL OR (json_valid(extra) AND json_type(extra) = 'object')),
-    CHECK (json_type(net, '$."net.tx_total_bytes"') IS NULL OR
-           (json_type(net, '$."net.tx_total_bytes"') = 'text'
-            AND json_extract(net, '$."net.tx_total_bytes"') = tx_total_bytes)),
-    CHECK (json_type(net, '$."net.rx_total_bytes"') IS NULL OR
-           (json_type(net, '$."net.rx_total_bytes"') = 'text'
-            AND json_extract(net, '$."net.rx_total_bytes"') = rx_total_bytes)),
-    CHECK ((status IS NULL) = (reported_at IS NULL)),
-    CHECK ((reported_at IS NULL) = (received_ms IS NULL)),
-    CHECK ((edge_at_ms IS NULL) = (edge_source IS NULL)),
-    CHECK ((edge_at_ms IS NULL) = (json_type(latency, '$."edge.rtt_ms"') IS NULL)),
-    CHECK (t2 IS NULL OR (t1 IS NOT NULL AND t1 >= t2)),
-    CHECK (t3 IS NULL OR (t2 IS NOT NULL AND t2 >= t3))
-) STRICT, WITHOUT ROWID;
+在 `kagami/` 执行 `pnpm db:migrate` 应用本地迁移，重复运行只处理尚未应用的版本。需要隔离时使用 `pnpm db:migrate --persist-to <临时目录>`。运行 `pnpm test` 会在独立的临时 D1 重新建表并验证写入、回滚和轮换，不依赖已迁移的开发库。
 
-CREATE TABLE probe_history (
-    device_uuid TEXT NOT NULL REFERENCES probe_latest(device_uuid) ON DELETE CASCADE,
-    slot INTEGER NOT NULL CHECK (slot BETWEEN 0 AND 8639),
-    reported_at INTEGER NOT NULL CHECK (reported_at BETWEEN 1 AND 9007199254740991),
-    status INTEGER NOT NULL CHECK (status IN (0, 4, 8)),
-    sys TEXT CHECK (sys IS NULL OR (json_valid(sys) AND json_type(sys) = 'object')),
-    platform TEXT CHECK (platform IS NULL OR (json_valid(platform) AND json_type(platform) = 'object')),
-    agent TEXT CHECK (agent IS NULL OR (json_valid(agent) AND json_type(agent) = 'object')),
-    cpu TEXT CHECK (cpu IS NULL OR (json_valid(cpu) AND json_type(cpu) = 'object')),
-    mem TEXT CHECK (mem IS NULL OR (json_valid(mem) AND json_type(mem) = 'object')),
-    disk TEXT CHECK (disk IS NULL OR (json_valid(disk) AND json_type(disk) = 'object')),
-    net TEXT CHECK (net IS NULL OR (json_valid(net) AND json_type(net) = 'object')),
-    latency TEXT CHECK (latency IS NULL OR (json_valid(latency) AND json_type(latency) = 'object')),
-    gpu TEXT CHECK (gpu IS NULL OR (json_valid(gpu) AND json_type(gpu) = 'object')),
-    power TEXT CHECK (power IS NULL OR (json_valid(power) AND json_type(power) = 'object')),
-    runtime TEXT CHECK (runtime IS NULL OR (json_valid(runtime) AND json_type(runtime) = 'object')),
-    service TEXT CHECK (service IS NULL OR (json_valid(service) AND json_type(service) = 'object')),
-    virt TEXT CHECK (virt IS NULL OR (json_valid(virt) AND json_type(virt) = 'object')),
-    web TEXT CHECK (web IS NULL OR (json_valid(web) AND json_type(web) = 'object')),
-    data_services TEXT CHECK (data_services IS NULL OR (json_valid(data_services) AND json_type(data_services) = 'object')),
-    ops TEXT CHECK (ops IS NULL OR (json_valid(ops) AND json_type(ops) = 'object')),
-    extra TEXT CHECK (extra IS NULL OR (json_valid(extra) AND json_type(extra) = 'object')),
-    CHECK ((json_type(net, '$.u') IS NULL AND json_type(net, '$.us') IS NULL)
-        OR (json_type(net, '$.u') IS 'text' AND json_type(net, '$.us') IS 'integer'
-            AND json_extract(net, '$.us') BETWEEN 1 AND reported_at)),
-    CHECK ((json_type(net, '$.d') IS NULL AND json_type(net, '$.ds') IS NULL)
-        OR (json_type(net, '$.d') IS 'text' AND json_type(net, '$.ds') IS 'integer'
-            AND json_extract(net, '$.ds') BETWEEN 1 AND reported_at)),
-    PRIMARY KEY (device_uuid, slot),
-    CHECK (slot = (reported_at / 300) % 8640)
-) STRICT, WITHOUT ROWID;
+若本地已按旧草案建表，先备份，再用原设备 UUID 关联并从汇报时间重算槽位。旧草案若已按位保存累计值，迁移时先确认单位及能否整除 8，再用整数除法一次性转换为字节。历史只迁移有可信连续段的方向到 `net`，保留同列其他指标。旧历史若缺少逐份去重进度，不能从速率或稀疏样本重建累计值。应隔离旧历史，从新基线启用差分。
 
-CREATE TABLE probe_credentials (
-    device_uuid TEXT PRIMARY KEY REFERENCES probe_latest(device_uuid) ON DELETE CASCADE,
-    psk_encrypted BLOB NOT NULL CHECK (length(psk_encrypted) = 48),
-    nonce BLOB NOT NULL CHECK (length(nonce) = 12),
-    key_version INTEGER NOT NULL CHECK (key_version > 0),
-    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
-    created_at INTEGER NOT NULL CHECK (created_at >= 0),
-    updated_at INTEGER NOT NULL CHECK (updated_at >= created_at),
-    UNIQUE (key_version, nonce)
-) STRICT, WITHOUT ROWID;
-
-CREATE TABLE board_settings (
-    key TEXT PRIMARY KEY CHECK (length(key) > 0),
-    value TEXT NOT NULL CHECK (json_valid(value) AND json_type(value) <> 'null'),
-    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
-    updated_at INTEGER NOT NULL CHECK (updated_at >= 0)
-) STRICT, WITHOUT ROWID;
-```
-
-### 9.1 主键与读取边界
+### 9.1 主键与读取边界（后续查询示例）
 
 最新行与凭证按 UUID 主键查询，历史表复合主键的第一列支持按设备定位。下例读取两个历史点，绑定参数依次为 UUID、较早和较晚的汇报秒。调用方先验证时间顺序和保留窗口。查询同时匹配槽位和实际时间，防止把已轮换的槽位当作原点。必须取得两条匹配记录才计算差值，不能把缺行视为零。
 

@@ -1,6 +1,6 @@
 # MiyaNoKagami
 
-MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。SvelteKit 在 Cloudflare Workers 上处理服务端渲染和动态请求，Workers Static Assets 提供静态文件。当前项目已接通本地运行环境，尚未实现探针上报和监控展示。
+MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。SvelteKit 在 Cloudflare Workers 上处理服务端渲染和动态请求，Workers Static Assets 提供静态文件。当前后端支持 WSS 握手、逐包验签、D1 写入和签名 ACK。HTTPS POST 降级、定时 HTTP 请求和前端查询尚未接入。
 
 [后端设计草案](docs/ingestion.md)说明周期上报接收、定时 HTTP 请求、数据分析与轮换，以及验收计划。设备快照、历史流量差分、加密凭证和全局配置的字段与建表 SQL 见 [D1 数据库字段规范](docs/database.md)。
 
@@ -10,6 +10,8 @@ MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。S
 
 | 命令 | 用途 |
 |---|---|
+| `pnpm db:migrate` | 向本地 DB 应用待执行的 [D1 迁移](migrations/)，新建开发库时先运行一次 |
+| `pnpm test` | 复算[协议向量](tests/protocol.test.mjs)，使用 Wrangler 的临时 D1 运行[存储测试](tests/storage.test.mjs)，不读取开发库或远程绑定 |
 | `pnpm dev` | Vite 热更新，默认地址为 http://localhost:5173 。开发首页会检查 D1 查询和 KV 读取 |
 | `pnpm check` | 检查 TypeScript 和 Svelte 组件 |
 | `pnpm build` | 通过 Cloudflare 适配器生成 Worker 入口和静态文件 |
@@ -17,7 +19,29 @@ MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。S
 | `pnpm run deploy:check` | 构建并用 Wrangler 预演打包，检查资源和绑定，不上传 |
 | `pnpm run deploy` | 将 Worker 和静态文件发布至当前登录的 Cloudflare 账户 |
 
-[wrangler.jsonc](wrangler.jsonc) 的 `build.command` 负责调用 `pnpm run build`。预览和部署都可以从干净的检出目录开始，无需提交 `.svelte-kit/`。入口是 `.svelte-kit/cloudflare/_worker.js`，同目录的 `.assetsignore` 将服务端入口排除在公开静态文件之外。
+[wrangler.jsonc](wrangler.jsonc) 的 `build.command` 负责调用 `pnpm run build`。预览和部署都可以从干净的检出目录开始，无需提交 `.svelte-kit/`。主入口为 [src/worker.ts](src/worker.ts)。[适配器专用配置](wrangler.adapter.jsonc) 将 SvelteKit 生成文件写入 `.svelte-kit/cloudflare/_worker.js`，主配置用别名 `kagami-adapter` 引入它。两份配置必须分开，避免适配器覆盖手写入口。
+
+## 本地 WSS 调试
+
+使用 Node.js 24 或 26、pnpm 12 和支持 `-addext` 的 OpenSSL。在 `kagami/` 运行以下命令。此流程只绑定本机回环地址，使用 `.local-debug/state/` 的 D1 和 KV。它与普通 `pnpm dev`、`pnpm preview` 的数据库相互隔离。
+
+```sh
+pnpm debug:init
+pnpm debug:seed
+pnpm debug:serve
+```
+
+另开终端，在同一目录执行 `pnpm debug:send`，写入包含 CPU、健康状态及双向流量的模拟报告。客户端验证证书、ACK 签名、UUID 和汇报时间。连续两份新报告应至少相隔 60 秒。执行 `pnpm debug:check` 可用独立的临时设备检查拒绝路径、原生 Ping/Pong、重传与限流，结束后自动注销该设备。
+
+| 文件或命令 | 用途 |
+|---|---|
+| `.dev.vars` | 本机 Worker 使用的入口父路径及 PSK 加密主密钥。初始化只补缺失项 |
+| `.local-debug/agent.json` | 调试客户端的 HTTPS 父链接、UUID 和设备 PSK。WSS 使用相同父路径，协议改为 wss 并追加 `ws` |
+| `.local-debug/cert.pem`、`key.pem` | 90 天本机自签证书与私钥。调试客户端只在该连接信任此证书。到期后移走这两个文件再初始化 |
+| `pnpm debug:seed` | 迁移隔离库并登记设备，重复运行会核对凭证，保留已有数据 |
+| `pnpm debug:clear` | 停服后核对本机测试凭证并注销调试设备，级联清除快照和历史，保留本地参数与证书 |
+
+调试文件已被 Git 忽略。禁止复制到静态目录、提交仓库、贴入日志或用于线上部署。若主动轮换本机路径，需同步调试客户端的父链接。服务端主密钥不能发送给 Agent。普通 HTTP 预览和 Vite 开发服务器不用于 WSS 联调。
 
 ## 存储与绑定
 
@@ -25,13 +49,45 @@ Vite 通过 [SvelteKit 适配器](svelte.config.js) 获取本地绑定，Wrangle
 
 | 绑定 | 用途 |
 |---|---|
-| `DB` | D1 关系数据库，当前尚未定义业务表 |
-| `CACHE` | KV 命名空间，用于可重建的缓存 |
+| `DB` | D1，保存最新快照、历史点、加密凭证和全局配置 |
+| `CACHE` | KV，缓存设备凭证密文、解禁时间和非敏感全局设置 |
+| `PROBE_PATH` | Worker Secret，带前导斜杠的随机父路径。每段仅用英文字母、数字、下划线或短横线。初始化使用 24 个随机字节的无填充 Base64URL |
+| `PSK_MASTER_KEY_V1` | Worker Secret，版本 1 的 AES-256-GCM 主密钥，32 个随机字节的标准 Base64 |
 | `ASSETS` | Workers 静态资源绑定，由适配器处理 |
 
 在 `+page.server.ts` 或 `+server.ts` 中通过 `platform.env.DB` 和 `platform.env.CACHE` 使用存储，见[绑定类型](src/app.d.ts)和[开发首页](src/routes/+page.server.ts)。不要在客户端或预渲染时访问这些绑定。开发密钥可放在 Git 忽略的 `.dev.vars` 中。
 
+### 后端收集与存储
+
+仅在服务端使用 [storage](src/lib/server/storage/index.ts)。调用方传入当前请求的 `platform.env.DB`。登记设备时调用 `registerDevice(db, uuid, psk, master)`，其中 UUID 为规范小写文本，PSK 和主密钥均已解码为 32 字节，`master` 包含 `version` 和 `bytes`。目前只加载版本 1 的主密钥。测试每次生成独立的临时密钥。
+
+WSS 接收层通过 [authenticate](src/lib/server/protocol/auth.ts) 获取不可导出的 HMAC 密钥和凭证版本，完成原始包验签、严格 JSON 解析、封装与时间窗检查。下面展示这些步骤完成后的内部调用。收齐时间由 Board 记录，`data` 保留原始字符串键值。
+
+```ts
+import { commitReport, type ReportSession } from '$lib/server/storage';
+
+// 每条 WSS 连接创建一次，不跨连接共享。
+const session: ReportSession = {};
+
+const decision = await commitReport(db, uuid, credential.revision, {
+    reported_at: report.reported_at,
+    received_ms: receivedMs,
+    status: report.status,
+    data: report.data
+}, credential, session);
+```
+
+`commitReport` 先校验业务值，再按设备裁决。只有 `stored` 和 `ignored` 可以签发成功 ACK。`interval` 和 `rate` 表示最小间隔和滚动配额限制，`unauthorized` 要求重新检查身份，`busy` 表示暂时无法裁决。无效业务值抛出 `InvalidReport`，数据库异常或提交结果不明时按 `busy` 处理。独立的接入延迟用 `recordEdge` 写入，不占报告配额。
+
+[接收缓存](docs/ingestion.md)在完成验签和业务校验后生效。满额缓存的剩余时间超过 1 秒且不超过 60 秒时直接拒绝。时钟偏差或人为重置配额时仍有误拒可能。配置和连接内计算状态均命中时，正常存储仅需一次 D1 批量往返。所有获准提交仍由 D1 原子检查。无需迁移数据库或修改 Agent。
+
+设备维护使用 `rotateCredential`、`setDeviceEnabled`、`deleteDevice`，注销会级联删除凭证与历史。全局配置用 `readSettings` 和 `saveSetting` 按修订号读写，首次创建传入版本 0，保存时把 `CACHE` 作为第五个参数传入以主动失效缓存。示例和边界用例见[本地 D1 测试](tests/storage.test.mjs)。
+
 ## 部署到 Cloudflare Workers
+
+### 启用 WSS 接收
+
+在自己的部署环境通过 [Workers Secrets](https://developers.cloudflare.com/workers/configuration/secrets/) 独立配置上表两个 Secret，应用业务迁移并登记设备。未配置路径时不开放接收入口。主密钥缺失或解密失败时拒绝请求。部署和构建不会加载调试脚本或预置测试设备。代理和访问日志应排除探针路径及认证头。
 
 ### 复制面板到自己的账户
 
@@ -48,6 +104,8 @@ Vite 通过 [SvelteKit 适配器](svelte.config.js) 获取本地绑定，Wrangle
 首次运行 `pnpm exec wrangler login`，确认目标账户后执行 `pnpm run deploy`。只检查构建时使用 `pnpm run deploy:check`。
 
 ### 首次部署的存储资源
+
+创建绑定与建表分开执行。构建、预览和 `pnpm db:migrate` 均不会迁移远程库。上线写入前需另行确认目标库并应用[业务迁移](migrations/0001_board.sql)。
 
 配置保留 `DB` 和 `CACHE` 的绑定名，省略资源 ID，使用 [Wrangler 自动创建资源](https://developers.cloudflare.com/workers/wrangler/configuration/#automatic-provisioning)。通过命令行部署时 Wrangler 可将资源 ID 写回配置文件。通过 Git 部署后应在控制台核对绑定。不要将个人账户的资源 ID 合入公共模板。
 

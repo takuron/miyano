@@ -1,0 +1,6 @@
+{
+	// 仅供 SvelteKit 适配器确定生成位置。发布和本地 Worker 使用 wrangler.jsonc。
+	"name": "miyanokagami",
+	"main": ".svelte-kit/cloudflare/_worker.js",
+	"assets": { "directory": ".svelte-kit/cloudflare", "binding": "ASSETS" }
+}

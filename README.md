@@ -1,6 +1,6 @@
 # miyano
 
-miyano 是一套服务器探针与监控面板。探针已实现启动信息缓存、周期采样和分目标字段准备，网络上报和面板业务仍待实现。
+miyano 是一套服务器探针与监控面板。探针已实现启动信息缓存、周期采样和分目标字段准备。面板后端已实现 WSS 接收、签名 ACK 和 D1 存储。探针网络发送、HTTPS 降级与监控展示仍待实现。
 
 | 项目 | 角色 | 技术栈 |
 |---|---|---|
@@ -13,7 +13,7 @@ miyano 是一套服务器探针与监控面板。探针已实现启动信息缓�
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/takuron/miyano/tree/main/kagami)
 
-按钮从公开的 `main` 分支复制 `kagami/`，在你的 Cloudflare 账户中部署面板并配置 D1 和 KV。当前部署的是面板骨架。探针需要在被监控设备上单独运行。
+按钮从公开的 `main` 分支复制 `kagami/`，在你的 Cloudflare 账户中部署面板并配置 D1 和 KV。接收探针数据还需单独配置入口、主密钥、迁移和设备。探针需要在被监控设备上单独运行。
 
 ## 运行 MiyaNoSuzu
 
@@ -46,7 +46,11 @@ cargo run --manifest-path suzu/Cargo.toml -- --sample-debug --config suzu/docs/c
 ```sh
 cd kagami
 pnpm install --frozen-lockfile
+pnpm db:migrate
+pnpm test
 pnpm dev
 ```
 
 在 `kagami/` 中执行 `pnpm preview` 可用本地 Workers 运行时预览，执行 `pnpm run deploy:check` 可预演部署。两种开发模式共享本地 D1 和 KV，无需 Cloudflare 账户。详见[开发与部署说明](kagami/README.md)。
+
+在 Suzu 接入上报前，可用面板自带的[本地 WSS 调试流程](kagami/README.md#本地-wss-调试)验证握手、上报、签名 ACK 和数据写入。

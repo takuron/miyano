@@ -6,6 +6,8 @@ declare global {
 			env: {
 				DB: D1Database;
 				CACHE: KVNamespace;
+				PROBE_PATH?: string;
+				PSK_MASTER_KEY_V1?: string;
 			};
 		}
 	}

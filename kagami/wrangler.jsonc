@@ -1,7 +1,8 @@
 {
 	"$schema": "./node_modules/wrangler/config-schema.json",
 	"name": "miyanokagami",
-	"main": ".svelte-kit/cloudflare/_worker.js",
+	"main": "src/worker.ts",
+	"alias": { "kagami-adapter": "./.svelte-kit/cloudflare/_worker.js" },
 	"compatibility_date": "2026-12-01",
 	"compatibility_flags": ["nodejs_compat"],
 	"build": {
@@ -13,7 +14,8 @@
 		"binding": "ASSETS"
 	},
 
-	// Leave IDs unset for automatic provisioning on first deployment.
+	// 由 Workers Secrets 或本地 .dev.vars 注入 PROBE_PATH 和 PSK_MASTER_KEY_V1。
+	// 公共模板保留自动创建资源，不在 vars 中设置密钥或路径。
 	"d1_databases": [{ "binding": "DB" }],
 	"kv_namespaces": [{ "binding": "CACHE" }]
 }
