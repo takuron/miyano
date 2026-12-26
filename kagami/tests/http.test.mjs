@@ -6,7 +6,7 @@ import { getPlatformProxy } from 'wrangler';
 import { client } from '../scripts/client.mjs';
 import { probeRequest } from '../src/lib/server/protocol/router.ts';
 import { receiveReport } from '../src/lib/server/protocol/report.ts';
-import { recordEdge, registerDevice, rotateCredential } from '../src/lib/server/storage/index.ts';
+import { registerDevice, rotateCredential } from '../src/lib/server/storage/index.ts';
 
 let proxy, db;
 const master = { version: 1, bytes: randomBytes(32) };
@@ -48,7 +48,7 @@ async function setup() {
 		return receiveReport(env, ctx, Uint8Array.from(bytes).buffer, Date.now(), { uuid, session });
 	}
 	const latest = () => db.prepare('SELECT * FROM probe_latest WHERE device_uuid=?').bind(uuid).first();
-	return { ...client(uuid, psk), uuid, post, wss, latest, url, env, cache };
+	return { ...client(uuid, psk), uuid, post, wss, session, latest, url, env, cache };
 }
 
 async function rejected(response, code, reason = null) {
@@ -75,6 +75,7 @@ test('POST 精确匹配 HTTPS 子路径，拒绝错误方法、编码、异常�
 	await rejected(await post(null, { method: 'GET' }), 405);
 	for (const [headers, code] of [
 		[{ Upgrade: 'websocket' }, 400], [{ 'Content-Type': 'application/json' }, 415],
+		[{ 'Content-Type': media + '; charset=utf-8' }, 415],
 		[{ 'Content-Encoding': 'gzip' }, 415], [{ 'Content-Length': 'invalid' }, 400],
 		[{ 'Content-Length': '65537' }, 413], [{ 'Content-Length': '61' }, 400],
 		[{ 'Content-Length': '59' }, 400]
@@ -180,7 +181,7 @@ test('POST 使用 WSS 缓存的凭证，密钥轮换后拒绝旧签名并接受�
 });
 
 test('慢 POST 用收齐时间验签，存储时保留请求期间更新的握手观测', async t => {
-	const { post, uuid, latest, packet, ack } = await setup();
+	const { post, uuid, latest, packet, ack, wss, session } = await setup();
 	let body;
 	const stream = new ReadableStream({ start(c) { body = c; } });
 	// 模拟提前 40 秒开始的请求。用请求开始时刻验签会错误地拒绝包头时间。
@@ -189,8 +190,10 @@ test('慢 POST 用收齐时间验签，存储时保留请求期间更新的握�
 	const pending = post(stream, { rtt: 100 });
 	clock.mock.restore();
 	const at = Date.now();
-	assert.equal(await recordEdge(db, uuid, 1, { source: 'upgrade', at, rtt: 4 }), true);
+	const nonce = await db.prepare('SELECT nonce FROM probe_credentials WHERE device_uuid=?').bind(uuid).first('nonce');
+	session.pending = { uuid, nonce: new Uint8Array(nonce), revision: 1, edge: { source: 'upgrade', at, rtt: 4 } };
 	const s = now();
+	assert.equal(ack(Buffer.from(await wss(packet(json(s - 60)))), s - 60), 'stored');
 	body.enqueue(packet(json(s)));
 	body.close();
 	assert.equal(ack(await ackBytes(await pending), s), 'stored');
@@ -199,4 +202,29 @@ test('慢 POST 用收齐时间验签，存储时保留请求期间更新的握�
 	assert.equal(row.edge_source, 'upgrade');
 	assert.equal(row.edge_at_ms, at);
 	assert.deepEqual(JSON.parse(row.latency), { 'edge.rtt_ms': 4 });
+});
+
+test('精确匹配 Worker 可见的原始路径，拒绝转义、点段、空查询和大小写别名', async () => {
+	const { env, url } = await setup();
+	// 直接传入原文，避免 Node Request 构造时已折叠点段和反斜杠。
+	const base = url.slice(0, -6);
+	for (const suffix of [
+		'%77%73', '%72%65%70%6f%72%74', '%2fws', '%5Creport', 'WS', 'Report', '/ws',
+		'%2e/ws', 'a/%2E%2e/report', './report', 'a/../ws', '../report', 'a\\..\\ws', 'report?', 'ws#'
+	]) {
+		const headers = new Headers(suffix.endsWith('ws') ? { Upgrade: 'websocket' } : {});
+		await rejected(await probeRequest({ url: base + suffix, headers }, env, ctx), 404);
+	}
+});
+
+test('非法父路径关闭探针入口，告警不回显配置，普通页面仍可访问', async t => {
+	const { env, url } = await setup();
+	const warn = t.mock.method(console, 'warn', () => {});
+	for (const suffix of ['.v1', '~', '/%2e', '//bad', '/x%2Fy']) {
+		const config = { ...env, PROBE_PATH: env.PROBE_PATH + suffix };
+		await rejected(probeRequest(new Request(url, { headers: { Upgrade: 'websocket' } }), config, ctx), 404);
+		assert.equal(probeRequest(new Request('https://localhost/'), config, ctx), null);
+	}
+	assert.equal(warn.mock.callCount(), 1);
+	assert.ok(!warn.mock.calls[0].arguments.join('').includes(env.PROBE_PATH));
 });

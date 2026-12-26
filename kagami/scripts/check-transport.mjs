@@ -34,6 +34,9 @@ async function check() {
 	await rejectUpgrade(new URL('/ws', client.url), client.headers(), 404);
 	await rejectUpgrade(client.url.href + '?a=1', client.headers(), 404);
 	await rejectUpgrade(client.url.href + '/', client.headers(), 404);
+	for (const suffix of ['%77%73', '%2Fws', '%5cws', 'WS', './/ws']) {
+		await rejectUpgrade(new URL(suffix, client.url), client.headers(), 404);
+	}
 	await rejectUpgrade(client.url, client.headers(1), 401);
 	await rejectUpgrade(client.url, {}, 401);
 	await rejectUpgrade(client.url, { ...client.headers(), 'X-Signature': 'A'.repeat(43) }, 401);
@@ -53,6 +56,11 @@ async function check() {
 	await rejectMessage(client.packet(JSON.stringify({ ...report, data: [{ k: 'message', v: '<>' }] })), 1007);
 	const ws = client.connect();
 	await once(ws, 'open', timeout());
+	// 建连和此前被拒绝的消息都不能提交接入观测或增加设备版本。
+	const latest = await DB.prepare('SELECT revision, edge_at_ms FROM probe_latest WHERE device_uuid=?')
+		.bind(uuid).first();
+	assert.equal(latest.revision, 0);
+	assert.equal(latest.edge_at_ms, null);
 	const ping = Buffer.from('0000000000000001', 'hex');
 	ws.ping(ping);
 	assert.deepEqual((await once(ws, 'pong', timeout()))[0], ping);

@@ -79,7 +79,11 @@ const decision = await commitReport(db, uuid, credential.revision, {
 }, credential, session);
 ```
 
-`commitReport` 先校验业务值，再按设备裁决。只有 `stored` 和 `ignored` 可以签发成功 ACK。`interval` 和 `rate` 表示最小间隔和滚动配额限制，`unauthorized` 要求重新检查身份，`busy` 表示暂时无法裁决。无效业务值抛出 `InvalidReport`，数据库异常或提交结果不明时按 `busy` 处理。WSS 握手的接入延迟用 `recordEdge` 单独写入，不占报告配额。POST 将本次有效观测放入第五个参数的 `postEdge`，省略连接会话，只在 `stored` 时随快照提交。
+`commitReport` 先校验业务值，再按设备裁决。只有 `stored` 和 `ignored` 可以签发成功 ACK。`interval` 和 `rate` 表示最小间隔和滚动配额限制，`unauthorized` 要求重新检查身份，`busy` 表示暂时无法裁决。无效业务值抛出 `InvalidReport`，数据库异常或提交结果不明时按 `busy` 处理。
+
+WSS 握手不再单独写入 D1。原先调用 `recordEdge` 的服务端代码请改用 [握手处理器](src/lib/server/protocol/socket.ts) 的 `session.pending`，保留原始握手时间、RTT 和凭证标识。连接首次 `stored` 时合并较新的观测。只建连或仅重传旧报告后断开不会刷新 RTT。现有数据库和 Agent 无需迁移。
+
+POST 将本次有效观测放入第五个参数的 `postEdge`，省略连接会话，只在 `stored` 时随快照提交。
 
 [接收缓存](docs/ingestion.md)在完成验签和业务校验后生效。满额缓存的剩余时间超过 1 秒且不超过 60 秒时直接拒绝。时钟偏差或人为重置配额时仍有误拒可能。凭证和配置命中且无冲突时，POST 正常存储需一次 D1 状态读取和一次批量提交。WSS 还可复用连接内状态，省去状态读取。所有获准提交仍由 D1 原子检查。无需迁移数据库或修改 Agent。
 
@@ -93,7 +97,9 @@ const decision = await commitReport(db, uuid, credential.revision, {
 
 错误响应不带 ACK。HTTP 429 带 `Retry-After: 60`，`X-Probe-Error` 分别用 `interval` 和 `rate` 表示过密与超额。两种通道按 UUID 共用滚动 60 秒内的三个名额。详细处理见[接收顺序](docs/ingestion.md#2-接收顺序)。
 
-在自己的部署环境通过 [Workers Secrets](https://developers.cloudflare.com/workers/configuration/secrets/) 独立配置上表两个 Secret，应用业务迁移并登记设备。未配置路径时不开放接收入口。主密钥缺失或解密失败时拒绝请求。部署和构建不会加载调试脚本或预置测试设备。代理和访问日志应排除探针路径及认证头。
+在自己的部署环境通过 [Workers Secrets](https://developers.cloudflare.com/workers/configuration/secrets/) 独立配置上表两个 Secret，应用业务迁移并登记设备。未配置路径时不开放接收入口。路径格式非法时同样关闭入口，每个 Worker 实例首次发现时发出不含路径的告警。主密钥缺失或解密失败时拒绝请求。部署和构建不会加载调试脚本或预置测试设备。代理和访问日志应排除探针路径及认证头。
+
+Kagami 只接受与配置精确匹配的路径，按 Worker 收到的 URL 核对原文，不解码百分号转义。若上游已将点段（含编码点段）或反斜杠规范化，Worker 无法恢复原始请求行。需要按原始字节拒绝这些别名时，请在能读取原始请求目标的入口层、规范化之前拦截。
 
 ### 复制面板到自己的账户
 

@@ -67,10 +67,19 @@ test('严格解析 UTF-8、重复成员、整数和时间边界，允许值内�
 	const parse = data => decodeReport(envelope(packet(data), uuid, seconds * 1000));
 	for (const raw of [
 		'\ufeff' + json, Buffer.from([0xc3, 0x28]), json + json, json.replace('1700000000', '1700000001'),
+		json.replace('1,', '1.0,'), json.replace('1700000000', '17e8'), json.replace('8', '8E0'),
 		json.replace('8', '8.0000000000000001'), json.replace('{', '{"st\\u0061tus":4,'),
 		json.replace('[]', '[{"k":"x","v":"1","\\u0076":"2"}]'),
 		json.replace('[]', '[{"k":"x","v":"\\udfff"}]'), json.replace('[]', 'null')
 	]) assert.throws(() => parse(raw), InvalidReport);
 	const data = [{ k: 'message', v: '说明 "a:b" {}' }];
 	assert.deepEqual(parse(JSON.stringify({ ...JSON.parse(json), data })).data, data);
+});
+
+test('满长报告中的连续转义、冒号及指数文本不干扰封装检查', () => {
+	const data = [{ k: 'unknown', v: '\\":.eE\\'.repeat(6500) }];
+	const raw = JSON.stringify({ ...JSON.parse(json), data }).padEnd(65536 - 58);
+	const bytes = packet(raw);
+	assert.equal(bytes.byteLength, 65536);
+	assert.deepEqual(decodeReport(envelope(bytes, uuid, seconds * 1000)).data, data);
 });

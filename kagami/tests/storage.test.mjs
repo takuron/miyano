@@ -10,7 +10,7 @@ import { handshake } from '../src/lib/server/protocol/packet.ts';
 
 import {
 	registerDevice, readCredential, rotateCredential, setDeviceEnabled, deleteDevice,
-	InvalidReport, commitReport, recordEdge, saveSetting, readSettings
+	InvalidReport, commitReport, saveSetting, readSettings
 } from '../src/lib/server/storage/index.ts';
 
 let proxy, db;
@@ -43,6 +43,10 @@ async function device(psk = randomKey()) {
 async function deviceHints(id) {
 	const nonce = await db.prepare('SELECT nonce FROM probe_credentials WHERE device_uuid=?').bind(id).first('nonce');
 	return { nonce: new Uint8Array(nonce), limitedUntilMs: 0, onFull() {} };
+}
+
+function connection(uuid, { nonce }, rtt, at = start * 1000) {
+	return { pending: { uuid, nonce, revision: 1, edge: { at, rtt, source: 'upgrade' } } };
 }
 
 function report(seconds = 0, fields = {}) {
@@ -126,13 +130,14 @@ test('同起点延伸、五分钟首点和单方向缺项', async () => {
 
 test('容量推导、缺失清空和 Board 接入观测隔离', async () => {
 	const id = await device();
-	const edge = { at: start * 1000, rtt: 0, source: 'upgrade' };
-	assert.equal(await recordEdge(db, id, 1, edge), true);
+	const hints = await deviceHints(id);
+	const session = connection(id, hints, 0);
 	await commitReport(db, id, 1, report(0, {
 		'edge.rtt_ms': 99, 'mem.used_bytes': 3, 'mem.available_bytes': 5, 'mem.used_pct': 90,
 		'swap.total_bytes': 0, 'swap.used_pct': 50, 'load.avg': [1, 2, 3], 'system.hostname': 'test-host',
 		'net.tx_total_bytes': '900', message: 'test', unknown: true
-	}));
+	}), hints, session);
+	assert.equal(session.pending, undefined);
 	const point = (await history(id))[0];
 	assert.deepEqual(JSON.parse(point.mem), { m: 37.5 });
 	assert.deepEqual(JSON.parse(point.cpu), { l: 1 });
@@ -208,9 +213,10 @@ test('过期报告只更新最新行，轮换时清空旧槽位的分类', async
 
 test('历史写入失败时整批回滚，重试可正常入库', async () => {
 	const id = await device();
-	const session = {};
 	const hints = await deviceHints(id);
-	assert.equal(await commitReport(db, id, 1, report(), hints, session), 'stored');
+	assert.equal(await commitReport(db, id, 1, report(), hints), 'stored');
+	const session = connection(id, hints, 8, (start + 300) * 1000);
+	assert.equal(await commitReport(db, id, 1, report(), hints, session), 'ignored');
 	const before = await latest(id);
 	const cached = structuredClone(session);
 	await db.prepare("CREATE TRIGGER fail_history BEFORE INSERT ON probe_history BEGIN SELECT RAISE(ABORT, 'test'); END").run();
@@ -225,6 +231,8 @@ test('历史写入失败时整批回滚，重试可正常入库', async () => {
 		await db.prepare('DROP TRIGGER fail_history').run();
 	}
 	assert.equal(await commitReport(db, id, 1, report(300), hints, session), 'stored');
+	assert.equal(session.pending, undefined);
+	assert.deepEqual(JSON.parse((await history(id))[1].latency), { e: 8 });
 });
 
 test('超大累计、重叠区间和重新开始的连续段', async () => {
@@ -272,14 +280,17 @@ test('独立观测只接受新值，关闭曲线后仍保存累计', async () =>
 	await saveSetting(db, historyKey, [], revisions[historyKey]);
 	try {
 		const edge = { at: start * 1000, rtt: 2, source: 'post' };
-		assert.equal(await recordEdge(db, id, 1, edge), true);
-		assert.equal(await recordEdge(db, id, 1, { ...edge, at: edge.at - 1, rtt: 1 }), false);
-		const row = await latest(id);
-		assert.equal(row.t1, null);
-		assert.deepEqual(JSON.parse(row.summary), { 'edge.rtt_ms': 2 });
+		const hints = await deviceHints(id);
 		await commitReport(db, id, 1, report(0, {
 			'cpu.used_pct': 80, 'net.window_start': start - 60, 'net.rx_bytes': 0
-		}));
+		}), { ...hints, postEdge: edge });
+		for (const at of [edge.at - 1, edge.at]) {
+			const session = connection(id, hints, 1, at);
+			const offset = at === edge.at ? 120 : 60;
+			assert.equal(await commitReport(db, id, 1, report(offset), hints, session), 'stored');
+			assert.equal(session.pending, undefined);
+		}
+		assert.deepEqual(JSON.parse((await latest(id)).summary), { 'edge.rtt_ms': 2 });
 		const [point] = await history(id);
 		assert.equal(point.cpu, null);
 		assert.equal(point.latency, null);
@@ -391,14 +402,13 @@ test('同一连接正常报告只需一个 D1 批次，重连复用全局配置�
 		}
 	};
 	const input = handshake(new Headers(client(id, psk).headers()), Date.now());
-	const first = {};
+	const first = connection(id, await deviceHints(id), 26);
 	const second = {};
 	async function send(session, seconds, bytes) {
 		const auth = await authenticate(env, { waitUntil: () => {} }, input, 'report');
 		const data = { 'net.window_start': start - 60, 'net.tx_bytes': bytes };
 		return commitReport(binding, id, auth.revision, report(seconds, data), auth, session);
 	}
-	await recordEdge(db, id, 1, { at: start * 1000, source: 'upgrade', rtt: 26 });
 	assert.equal(await send(first, 0, 10), 'stored');
 	assert.deepEqual(calls.splice(0), ['state', 'settings', 'batch']);
 	assert.ok(kv.has(settingsKey));
@@ -459,5 +469,36 @@ test('缓存配置损坏或过期时回源，版本冲突不占配额、不写�
 		const cache = { delete: async name => deleted.push(name) };
 		assert.ok(await saveSetting(db, key, values[key], revisions[key] + 1, cache));
 		assert.deepEqual(deleted, [settingsKey]);
+	}
+});
+
+test('握手观测跨 ignored 保留，首次 stored 原子写入且只消耗一个版本', async () => {
+	const id = await device();
+	const hints = await deviceHints(id);
+	const session = connection(id, hints, 7, (start + 300) * 1000);
+	assert.equal(await commitReport(db, id, 1, report(), hints), 'stored');
+	assert.equal(await commitReport(db, id, 1, report(), hints, session), 'ignored');
+	assert.equal((await latest(id)).edge_at_ms, null);
+	assert.ok(session.pending);
+	assert.equal(await commitReport(db, id, 1, report(300), hints, session), 'stored');
+	assert.equal(session.pending, undefined);
+	const row = await latest(id);
+	assert.equal(row.revision, 3);
+	assert.equal(row.edge_source, 'upgrade');
+	assert.equal(row.edge_at_ms, (start + 300) * 1000);
+	assert.deepEqual(JSON.parse((await history(id))[1].latency), { e: 7 });
+});
+
+test('重新登记、轮换凭证或不同设备不能带入旧握手观测', async () => {
+	for (const change of ['nonce', 'revision', 'uuid']) {
+		const id = await device();
+		const hints = await deviceHints(id);
+		const session = connection(id, hints, 9);
+		if (change === 'nonce') session.pending.nonce = hints.nonce.map(v => v ^ 1);
+		if (change === 'revision') session.pending.revision++;
+		if (change === 'uuid') session.pending.uuid = crypto.randomUUID();
+		assert.equal(await commitReport(db, id, 1, report(), hints, session), 'stored');
+		assert.equal(session.pending, undefined);
+		assert.equal((await latest(id)).edge_at_ms, null);
 	}
 });

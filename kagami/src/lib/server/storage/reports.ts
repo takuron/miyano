@@ -28,23 +28,6 @@ function credentialGuard(matchNonce = false) {
 	)`;
 }
 
-/** 记录已认证的独立接入观测。忽略失效凭证或旧观测，不修改汇报时间与配额。 */
-export async function recordEdge(
-	db: D1Database, uuid: string, credentialRevision: number, edge: EdgeObservation
-) {
-	validateEdge(edge);
-	const result = await db.prepare(`UPDATE probe_latest SET
-		latency=json_set(coalesce(latency,'{}'), '$."edge.rtt_ms"', ?),
-		edge_at_ms=?, edge_source=?, revision=revision+1,
-		summary=CASE WHEN EXISTS (
-			SELECT 1 FROM board_settings, json_each(board_settings.value) AS fields
-			WHERE board_settings.key='probe.summary_fields' AND fields.value='edge.rtt_ms'
-		) THEN json_set(summary, '$."edge.rtt_ms"', ?) ELSE summary END
-		WHERE device_uuid=? AND ${credentialGuard()} AND (edge_at_ms IS NULL OR edge_at_ms<=?)`)
-		.bind(edge.rtt, edge.at, edge.source, edge.rtt, uuid, credentialRevision, edge.at).run();
-	return result.meta.changes === 1;
-}
-
 function encode(groups: Groups) {
 	return categories.map((key) => {
 		const values = groups[key];
@@ -82,6 +65,13 @@ export function canRejectFromCache(untilMs: number, nowMs: number) {
 
 /** 每条 WSS 连接独享。只复用已提交的计算状态，跨设备或凭证变更后失效。 */
 export interface ReportSession {
+	/** 暂存本连接的握手观测，仅供相同设备及凭证的首次 stored 使用。 */
+	pending?: {
+		uuid: string;
+		revision: number;
+		nonce: Uint8Array;
+		edge: EdgeObservation & { source: 'upgrade' };
+	};
 	last?: { uuid: string; nonce: Uint8Array; state: State };
 }
 
@@ -112,10 +102,13 @@ export async function commitReport(
 	// 缓存可能来自旧登记，即使版本号相同也必须同时匹配凭证的随机 IV。
 	const auth = credentialGuard(!!hints);
 	const credentials = hints ? [credentialRevision, hints.nonce] : [credentialRevision];
+	const matches = (entry: { uuid: string; nonce: Uint8Array }) => entry.uuid === uuid && hints &&
+		entry.nonce.length === hints.nonce.length && entry.nonce.every((v, i) => v === hints.nonce[i]);
 	const last = session?.last;
-	let previous = last && last.uuid === uuid && hints &&
-		last.nonce.length === hints.nonce.length && last.nonce.every((v, i) => v === hints.nonce[i])
-		? last.state : null;
+	let previous = last && matches(last) ? last.state : null;
+	const pending = session?.pending;
+	const sameCredential = pending && matches(pending) && pending.revision === credentialRevision;
+	const observed = sameCredential ? pending.edge : hints?.postEdge;
 	let cache = hints?.settings;
 	for (let attempt = 0; attempt < 4; attempt++) {
 		// 仅首轮使用缓存。冲突后重读设备和配置，避免反复命中同一份旧数据。
@@ -136,8 +129,7 @@ export async function commitReport(
 			const settings = await readSettings(db, cache);
 			let edge: EdgeObservation | null = state.edge_at_ms !== null && state.edge_source && state.rtt !== null
 				? { at: state.edge_at_ms, source: state.edge_source, rtt: state.rtt } : null;
-			// 每次冲突重试都与最新观测比较。只有 stored 分支能提交本次 POST 的延迟。
-			const observed = hints?.postEdge;
+			// 每次冲突重试都与最新观测比较。仅随 stored 提交较新的读数。
 			if (observed && (!edge || observed.at > edge.at)) {
 				validateEdge(observed);
 				edge = observed;
@@ -173,7 +165,11 @@ export async function commitReport(
 		if (admitted) {
 			// 整批提交成功才更新连接缓存，绝不缓存未通过版本检查的候选值。
 			const { t1, t3, ...committed } = admitted;
-			if (session && hints) session.last = { uuid, nonce: hints.nonce, state: committed };
+			if (session && hints) {
+				session.last = { uuid, nonce: hints.nonce, state: committed };
+				// 身份以 D1 裁决为准，避免回源重验或事务回滚前丢失观测。
+				if (decision === 'stored' || !sameCredential) delete session.pending;
+			}
 			if (t3 !== null && t1 - t3 < windowMs) hints?.onFull(t3 + windowMs);
 			return decision;
 		}

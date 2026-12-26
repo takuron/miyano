@@ -2,7 +2,7 @@ import type * as CF from '@cloudflare/workers-types';
 import { authenticate } from './auth.ts';
 import { handshake, Rejected } from './packet.ts';
 import { receiveReport } from './report.ts';
-import { recordEdge, type ReportSession } from '../storage/index.ts';
+import type { ReportSession } from '../storage/index.ts';
 
 declare const WebSocketPair: typeof CF.WebSocketPair;
 declare const Response: typeof CF.Response;
@@ -11,8 +11,9 @@ function reject(status: number) {
 	return new Response(null, { status, headers: { 'Cache-Control': 'no-store' } });
 }
 
-function listen(socket: CF.WebSocket, uuid: string, env: App.Platform['env'], ctx: CF.ExecutionContext) {
-	const session: ReportSession = {};
+function listen(
+	socket: CF.WebSocket, uuid: string, session: ReportSession, env: App.Platform['env'], ctx: CF.ExecutionContext
+) {
 	let pending = false;
 	socket.binaryType = 'arraybuffer';
 	socket.accept();
@@ -53,12 +54,16 @@ export async function upgrade(request: CF.Request, env: App.Platform['env'], ctx
 	try {
 		const input = handshake(headers, receivedMs);
 		const key = await authenticate(env, ctx, input, 'upgrade');
+		const session: ReportSession = {};
 		const rtt = request.cf?.clientTcpRtt;
 		if (typeof rtt === 'number' && Number.isFinite(rtt) && rtt >= 0) {
-			await recordEdge(env.DB, input.uuid, key.revision, { at: receivedMs, source: 'upgrade', rtt });
+			session.pending = {
+				uuid: input.uuid, revision: key.revision, nonce: key.nonce,
+				edge: { at: receivedMs, source: 'upgrade', rtt }
+			};
 		}
 		const pair = new WebSocketPair();
-		listen(pair[1], input.uuid, env, ctx);
+		listen(pair[1], input.uuid, session, env, ctx);
 		return new Response(null, { status: 101, webSocket: pair[0] });
 	} catch (error) {
 		return reject(error instanceof Rejected ? 401 : 503);

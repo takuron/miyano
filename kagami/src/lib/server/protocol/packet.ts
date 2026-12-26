@@ -70,6 +70,22 @@ export function envelope(packet: ArrayBuffer, boundUuid: string | undefined, rec
 	};
 }
 
+// JSON.parse 已验证语法。跳过字符串内的转义对，避免把内容当成成员或数字语法。
+function validSyntax(text: string, entries: number) {
+	let quoted = false;
+	let members = 0;
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i];
+		if (c === '"') quoted = !quoted;
+		else if (quoted) {
+			if (c === '\\') i++;
+		} else if (c === ':') members++;
+		else if (c === '.' || c === 'e' || c === 'E') return false;
+	}
+	// 包括被覆盖的同名成员、转义别名和子树。
+	return members === 4 + 2 * entries;
+}
+
 /** 只在 HMAC 验证成功后解码严格 UTF-8 和 v1 封装，拒绝重复对象成员。 */
 export function decodeReport(input: ReturnType<typeof envelope>): Snapshot {
 	const invalid = new InvalidReport('无效的 Report 封装');
@@ -89,10 +105,7 @@ export function decodeReport(input: ReturnType<typeof envelope>): Snapshot {
 		if (!entry || Object.keys(entry).length !== 2 || typeof entry.k !== 'string' ||
 			typeof entry.v !== 'string' || /[\ud800-\udfff]/u.test(entry.k) || /[\ud800-\udfff]/u.test(entry.v)) throw invalid;
 	}
-	// v1 仅有 4 个顶层成员和每项 2 个成员。字符串外每个冒号对应一个原始成员，
-	// 包括 JSON.parse 会覆盖的同名成员、转义别名和被覆盖的子树。
-	const syntax = text.replace(/"(?:[^"\\]|\\.)*"/g, '');
-	if (syntax.split(':').length !== 5 + 2 * value.data.length || /[.eE]/.test(syntax)) throw invalid;
+	if (!validSyntax(text, value.data.length)) throw invalid;
 	return { status: value.status, reported_at: value.reported_at, received_ms: input.receivedMs, data: value.data };
 }
 

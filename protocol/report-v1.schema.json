@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "miyano v1 Report",
-  "description": "只校验 Report 封装。接收方须另行验证原始字节、时间关系、重复成员和解码后的 k 唯一性。",
+  "description": "只校验 Report 封装。接收方须另行验证原始字节、顶层整数写法（禁止小数点及指数）、时间关系、重复成员和解码后的 k 唯一性。",
   "type": "object",
   "required": [
     "version",

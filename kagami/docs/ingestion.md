@@ -43,6 +43,8 @@ Cron → 轮流领取到期的外部 HTTP 数据源 → 重算已结束的时间
 
 **运行时边界。** [Worker 入口](../src/worker.ts) 在适配器之前检查可见 URL。在 HTTPS 上处理升级和上报请求，精确匹配 `PROBE_PATH` 和子路径，拒绝查询串和未知升级路径。Workers [WebSocketPair](https://developers.cloudflare.com/workers/runtime-apis/websockets/) 在 `accept()` 前设置 `binaryType = 'arraybuffer'`，控制帧由运行时处理。SvelteKit 构建输出路径见 [wrangler.adapter.jsonc](../wrangler.adapter.jsonc)。线上入口仍需核验代理和边缘 URL 规范化行为。
 
+**WSS 接入观测。** 认证成功后，将有限非负的 `clientTcpRtt`、握手到达时刻、UUID、凭证修订号与 nonce 暂存到连接会话，直接升级。握手不单独写入 D1。首份 `stored` 只合并匹配当前设备和凭证的观测，按原观测时刻与最新行比较，提交后清除。相同身份的 `ignored` 不消耗观测，事务失败不提前清除。连接关闭时丢弃未提交观测，重连重新测量。
+
 **POST 接入观测。** 请求到达时记录观测时刻，使用运行时提供的 `request.cf.clientTcpRtt`，只接受有限非负毫秒值。收齐请求体后另取时间检查签发窗口。只有 `stored` 才在同一批次写入新观测、快照及相应历史，不额外执行独立的 RTT 写入。发生并发冲突后重新比较观测时刻，保留较新的读数。缺少本次观测时保留已有值。
 
 **接收缓存。** [认证模块](../src/lib/server/protocol/auth.ts) 在握手时读取设备密文，处理 WSS 和 POST 报告时合并读取相同的三项。考虑到 [KV 的最终一致性](https://developers.cloudflare.com/kv/concepts/how-kv-works/)，缓存丢失或损坏时回源，后台写失败不改变 ACK。不会为未知设备创建负缓存。
