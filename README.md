@@ -27,7 +27,9 @@ cargo run --manifest-path suzu/Cargo.toml -- --config suzu/docs/config.example.t
 
 [主循环](suzu/src/controller/runtime.rs)启动即触发一次，之后休眠到最近一次采样或汇报到期。本地周期由 `sample_interval_secs` 控制（默认 10 秒），各 Board 另按自己的 `report_interval_secs` 读取最新快照，不会触发额外采集。CPU 使用率、IO 和网络速率等差分指标从第二次有效观测开始提供。当前固定声明正常状态 8，尚未读取状态 JSON。
 
-要启用汇报，请复制[配置模板](suzu/docs/config.example.toml)，取消顶层 `device_uuid` 的注释并填写登记值。每个 `[[boards]]` 只需填写 `base_url` 和 `psk_base64`，其余选项可省略，见[最小配置](suzu/docs/config.md#2-单个和多个-board)。旧版只配权限的目标需补齐凭证或移除。每个 Board 有独立异步任务，所有目标共用一个网络工作线程。默认 `use_websocket = true`，WSS 建连失败后立即尝试 HTTPS POST。设为 `false` 时只发 POST。收到验签通过且匹配的确认后不再重发。
+要启用汇报，请复制[配置模板](suzu/docs/config.example.toml)，取消顶层 `device_uuid` 的注释并填写登记值。每个 `[[boards]]` 只需填写 `base_url` 和 `psk_base64`，其余选项可省略，见[最小配置](suzu/docs/config.md#2-单个和多个-board)。旧版只配权限的目标需补齐凭证或移除。每个 Board 有独立异步任务，所有目标共用一个网络工作线程。默认 `use_websocket = true`，WSS 建连遇到可重试错误时立即尝试 HTTPS POST。设为 `false` 时只发 POST。收到验签通过且匹配的确认后不再重发。
+
+Suzu 每次收到 HTTP 403 都会在标准错误中提示检查访问规则，并按[重试策略](protocol/transport.md#8-异常响应和处理)继续尝试。401 仍停止该目标，429 暂停两条通道。此调整兼容现有 v1 面板，无需更改配置。
 
 默认只接受 HTTPS 父入口。仅在隔离测试中使用 `--insecure-report-debug`，它对所有目标关闭 TLS 证书验证，并允许显式配置 HTTP 父入口。不要使用真实凭证或敏感数据。
 

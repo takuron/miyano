@@ -73,8 +73,6 @@ impl Attempt {
 struct Delivery {
     active: Option<Attempt>,
     cooldown: Instant,
-    use_post: bool,
-    timeouts: u8,
     missed_reports: u8,
 }
 
@@ -85,8 +83,6 @@ impl Delivery {
         Self {
             active: None,
             cooldown: Instant::now(),
-            use_post: false,
-            timeouts: 0,
             missed_reports: 0,
         }
     }
@@ -98,20 +94,26 @@ impl Delivery {
         }
     }
 
-    fn replace(&mut self, report: Report, websocket: bool) {
+    fn replace(&mut self, report: Report) {
         self.finish_unconfirmed();
         self.active = Some(Attempt::new(report));
-        self.use_post = !websocket;
     }
 
-    fn confirm(&mut self, at: u64, via_ws: bool, reconnect: &mut Backoff) {
+    fn invalid_ack(&mut self) {
+        // 空闲连接上的异常消息不能丢弃尚未投递的新报告。
+        if self.active.as_ref().is_some_and(|a| a.sent > 0) {
+            self.finish_unconfirmed();
+        }
+    }
+
+    fn confirm(&mut self, at: u64, via_ws: bool, reconnect: &mut Backoff) -> bool {
         // 仅接受已实际发送且仍在等待确认的报告，迟到的旧 ACK 不改变当前状态。
         if !self
             .active
             .as_ref()
             .is_some_and(|a| a.sent > 0 && a.report.at == at)
         {
-            return;
+            return false;
         }
         if via_ws {
             *reconnect = Backoff::default();
@@ -120,12 +122,14 @@ impl Delivery {
         }
         self.missed_reports = 0;
         self.active = None;
-        self.timeouts = 0;
+        true
     }
 
-    fn retry(&mut self) {
+    fn retry(&mut self, board: usize) {
         if self.active.as_ref().is_some_and(|a| a.sent >= 3) {
-            eprintln!("Report failed after three attempts");
+            eprintln!(
+                "Board {board}: Report failed after three attempts. Waiting for the next report."
+            );
             self.finish_unconfirmed();
         }
     }
@@ -146,6 +150,8 @@ async fn receive(socket: &mut Option<Socket>, endpoint: &Endpoint) -> Result<u64
 }
 
 struct Channel {
+    board: usize,
+    ws_ack_timeouts: u8,
     client: reqwest::Client,
     socket: Option<Socket>,
     endpoint: Endpoint,
@@ -154,16 +160,57 @@ struct Channel {
 }
 
 impl Channel {
+    fn backoff(&mut self) {
+        self.reconnect.schedule();
+        if let Some(deadline) = self.reconnect.deadline {
+            let seconds = deadline
+                .saturating_duration_since(Instant::now())
+                .as_secs_f64();
+            eprintln!(
+                "Board {}: Next WebSocket attempt in {seconds:.1}s.",
+                self.board
+            );
+        }
+    }
+
     async fn connect(&mut self) -> Result<(), Failure> {
-        let socket = timeout(
+        let result = timeout(
             Duration::from_secs(15),
-            Socket::connect(&self.client, &self.endpoint),
+            Socket::connect(self.board, &self.client, &self.endpoint),
         )
         .await
-        .map_err(|_| Failure::Retry)??;
-        self.socket = Some(socket);
-        self.reconnect.deadline = None;
-        Ok(())
+        .unwrap_or(Err(Failure::Retry));
+        match result {
+            Ok(socket) => {
+                self.socket = Some(socket);
+                self.ws_ack_timeouts = 0;
+                self.reconnect.deadline = None;
+                Ok(())
+            }
+            Err(err) => {
+                if err == Failure::Retry {
+                    self.backoff();
+                }
+                Err(err)
+            }
+        }
+    }
+
+    // 只有 WebSocket 自身的读写错误或对端关闭才能在这里移除连接。
+    async fn ws_failed(&mut self, failure: &Failure) {
+        let Some(socket) = self.socket.take() else {
+            return;
+        };
+        if matches!(failure, Failure::Retry | Failure::Invalid) {
+            self.backoff();
+        }
+        if *failure == Failure::Invalid {
+            eprintln!(
+                "Board {}: Invalid WebSocket acknowledgement. Closing connection. Check protocol and key.",
+                self.board
+            );
+            socket.close_invalid().await;
+        }
     }
 
     async fn send(&mut self, report: &Report, packet: Vec<u8>) -> Result<u64, Failure> {
@@ -176,20 +223,18 @@ impl Channel {
                 }
             }
         }
-        transport::post(&self.client, &self.endpoint, packet).await
+        transport::post(self.board, &self.client, &self.endpoint, packet, report.at).await
     }
 
     async fn deliver(&mut self, state: &mut Delivery, rx: &Input) -> Result<Option<u64>, Failure> {
-        if !state.use_post && self.socket.is_none() && self.reconnect.deadline.is_none() {
+        // 新报告只替换业务负载，通道选择取决于配置、实际连接和重连期限。
+        if self.endpoint.websocket && self.socket.is_none() && self.reconnect.deadline.is_none() {
             match self.connect().await {
-                Ok(()) => state.timeouts = 0,
-                Err(err) if err != Failure::Retry => return Err(err),
-                Err(_) => {
-                    // 握手失败不消耗业务重试次数，本轮直接尝试 POST。
-                    eprintln!("WebSocket unavailable, trying POST");
-                    state.use_post = true;
-                    self.reconnect.schedule();
+                Ok(()) => {}
+                Err(Failure::Retry) => {
+                    eprintln!("Board {}: WebSocket unavailable. Trying POST.", self.board)
                 }
+                Err(err) => return Err(err),
             }
         }
         // 拨号期间可能已有更新的快照，尚未开始的投递可以被替换。
@@ -200,24 +245,38 @@ impl Channel {
             return Ok(None);
         };
         let Some(packet) = attempt.report.packet(&self.endpoint, now()) else {
-            eprintln!("Cannot sign report: check system clock");
+            eprintln!(
+                "Board {}: Cannot sign report. Check the system clock.",
+                self.board
+            );
             return Err(Failure::Drop);
         };
         attempt.begin(self.limit);
-        let response = timeout(self.limit, self.send(&attempt.report, packet)).await;
-        match response {
-            Ok(Ok(at)) if at != attempt.report.at => Err(Failure::Retry),
-            Ok(response) => response.map(Some),
+        let via_ws = self.socket.is_some();
+        match timeout(self.limit, self.send(&attempt.report, packet)).await {
+            Ok(Ok(at)) => Ok(Some(at)),
+            Ok(Err(err)) => {
+                if via_ws {
+                    self.ws_failed(&err).await;
+                } else if err == Failure::Invalid {
+                    eprintln!(
+                        "Board {}: Invalid or mismatched POST acknowledgement. Check protocol and key.",
+                        self.board
+                    );
+                }
+                Err(err)
+            }
             Err(_) => {
-                if self.socket.is_some() {
-                    state.timeouts += 1;
-                    if state.timeouts >= 2 {
+                if via_ws {
+                    self.ws_ack_timeouts += 1;
+                    if self.ws_ack_timeouts >= 2 {
                         self.socket = None;
-                        state.use_post = true;
-                        self.reconnect.schedule();
+                        self.backoff();
                     }
                 }
-                state.retry();
+                let channel = if via_ws { "WebSocket" } else { "POST" };
+                eprintln!("Board {}: {channel} acknowledgement timed out.", self.board);
+                state.retry(self.board);
                 Ok(None)
             }
         }
@@ -226,7 +285,7 @@ impl Channel {
 
 /// Drives one Board until shutdown or an unrecoverable configuration error.
 // // 驱动单个目标，直到关闭或遇到不可恢复的配置错误。
-pub(super) async fn run(endpoint: Endpoint, mut rx: Input) -> Result<(), ()> {
+pub(super) async fn run(board: usize, endpoint: Endpoint, mut rx: Input) -> Result<(), ()> {
     // 升级失败的连接可能正在关闭，POST 必须新建连接。
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -239,6 +298,8 @@ pub(super) async fn run(endpoint: Endpoint, mut rx: Input) -> Result<(), ()> {
         .map_err(|_| ())?;
     let limit = Duration::from_secs(endpoint.timeout);
     let mut channel = Channel {
+        board,
+        ws_ack_timeouts: 0,
         client,
         endpoint,
         limit,
@@ -256,14 +317,19 @@ pub(super) async fn run(endpoint: Endpoint, mut rx: Input) -> Result<(), ()> {
                 if let Some((at, fields)) = latest {
                     let Some(report) = Report::encode(at, &fields) else {
                         state.finish_unconfirmed();
-                        eprintln!("Report too large or invalid");
+                        eprintln!("Board {board}: Report too large or invalid.");
                         continue;
                     };
-                    state.replace(report, channel.endpoint.websocket);
+                    state.replace(report);
                 }
                 continue;
             }
-            response = receive(&mut channel.socket, &channel.endpoint) => response.map(Some),
+            response = receive(&mut channel.socket, &channel.endpoint) => {
+                if let Err(err) = &response {
+                    channel.ws_failed(err).await;
+                }
+                response.map(Some)
+            }
             _ = state.wait() => channel.deliver(&mut state, &rx).await,
             _ = channel.reconnect.wait(state.cooldown) => {
                 // 后台重连不重新提交已确认的报告，新报告到达时优先处理。
@@ -275,8 +341,7 @@ pub(super) async fn run(endpoint: Endpoint, mut rx: Input) -> Result<(), ()> {
                     }
                     _ = state.wait() => continue,
                     result = channel.connect() => match result {
-                        Ok(()) => { state.timeouts = 0; continue; }
-                        Err(Failure::Retry) => { channel.reconnect.schedule(); continue; }
+                        Ok(()) | Err(Failure::Retry) => continue,
                         Err(err) => Err(err),
                     }
                 }
@@ -284,34 +349,34 @@ pub(super) async fn run(endpoint: Endpoint, mut rx: Input) -> Result<(), ()> {
         };
         let failure = match result {
             Ok(Some(at)) => {
-                state.confirm(at, channel.socket.is_some(), &mut channel.reconnect);
+                if state.confirm(at, channel.socket.is_some(), &mut channel.reconnect) {
+                    channel.ws_ack_timeouts = 0;
+                }
                 continue;
             }
             Ok(None) => continue,
             Err(failure) => failure,
         };
-        if channel.socket.take().is_some() && failure == Failure::Retry {
-            channel.reconnect.schedule();
-        }
         match failure {
             Failure::Stop => {
                 return Err(());
             }
             Failure::Cooldown(delay) => {
                 let Some(until) = Instant::now().checked_add(delay) else {
-                    eprintln!("Reporting stopped: invalid cooldown");
+                    eprintln!("Board {board}: Reporting stopped. Invalid cooldown.");
                     return Err(());
                 };
+                eprintln!(
+                    "Board {board}: Cooling down both channels for {}s.",
+                    delay.as_secs()
+                );
                 state.cooldown = until;
                 state.active = None;
             }
-            Failure::Retry => state.retry(),
-            Failure::Invalid => {
-                eprintln!("Invalid acknowledgement");
-                state.finish_unconfirmed();
-            }
+            Failure::Retry => state.retry(board),
+            Failure::Invalid => state.invalid_ack(),
             Failure::Drop => {
-                eprintln!("Report dropped");
+                eprintln!("Board {board}: Report dropped.");
                 state.active = None;
             }
         }
@@ -340,7 +405,7 @@ mod tests {
         // WSS 等待恢复期间，新的报告仍能按原周期投递并确认。
         for at in [300, 600] {
             sleep_until(start + Duration::from_secs(at)).await;
-            state.replace(sample(at), true);
+            state.replace(sample(at));
             tokio::select! {
                 _ = backoff.wait(start) => panic!("Unexpected early reconnect"),
                 _ = state.wait() => {}
@@ -363,6 +428,30 @@ mod tests {
             .begin(Duration::from_secs(30));
     }
 
+    #[test]
+    fn invalid_ack_ends_only_a_sent_report_and_counts_it_once() {
+        let mut state = Delivery::new();
+        state.replace(sample(60));
+        state.invalid_ack();
+        assert_eq!(state.active.as_ref().unwrap().sent, 0);
+        assert_eq!(state.missed_reports, 0);
+        begin(&mut state);
+        state.invalid_ack();
+        assert!(state.active.is_none());
+        state.invalid_ack();
+        assert_eq!(state.missed_reports, 1);
+        state.replace(sample(120));
+        begin(&mut state);
+        let mut backoff = Backoff::default();
+        backoff.schedule();
+        assert!(!state.confirm(60, true, &mut backoff));
+        assert_eq!(backoff.level, 1);
+        assert_eq!(state.missed_reports, 1);
+        assert!(state.confirm(120, true, &mut backoff));
+        assert_eq!(backoff.level, 0);
+        assert_eq!(state.missed_reports, 0);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn three_reports_not_three_attempts_trigger_post_recovery() {
         let mut backoff = Backoff::default();
@@ -371,20 +460,20 @@ mod tests {
         }
         let mut state = Delivery::new();
         for round in 1..=3 {
-            state.replace(sample(round * 300), true);
+            state.replace(sample(round * 300));
             for attempt in 1..=3 {
                 state.wait().await;
                 begin(&mut state);
-                state.retry();
+                state.retry(1);
                 let expected = if attempt == 3 { round } else { round - 1 };
                 assert_eq!(state.missed_reports, u8::try_from(expected).unwrap());
             }
-            state.retry();
+            state.retry(1);
             assert_eq!(state.missed_reports as u64, round);
             tokio::time::advance(Duration::from_secs(210)).await;
         }
         assert_eq!(backoff.level, 16);
-        state.replace(sample(1200), true);
+        state.replace(sample(1200));
         begin(&mut state);
         state.confirm(900, false, &mut backoff);
         assert_eq!(state.missed_reports, 3);
@@ -397,7 +486,7 @@ mod tests {
             (Duration::from_secs(512)..=Duration::from_secs(640))
                 .contains(&(deadline - Instant::now()))
         );
-        state.replace(sample(1500), true);
+        state.replace(sample(1500));
         begin(&mut state);
         state.confirm(1500, false, &mut backoff);
         assert_eq!(backoff.deadline, Some(deadline));
@@ -411,14 +500,14 @@ mod tests {
         backoff.schedule();
         let deadline = backoff.deadline;
         for at in [60, 120] {
-            state.replace(sample(at), true);
+            state.replace(sample(at));
             begin(&mut state);
         }
-        state.replace(sample(180), true);
+        state.replace(sample(180));
         assert_eq!(state.missed_reports, 2);
         for _ in 0..2 {
             begin(&mut state);
-            state.retry();
+            state.retry(1);
         }
         begin(&mut state);
         state.confirm(180, false, &mut backoff);
@@ -432,15 +521,15 @@ mod tests {
         let mut backoff = Backoff::default();
         backoff.schedule();
         let mut state = Delivery::new();
-        state.replace(sample(60), true);
-        state.replace(sample(120), true);
+        state.replace(sample(60));
+        state.replace(sample(120));
         assert_eq!(state.missed_reports, 0);
         for at in [180, 240, 300, 360] {
             begin(&mut state);
-            state.retry();
+            state.retry(1);
             begin(&mut state);
-            state.retry();
-            state.replace(sample(at), true);
+            state.retry(1);
+            state.replace(sample(at));
         }
         assert_eq!(state.missed_reports, 3);
         let start = Instant::now();
@@ -460,7 +549,7 @@ mod tests {
         let mut backoff = Backoff::default();
         let mut state = Delivery::new();
         state.missed_reports = 3;
-        state.replace(sample(300), false);
+        state.replace(sample(300));
         begin(&mut state);
         state.confirm(300, false, &mut backoff);
         assert!(backoff.deadline.is_none());
@@ -485,7 +574,6 @@ mod tests {
         let mut state = Delivery {
             active: Some(Attempt::new(sample(100))),
             cooldown: start,
-            use_post: true,
             ..Delivery::new()
         };
         state
@@ -512,15 +600,13 @@ mod tests {
     }
 
     #[test]
-    fn only_matching_ack_cancels_retry_and_next_period_resets_channel() {
+    fn only_matching_ack_cancels_retry_and_next_period_resets_budget() {
         let mut state = Delivery {
             active: None,
             cooldown: Instant::now(),
-            use_post: true,
-            timeouts: 1,
             ..Delivery::new()
         };
-        state.replace(sample(100), false);
+        state.replace(sample(100));
         state
             .active
             .as_mut()
@@ -530,15 +616,14 @@ mod tests {
         assert!(state.active.is_some());
         state.confirm(100, false, &mut Backoff::default());
         assert!(state.active.is_none());
-        state.replace(sample(160), true);
-        assert!(!state.use_post);
-        assert_eq!(state.timeouts, 0);
+        state.replace(sample(160));
+        assert_eq!(state.active.as_ref().unwrap().sent, 0);
         for n in 1..=3 {
             let attempt = state.active.as_mut().unwrap();
             let start = Instant::now();
             attempt.begin(Duration::from_secs(30));
             assert!(attempt.due >= start + Duration::from_secs(30 * n.min(2)));
-            state.retry();
+            state.retry(1);
         }
         assert!(state.active.is_none());
     }

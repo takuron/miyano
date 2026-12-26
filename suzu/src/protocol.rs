@@ -2,8 +2,10 @@ use crate::config::Endpoint;
 use crate::data::Fields;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::hmac;
+use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::{collections::HashSet, fmt};
 
 /// Maximum complete v1 packet length in bytes.
 // // v1 完整包最大字节数。
@@ -76,12 +78,94 @@ pub(crate) fn upgrade(endpoint: &Endpoint, time: u64) -> String {
     URL_SAFE_NO_PAD.encode(sign(endpoint, b"probe/v1/ws-upgrade", &data))
 }
 
-// 比较字符串外的冒号数和解析后的成员总数，识别扩展对象内被覆盖的重复键。
-fn members(value: &Value) -> usize {
-    match value {
-        Value::Object(map) => map.len() + map.values().map(members).sum::<usize>(),
-        Value::Array(items) => items.iter().map(members).sum(),
-        _ => 0,
+// 仅顶层读取业务字段。扩展对象与数组仍须完整解析，不能直接跳过子树。
+struct AckVisitor;
+
+impl<'de> Visitor<'de> for AckVisitor {
+    type Value = u64;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a v1 acknowledgement object")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<u64, M::Error> {
+        let mut at = None;
+        let mut status = None;
+        let mut extensions = HashSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "reported_at" if at.is_none() => at = Some(map.next_value::<u64>()?),
+                "status" if status.is_none() => status = Some(map.next_value::<String>()?),
+                "reported_at" | "status" => return Err(M::Error::custom("Duplicate ACK field")),
+                _ => read_extension(key, &mut extensions, &mut map)?,
+            }
+        }
+        if !matches!(status.as_deref(), Some("stored" | "ignored")) {
+            return Err(M::Error::custom("Invalid ACK status"));
+        }
+        at.filter(|v| (1..=9_007_199_254_740_991).contains(v))
+            .ok_or_else(|| M::Error::custom("Invalid ACK time"))
+    }
+}
+
+// 按解码后的键名去重，每个对象单独维护集合，避免保留完整扩展值。
+fn read_extension<'de, M: MapAccess<'de>>(
+    key: String,
+    keys: &mut HashSet<String>,
+    map: &mut M,
+) -> Result<(), M::Error> {
+    if !keys.insert(key) {
+        return Err(M::Error::custom("Duplicate extension field"));
+    }
+    map.next_value::<Extension>()?;
+    Ok(())
+}
+
+struct Extension;
+
+impl<'de> Deserialize<'de> for Extension {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        de.deserialize_any(Self)
+    }
+}
+
+impl<'de> Visitor<'de> for Extension {
+    type Value = Self;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON value with unique object members")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self, M::Error> {
+        let mut keys = HashSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            read_extension(key, &mut keys, &mut map)?;
+        }
+        Ok(self)
+    }
+
+    fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<Self, S::Error> {
+        while seq.next_element::<Self>()?.is_some() {}
+        Ok(self)
+    }
+
+    fn visit_unit<E>(self) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+        Ok(self)
     }
 }
 
@@ -106,27 +190,10 @@ pub(crate) fn ack(endpoint: &Endpoint, packet: &[u8], time: u64) -> Option<u64> 
         tag,
     )
     .ok()?;
-    let json = &body[26..];
-    let value: Value = serde_json::from_slice(json).ok()?;
-    let (mut quoted, mut escaped, mut count) = (false, false, 0);
-    for &b in json {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match b {
-            b'\\' => escaped = true,
-            b'"' => quoted = !quoted,
-            b':' if !quoted => count += 1,
-            _ => {}
-        }
-    }
-    if count != members(&value) || !matches!(value["status"].as_str(), Some("stored" | "ignored")) {
-        return None;
-    }
-    value["reported_at"]
-        .as_u64()
-        .filter(|v| (1..=9_007_199_254_740_991).contains(v))
+    let mut parser = serde_json::Deserializer::from_slice(&body[26..]);
+    let at = (&mut parser).deserialize_map(AckVisitor).ok()?;
+    parser.end().ok()?;
+    Some(at)
 }
 
 #[cfg(test)]
@@ -146,16 +213,20 @@ mod tests {
         assert!(Report::encode(1, &fields).is_none());
     }
 
-    #[test]
-    fn matches_transport_vectors() {
-        let endpoint = Endpoint {
+    fn test_endpoint() -> Endpoint {
+        Endpoint {
             base: String::new(),
             uuid: "00112233-4455-4677-8899-aabbccddeeff".parse().unwrap(),
             key: std::array::from_fn(|i| i as u8),
             websocket: true,
             insecure: false,
             timeout: 30,
-        };
+        }
+    }
+
+    #[test]
+    fn matches_transport_vectors() {
+        let endpoint = test_endpoint();
         let t = 1700000000;
         let report = Report::encode(t, &Fields::new()).unwrap();
         assert_eq!(
@@ -203,6 +274,47 @@ mod tests {
                 bytes[26] ^= 1;
                 assert_eq!(ack(&endpoint, &bytes, time), None);
             }
+        }
+    }
+    #[test]
+    fn signed_ack_validates_all_extension_members_and_trailing_input() {
+        let endpoint = test_endpoint();
+        let check = |json: &str| {
+            let mut packet = vec![1, 0x81];
+            packet.extend(endpoint.uuid.as_bytes());
+            packet.extend(100u64.to_be_bytes());
+            packet.extend(json.as_bytes());
+            let tag = sign(&endpoint, b"probe/v1/board-ack", &packet);
+            packet.extend(tag.as_ref());
+            ack(&endpoint, &packet, 100)
+        };
+        assert_eq!(
+            check(
+                r#"{"extra":[{"a":"x:\"y\\"},{"a":[null,true,-1,2,3.2,{"status":false}]}],"status":"stored","reported_at":100}"#
+            ),
+            Some(100)
+        );
+        assert_eq!(
+            check(r#"{"reported_at":100,"st\u0061tus":"ignored","x":{"a":1},"y":{"a":2}}"#),
+            Some(100)
+        );
+        for json in [
+            r#"{"status":"stored","reported_at":100,"st\u0061tus":"ignored"}"#,
+            r#"{"status":"stored","reported_at":100,"reported_at":100}"#,
+            r#"{"status":"stored","reported_at":100,"x":[],"\u0078":{}}"#,
+            r#"{"status":"stored","reported_at":100,"x":[[{"y":{"z":1,"\u007a":2}}]]}"#,
+            r#"{"status":"stored","reported_at":100,"x":{"a":1,"a":null}}"#,
+            r#"{"status":"stored","reported_at":100,"x":1e999}"#,
+            r#"{"status":"stored","reported_at":100}{}"#,
+            r#"{"status":"stored","reported_at":100.0}"#,
+            r#"{"status":"stored","reported_at":0}"#,
+            r#"{"status":"stored","reported_at":9007199254740992}"#,
+            r#"{"status":"stored"}"#,
+            r#"{"reported_at":100}"#,
+            r#"{"status":"pending","reported_at":100}"#,
+            r#"[{"status":"stored","reported_at":100}]"#,
+        ] {
+            assert_eq!(check(json), None, "{json}");
         }
     }
 }

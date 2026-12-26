@@ -45,28 +45,67 @@ pub(crate) enum Failure {
     Invalid,
 }
 
-fn rejected(response: &Response) -> Failure {
-    match response.status().as_u16() {
-        429 => Failure::Cooldown(Duration::from_secs(
-            response
-                .headers()
-                .get("retry-after")
-                .and_then(|h| h.to_str().ok()?.parse().ok())
-                .unwrap_or(60)
-                .max(60),
-        )),
-        400 | 413 | 415 => Failure::Drop,
-        408 | 500..=599 => Failure::Retry,
-        _ => Failure::Stop,
+#[derive(Clone, Copy, PartialEq)]
+enum Request {
+    Upgrade,
+    Post,
+}
+
+impl Request {
+    fn classify(self, status: u16, retry_after: Option<u64>) -> Failure {
+        // 403 可由代理临时拒绝。401 表示认证失败，429 冷却覆盖两个通道。
+        match status {
+            401 => Failure::Stop,
+            429 => Failure::Cooldown(Duration::from_secs(retry_after.unwrap_or(60).max(60))),
+            403 | 408 | 500..=599 => Failure::Retry,
+            _ if self == Self::Upgrade => Failure::Retry,
+            400 | 404 | 405 | 413 | 415 | 426 => Failure::Drop,
+            _ => Failure::Stop,
+        }
+    }
+
+    fn rejected(self, board: usize, response: &Response) -> Failure {
+        let status = response.status().as_u16();
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|h| h.to_str().ok()?.parse().ok());
+        let failure = self.classify(status, retry_after);
+        let channel = match self {
+            Self::Upgrade => "WebSocket upgrade",
+            Self::Post => "POST",
+        };
+        let hint = match status {
+            401 => "Check credentials and clock.",
+            403 => "Check access rules and reverse proxy.",
+            404 | 405 | 426 => "Check the endpoint and reverse proxy.",
+            400 | 413 | 415 => "Check request format and size.",
+            _ => "Check Board availability.",
+        };
+        // 每次拒绝均输出状态码，不输出 URL、响应正文或认证材料。
+        let action = match failure {
+            Failure::Retry if self == Self::Upgrade => {
+                "Backing off WebSocket. POST remains available."
+            }
+            Failure::Retry => "Will retry if attempts remain.",
+            Failure::Cooldown(_) => "Pausing both channels.",
+            Failure::Drop => "Skipping this report.",
+            Failure::Stop => "Stopping this Board.",
+            Failure::Invalid => "Invalid acknowledgement.",
+        };
+        eprintln!("Board {board}: {channel} rejected (HTTP {status}). {hint} {action}");
+        failure
     }
 }
 
-/// Posts one binary packet, limiting the response before authentication.
-// // 提交一个二进制包，验签前限制响应体长度。
+/// Posts one binary packet and checks that its ACK echoes the report time.
+// // 提交一个二进制包并核对 ACK 回显的汇报时间。
 pub(crate) async fn post(
+    board: usize,
     client: &Client,
     endpoint: &Endpoint,
     packet: Vec<u8>,
+    reported_at: u64,
 ) -> Result<u64, Failure> {
     let mut response = client
         .post(format!("{}report", endpoint.base))
@@ -76,7 +115,7 @@ pub(crate) async fn post(
         .await
         .map_err(|_| Failure::Retry)?;
     if response.status() != 200 {
-        return Err(rejected(&response));
+        return Err(Request::Post.rejected(board, &response));
     }
     if response.headers().get("content-type").is_none_or(|v| {
         !v.as_bytes()
@@ -92,7 +131,19 @@ pub(crate) async fn post(
         }
         bytes.extend(data);
     }
-    protocol::ack(endpoint, &bytes, now()).ok_or(Failure::Invalid)
+    post_ack(endpoint, &bytes, now(), reported_at)
+}
+
+// POST 只有一个响应，错配的有效 ACK 也不能作为可重试的网络故障。
+fn post_ack(
+    endpoint: &Endpoint,
+    bytes: &[u8],
+    time: u64,
+    reported_at: u64,
+) -> Result<u64, Failure> {
+    protocol::ack(endpoint, bytes, time)
+        .filter(|at| *at == reported_at)
+        .ok_or(Failure::Invalid)
 }
 
 /// A single upgraded HTTP/1.1 stream and its independent heartbeat clock.
@@ -107,7 +158,11 @@ pub(crate) struct Socket {
 impl Socket {
     /// Authenticates the upgrade using the same TLS policy as POST.
     // // 使用与 POST 相同的 TLS 策略认证升级请求。
-    pub(crate) async fn connect(client: &Client, endpoint: &Endpoint) -> Result<Self, Failure> {
+    pub(crate) async fn connect(
+        board: usize,
+        client: &Client,
+        endpoint: &Endpoint,
+    ) -> Result<Self, Failure> {
         let key = generate_key();
         let time = now();
         // 直接使用 HTTP 客户端升级，避免两条通道的证书和重定向策略分叉。
@@ -124,10 +179,7 @@ impl Socket {
             .await
             .map_err(|_| Failure::Retry)?;
         if response.status() != 101 {
-            return Err(match response.status().as_u16() {
-                401 | 403 | 429 => rejected(&response),
-                _ => Failure::Retry,
-            });
+            return Err(Request::Upgrade.rejected(board, &response));
         }
         let headers = response.headers();
         if headers
@@ -160,6 +212,17 @@ impl Socket {
             counter: 0,
             pong_due: None,
         })
+    }
+
+    /// Attempts a protocol-error close before dropping an invalid connection.
+    // // 丢弃异常连接前尝试发送协议错误关闭帧，避免无限等待。
+    pub(crate) async fn close_invalid(mut self) {
+        use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+        let frame = CloseFrame {
+            code: CloseCode::Protocol,
+            reason: "Invalid acknowledgement".into(),
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(1), self.stream.close(Some(frame))).await;
     }
 
     /// Sends one report as a binary message.
@@ -224,6 +287,56 @@ impl Socket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_post_ack_must_match_the_request() {
+        let endpoint = Endpoint {
+            base: String::new(),
+            uuid: "00112233-4455-4677-8899-aabbccddeeff".parse().unwrap(),
+            key: std::array::from_fn(|i| i as u8),
+            websocket: false,
+            insecure: false,
+            timeout: 30,
+        };
+        // 第 9 节的 stored ACK，签名有效也不能确认另一份报告。
+        let time = 1_700_000_000;
+        let mut ack = vec![1, 0x81];
+        ack.extend(endpoint.uuid.as_bytes());
+        ack.extend(1_700_000_000u64.to_be_bytes());
+        ack.extend(br#"{"reported_at":1700000000,"status":"stored"}"#);
+        let tag = "4b4a6bc865dec27dcd1d781464adfcede1565c2a96bf5f5c2aa6bd2fd09785d6";
+        ack.extend(
+            (0..64)
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&tag[i..i + 2], 16).unwrap()),
+        );
+        assert_eq!(post_ack(&endpoint, &ack, time, time), Ok(time));
+        assert_eq!(
+            post_ack(&endpoint, &ack, time, time + 60),
+            Err(Failure::Invalid)
+        );
+    }
+
+    #[test]
+    fn upgrade_and_post_have_distinct_rejection_policies() {
+        for request in [Request::Upgrade, Request::Post] {
+            for code in [403, 408, 500, 503] {
+                assert_eq!(request.classify(code, None), Failure::Retry);
+            }
+            assert_eq!(request.classify(401, None), Failure::Stop);
+            for seconds in [10, 60, 105] {
+                assert_eq!(
+                    request.classify(429, Some(seconds)),
+                    Failure::Cooldown(Duration::from_secs(seconds.max(60)))
+                );
+            }
+        }
+        for code in [400, 404, 405, 413, 415, 426] {
+            assert_eq!(Request::Upgrade.classify(code, None), Failure::Retry);
+            assert_eq!(Request::Post.classify(code, None), Failure::Drop);
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn heartbeat_skips_missed_periods_without_drifting() {
         let start = Instant::now();

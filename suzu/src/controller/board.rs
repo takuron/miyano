@@ -32,7 +32,10 @@ impl BoardController {
         let board = Self::new(settings.report_interval, settings.policy);
         let input = board.latest.subscribe();
         runtime.spawn(async move {
-            if super::worker::run(settings.endpoint, input).await.is_err() {
+            if super::worker::run(index, settings.endpoint, input)
+                .await
+                .is_err()
+            {
                 eprintln!(
                     "Board {index}: Reporting stopped, check endpoint, credentials and clock"
                 );
