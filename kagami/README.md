@@ -4,6 +4,12 @@ MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。S
 
 [后端设计草案](docs/ingestion.md)说明周期上报接收、定时 HTTP 请求、数据分析与轮换，以及验收计划。设备快照、历史流量差分、加密凭证和全局配置的字段与建表 SQL 见 [D1 数据库字段规范](docs/database.md)。
 
+## 管理 API 开发契约
+
+[HTTP API v1](docs/api.md) 定义独立于 SSR 的登录、刷新、当前身份与注销接口。[管理员认证](docs/authentication.md) 说明一小时登录、固定七天免登录、JWT 派生与紧急撤销。管理员 API 尚未实现，无需配置管理员 Secret。[分类配置](docs/settings.md)已启用，旧本地开发库必须按[重建说明](docs/database.md#82-分类配置与本地重建)重新建库。
+
+计划支持管理员自设密码，按 PHC 记录中的参数验证 PBKDF2-HMAC-SHA256。默认生成 10,000 次迭代以兼顾免费套餐 CPU 预算。**强烈建议付费用户或未来 Workers 配额提高后的部署者提高迭代次数**，详见[迭代次数与升级](docs/authentication.md#迭代次数与升级)。
+
 ## 本地开发
 
 以下命令在 `package.json` 所在目录运行。使用 Node.js 24 或 26 和 pnpm 12，首次安装执行 `pnpm install --frozen-lockfile`。
@@ -63,11 +69,11 @@ Vite 通过 [SvelteKit 适配器](svelte.config.js) 获取本地绑定，Wrangle
 | `PSK_MASTER_KEY_V1` | Worker Secret，版本 1 的 AES-256-GCM 主密钥，32 个随机字节的标准 Base64 |
 | `ASSETS` | Workers 静态资源绑定，由适配器处理 |
 
-在 `+page.server.ts` 或 `+server.ts` 中通过 `platform.env.DB` 和 `platform.env.CACHE` 使用存储，见[绑定类型](src/app.d.ts)和[开发首页](src/routes/+page.server.ts)。不要在客户端或预渲染时访问这些绑定。开发密钥可放在 Git 忽略的 `.dev.vars` 中。
+[平台绑定](src/app.d.ts)由 Worker 后端使用。遵守 [SSR 访问边界](docs/api.md#11-ssr-访问边界)，页面只能通过与 HTTP API 等价的内部函数获取数据，禁止直接访问任何后端数据源。[开发首页](src/routes/+page.server.ts)仅在 Vite 开发时直读绑定，后续需迁移该自检。开发密钥可放在 Git 忽略的 `.dev.vars` 中。
 
 ### 后端收集与存储
 
-仅在服务端使用 [storage](src/lib/server/storage/index.ts)。调用方传入当前请求的 `platform.env.DB`。登记设备时调用 `registerDevice(db, uuid, psk, master)`，其中 UUID 为规范小写文本，PSK 和主密钥均已解码为 32 字节，`master` 包含 `version` 和 `bytes`。目前只加载版本 1 的主密钥。测试每次生成独立的临时密钥。
+仅在后端业务模块使用 [storage](src/lib/server/storage/index.ts)。调用方传入 D1 绑定。登记设备时调用 `registerDevice(db, uuid, psk, master)`，其中 UUID 为规范小写文本，PSK 和主密钥均已解码为 32 字节，`master` 包含 `version` 和 `bytes`。目前只加载版本 1 的主密钥。测试每次生成独立的临时密钥。
 
 [共用接收层](src/lib/server/protocol/report.ts)通过 [authenticate](src/lib/server/protocol/auth.ts) 获取不可导出的 HMAC 密钥和凭证版本，完成原始包验签、严格 JSON 解析、封装与时间窗检查。下面展示这些步骤完成后 WSS 的内部调用。收齐时间由 Board 记录，`data` 保留原始字符串键值。
 
@@ -93,7 +99,23 @@ POST 将本次有效观测放入第五个参数的 `postEdge`，省略连接会�
 
 [接收缓存](docs/ingestion.md)在完成验签和业务校验后生效。满额缓存的剩余时间超过 1 秒且不超过 60 秒时直接拒绝。时钟偏差或人为重置配额时仍有误拒可能。凭证和配置命中且无冲突时，POST 正常存储需一次 D1 状态读取和一次批量提交。WSS 还可复用连接内状态，省去状态读取。所有获准提交仍由 D1 原子检查。接收缓存本身无需迁移。
 
-设备维护使用 `rotateCredential`、`setDeviceEnabled`、`deleteDevice`，注销会级联删除凭证与历史。全局配置用 `readSettings` 和 `saveSetting` 按修订号读写，首次创建传入版本 0，保存时把 `CACHE` 作为第五个参数传入以主动失效缓存。示例和边界用例见[本地 D1 测试](tests/storage.test.mjs)。
+设备维护使用 `rotateCredential`、`setDeviceEnabled`、`deleteDevice`，注销会级联删除凭证与历史。
+
+### 分类配置读写
+
+仅在后端调用。任意类别可整类或按键读取，默认按[类别策略](docs/settings.md)使用 KV，未登记类别直读 D1。强制读取只传 D1 绑定。认证状态仅按元素缓存会话有效性字段或满额解禁时间，完整行和限流计数始终直接查 D1。固定配置目前仅允许写入 probe。写入时同时限定类别、键和版本，首次插入传版本 0。保存成功后失效对应缓存，返回 false 时需重新读取版本。恢复缺省值使用 `resetSetting(env, category, key, revision)`。
+
+```ts
+import { readCategory, readSetting, readCategoryFresh, readSettingFresh, saveSetting } from '$lib/server/storage';
+
+const probe = await readCategory(env, 'probe');
+const timeout = await readSetting(env, 'probe', 'offline_timeout_s');
+const latest = await readCategoryFresh(env.DB, 'probe');
+const current = await readSettingFresh(env.DB, 'probe', 'offline_timeout_s');
+const saved = await saveSetting(env, 'probe', 'offline_timeout_s', 600, current.revision);
+```
+
+见[分类配置测试](tests/settings.test.mjs)和[上报存储测试](tests/storage.test.mjs)。
 
 ## 部署到 Cloudflare Workers
 

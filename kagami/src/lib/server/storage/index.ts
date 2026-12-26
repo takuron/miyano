@@ -3,7 +3,7 @@ export {
 	registerDevice, readCredential, rotateCredential, setDeviceEnabled, deleteDevice
 } from './devices.ts';
 export type { MasterKey } from './devices.ts';
-export { readSettings, saveSetting } from './settings.ts';
+export { readCategory, readCategoryFresh, readSetting, readSettingFresh, saveSetting, resetSetting } from './settings.ts';
 export type { Settings } from './settings.ts';
 export { commitReport } from './reports.ts';
 export type { Decision, ReportSession } from './reports.ts';

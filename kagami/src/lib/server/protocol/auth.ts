@@ -1,6 +1,6 @@
 import type { ExecutionContext } from '@cloudflare/workers-types';
 import { readEnvelope, openCredential, type SealedCredential } from '../storage/devices.ts';
-import { settingsKey } from '../storage/settings.ts';
+import { categoryCache } from '../storage/settings.ts';
 import { Rejected, type handshake } from './packet.ts';
 
 function masterKey(env: App.Platform['env'], version: number) {
@@ -17,7 +17,9 @@ export async function authenticate(
 	const { uuid, signed, tag } = input;
 	const credentialKey = 'probe:v1:credential:' + uuid;
 	const rateKey = 'probe:v1:rate:' + uuid;
-	const keys = mode === 'upgrade' ? [credentialKey] : [credentialKey, rateKey, settingsKey];
+	const settings = categoryCache('probe');
+	const keys = mode === 'upgrade' ? [credentialKey] : [credentialKey, rateKey];
+	if (settings && mode === 'report') keys.push(settings.key);
 	const cached = mode === 'refresh' ? null : await env.CACHE.get(keys, 'text').catch(() => null);
 	const encoded = cached?.get(credentialKey);
 	const verify = async (row: SealedCredential) => {
@@ -54,10 +56,10 @@ export async function authenticate(
 	return {
 		...key,
 		limitedUntilMs: /^[1-9]\d{0,15}$/.test(deadline) ? Number(deadline) : 0,
-		settings: {
-			raw: cached?.get(settingsKey) ?? null,
-			store: (raw: string) => cache(settingsKey, raw, 3600)
-		},
+		settings: settings ? {
+			raw: cached?.get(settings.key) ?? null,
+			store: (raw: string) => cache(settings.key, raw, settings.ttl)
+		} : undefined,
 		onFull: (untilMs: number) => cache(rateKey, String(untilMs), 65)
 	};
 }

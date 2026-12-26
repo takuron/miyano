@@ -1,99 +1,247 @@
-import type { D1Database, KVNamespace } from '@cloudflare/workers-types';
+import type { D1Database } from '@cloudflare/workers-types';
 import { curves, catalog } from '../ingest/catalog.ts';
 
-/** Board 支持的非敏感全局设置。时间单位为秒，数组包含完整字段名。 */
-export interface Settings {
-	'probe.offline_timeout_s': number;
-	'probe.summary_fields': string[];
-	'probe.history_fields': string[];
-}
-
-const defaults: Settings = {
-	'probe.offline_timeout_s': 900,
-	'probe.summary_fields': [],
-	'probe.history_fields': Object.keys(curves)
+/** 探针类别的固定配置。超时按秒计，字段列表使用协议完整字段名。 */
+export type Settings = {
+	offline_timeout_s: number;
+	summary_fields: string[];
+	history_fields: string[];
 };
 
-function validate(key: keyof Settings, value: unknown) {
-	if (!Object.hasOwn(defaults, key)) throw new TypeError('未知配置项');
-	if (key === 'probe.offline_timeout_s') {
+type CachePolicy = { mode: 'none' } | { mode: 'category'; ttl: number }
+	| { mode: 'entry'; ttl: number; projectionOnly?: boolean };
+
+/** 服务端统一选择缓存粒度，未列出的类别默认直读 D1。 */
+export const settingsCachePolicy: Readonly<Record<string, CachePolicy>> = {
+	probe: { mode: 'category', ttl: 3600 },
+	auth_session: { mode: 'entry', ttl: 60, projectionOnly: true },
+	auth_limit: { mode: 'entry', ttl: 65, projectionOnly: true }
+};
+
+type Bindings = Pick<App.Platform['env'], 'DB' | 'CACHE'>;
+type Row = { key: string; value: string; revision: number };
+type Entry = { value: unknown; revision: number };
+type Group = { values: Record<string, unknown>; revisions: Record<string, number> };
+type ProbeGroup = { values: Settings; revisions: Record<keyof Settings, number> };
+
+const defaults: Settings = {
+	offline_timeout_s: 900, summary_fields: [], history_fields: Object.keys(curves)
+};
+
+function checkCategory(category: string) {
+	if (typeof category !== 'string' || !category) throw new TypeError('无效的配置类别');
+}
+
+function policy(category: string): CachePolicy {
+	checkCategory(category);
+	return Object.hasOwn(settingsCachePolicy, category) ? settingsCachePolicy[category] : { mode: 'none' };
+}
+
+function checkKey(category: string, key: string) {
+	if (typeof key !== 'string' || !key || (category === 'probe' && !Object.hasOwn(defaults, key))) {
+		throw new TypeError('无效的配置键');
+	}
+}
+
+function validate(category: string, key: string, value: unknown) {
+	checkKey(category, key);
+	if (value === null) throw new TypeError('配置值不能为 null');
+	if (category !== 'probe') return;
+	if (key === 'offline_timeout_s') {
 		if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
 			throw new RangeError('超时秒数必须是正整数');
 		}
 		return;
 	}
-	const allowed = key === 'probe.history_fields' ? curves : catalog;
+	const allowed = key === 'history_fields' ? curves : catalog;
 	if (!Array.isArray(value) || value.length !== new Set(value).size ||
 		!value.every((id) => typeof id === 'string' && Object.hasOwn(allowed, id))) {
 		throw new TypeError('字段列表无效或含重复键');
 	}
 }
 
-/** 仅包含非敏感配置的共享缓存键，格式变化时升级版本。 */
-export const settingsKey = 'probe:v1:settings';
+/** 返回允许整类缓存的键与秒数，关闭缓存时返回 null，供协议层合并读取。 */
+export function categoryCache(category: string) {
+	const cache = policy(category);
+	return cache.mode === 'category' ? { key: 'settings:v2:' + category, ttl: cache.ttl } : null;
+}
 
-/** 本次上报合并读取的 KV 数据，以及异步回填方式。 */
+/** 本次上报已合并读取的 probe 缓存和后台回填函数。 */
 export interface SettingsCache {
 	raw: string | null;
 	store: (raw: string) => void;
 }
 
-type SettingRow = { key: keyof Settings; value: string; revision: number };
-
-function decode(rows: SettingRow[]) {
-	if (!Array.isArray(rows)) throw new TypeError('无效的全局配置');
-	const values = structuredClone(defaults);
-	const revisions = { 'probe.offline_timeout_s': 0, 'probe.summary_fields': 0, 'probe.history_fields': 0 };
-	for (const { key, value, revision } of rows) {
-		if (typeof key !== 'string' || typeof value !== 'string' || !Number.isSafeInteger(revision) ||
-			revision <= 0 || revisions[key] !== 0) throw new TypeError('无效的配置记录');
-		const parsed: unknown = JSON.parse(value);
-		validate(key, parsed);
-		Object.assign(values, { [key]: parsed });
-		revisions[key] = revision;
+function decodeRow(category: string, row: Row): Entry {
+	if (typeof row.value !== 'string' || !Number.isSafeInteger(row.revision) || row.revision <= 0) {
+		throw new TypeError('无效的配置记录');
 	}
-	return { values, revisions };
+	const value: unknown = JSON.parse(row.value);
+	validate(category, row.key, value);
+	return { value, revision: row.revision };
 }
 
-/**
- * 读取全局设置和版本。缺行使用本地默认值和版本 0。
- * @param cache 仅上报计算可用，写入时必须原子核对配置版本。管理读取省略此项。
- */
-export async function readSettings(db: D1Database, cache?: SettingsCache) {
-	if (cache?.raw) {
-		try {
-			return decode(JSON.parse(cache.raw));
-		} catch {
-			// 损坏的缓存不影响上报，D1 中的错误仍应抛出。
-		}
+function decode(category: string, rows: Row[]): Group {
+	if (!Array.isArray(rows)) throw new TypeError('无效的配置记录');
+	const values = new Map<string, unknown>(category === 'probe' ? Object.entries(structuredClone(defaults)) : []);
+	const revisions = new Map<string, number>(Array.from(values.keys(), key => [key, 0]));
+	for (const row of rows) {
+		const { key } = row;
+		if (revisions.get(key)) throw new TypeError('重复配置键');
+		const { value, revision } = decodeRow(category, row);
+		values.set(key, value);
+		revisions.set(key, revision);
 	}
-	const { results } = await db.prepare('SELECT key, value, revision FROM board_settings').all<SettingRow>();
-	const settings = decode(results);
-	cache?.store(JSON.stringify(results));
+	return { values: Object.fromEntries(values), revisions: Object.fromEntries(revisions) };
+}
+
+function cachedCategory(category: string, raw: string | null) {
+	if (!raw) return null;
+	try {
+		const data = JSON.parse(raw);
+		if (data.category === category) return decode(category, data.rows);
+	} catch {
+		// 损坏的缓存只能触发回源，D1 的校验错误仍向上抛出。
+	}
+	return null;
+}
+
+async function loadCategory(
+	db: D1Database, category: string, store?: (raw: string) => void | Promise<void>
+) {
+	const { results } = await db.prepare('SELECT key, value, revision FROM board_settings WHERE category=?')
+		.bind(category).all<Row>();
+	const settings = decode(category, results);
+	if (store) await store(JSON.stringify({ category, rows: results }));
 	return settings;
 }
 
+/** 直接从 D1 读取一个类别，不读写 KV。只有 probe 补默认值。 */
+export function readCategoryFresh(db: D1Database, category: 'probe'): Promise<ProbeGroup>;
+/** 动态类别按原始 JSON 值返回，业务模块自行校验。 */
+export function readCategoryFresh(db: D1Database, category: string): Promise<Group>;
+export async function readCategoryFresh(db: D1Database, category: string) {
+	checkCategory(category);
+	return loadCategory(db, category);
+}
+
+/** 按默认策略读取探针配置。 */
+export function readCategory(env: Bindings, category: 'probe'): Promise<ProbeGroup>;
+/** 精确读取一个类别，非整类缓存类别直接查 D1。 */
+export function readCategory(env: Bindings, category: string): Promise<Group>;
+export async function readCategory({ DB, CACHE }: Bindings, category: string) {
+	const cache = categoryCache(category);
+	if (!cache) return readCategoryFresh(DB, category);
+	const hit = cachedCategory(category, await CACHE.get(cache.key).catch(() => null));
+	return hit ?? loadCategory(DB, category, raw =>
+		CACHE.put(cache.key, raw, { expirationTtl: cache.ttl }).catch(() => {}));
+}
+
+/** 复用报告预读结果，禁止为同一报告再次请求 KV。冲突重试仅允许回填。 */
+export async function readProbeSettings(db: D1Database, cache?: SettingsCache) {
+	if (!cache || !categoryCache('probe')) return readCategoryFresh(db, 'probe');
+	return (cachedCategory('probe', cache.raw) ?? await loadCategory(db, 'probe', raw => cache.store(raw))) as ProbeGroup;
+}
+
+/** 强制读 D1 的探针单键，缺行返回默认值与版本 0。 */
+export function readSettingFresh<K extends keyof Settings>(db: D1Database, category: 'probe', key: K):
+	Promise<{ value: Settings[K]; revision: number }>;
+/** 直接读任意类别的单行，未配置默认值时缺行返回 null。 */
+export function readSettingFresh(db: D1Database, category: string, key: string): Promise<Entry | null>;
+export async function readSettingFresh(db: D1Database, category: string, key: string) {
+	checkCategory(category);
+	checkKey(category, key);
+	const row = await db.prepare('SELECT key, value, revision FROM board_settings WHERE category=? AND key=?')
+		.bind(category, key).first<Row>();
+	if (row) return decodeRow(category, row);
+	return category === 'probe' ? { value: structuredClone(defaults[key as keyof Settings]), revision: 0 } : null;
+}
+
+function entryKey(category: string, key: string) {
+	return 'settings:v2:entry:' + encodeURIComponent(category) + ':' + encodeURIComponent(key);
+}
+
+/** 单键优先复用探针类别缓存，未命中只查询该行。 */
+export function readSetting<K extends keyof Settings>(env: Bindings, category: 'probe', key: K):
+	Promise<{ value: Settings[K]; revision: number }>;
+/** 读取完整配置。受限的认证投影不能代替完整记录，缺行返回 null。 */
+export function readSetting(env: Bindings, category: string, key: string): Promise<Entry | null>;
+export async function readSetting({ DB, CACHE }: Bindings, category: string, key: string) {
+	checkKey(category, key);
+	const rule = policy(category);
+	// 认证类别只能通过专用视图缓存，读取其完整行必须走 D1。
+	if (rule.mode === 'entry' && !rule.projectionOnly) {
+		const cacheKey = entryKey(category, key);
+		return readCachedEntry({ DB, CACHE }, category, cacheKey, raw => {
+			const row = raw as Entry;
+			validate(category, key, row.value);
+			return row.value !== undefined && Number.isSafeInteger(row.revision) && row.revision > 0 ? row : null;
+		}, () => readSettingFresh(DB, category, key));
+	}
+	const cache = categoryCache(category);
+	if (cache) {
+		const hit = cachedCategory(category, await CACHE.get(cache.key).catch(() => null));
+		if (hit && Object.hasOwn(hit.values, key)) return { value: hit.values[key], revision: hit.revisions[key] };
+	}
+	return readSettingFresh(DB, category, key);
+}
+
+/** 复用按元素缓存。只缓存业务允许的投影，未命中调用直读函数，空值不写入 KV。 */
+export async function readCachedEntry<T>(
+	env: Bindings, category: string, cacheKey: string,
+	parse: (value: unknown) => T | null, fresh: () => Promise<T | null>
+) {
+	const cache = policy(category);
+	if (cache.mode !== 'entry') return fresh();
+	try {
+		const raw = await env.CACHE.get(cacheKey);
+		if (raw) {
+			const hit = parse(JSON.parse(raw));
+			if (hit !== null) return hit;
+		}
+	} catch {
+		// 读取失败或缓存损坏时走相同的 D1 回退路径。
+	}
+	const value = await fresh();
+	if (value !== null) {
+		await env.CACHE.put(cacheKey, JSON.stringify(value), { expirationTtl: cache.ttl }).catch(() => {});
+	}
+	return value;
+}
+
 /**
- * 保存全局设置。创建时传入版本 0，修改时传入上次读取的版本。
- * @param cache 管理端传入 KV 绑定，在 D1 提交后主动失效。失效失败时由上报版本检查兜底。
- * @returns 成功时为 true，版本冲突时为 false
+ * 按类别和键保存固定配置。创建传版本 0，修改传上次读取的版本。
+ * @returns 成功时失效对应的类别缓存并返回 true，版本冲突返回 false。
  */
 export async function saveSetting<K extends keyof Settings>(
-	db: D1Database, key: K, value: Settings[K], revision: number, cache?: KVNamespace
+	{ DB: db, CACHE }: Bindings, category: 'probe', key: K, value: Settings[K], revision: number
 ) {
-	validate(key, value);
+	if (category !== 'probe') throw new TypeError('未知固定配置类别');
+	validate(category, key, value);
 	if (!Number.isSafeInteger(revision) || revision < 0) throw new RangeError('无效的配置版本');
 	const write = revision === 0
-		? db.prepare(`INSERT INTO board_settings(key,value,updated_at) VALUES (?1,?2,unixepoch())
-			ON CONFLICT(key) DO NOTHING`).bind(key, JSON.stringify(value))
-		: db.prepare(`UPDATE board_settings SET value=?2, revision=revision+1, updated_at=unixepoch()
-			WHERE key=?1 AND revision=?3`).bind(key, JSON.stringify(value), revision);
-	// 配置更改时清空旧摘要，同时阻止在途快照覆盖失效结果。
-	const result = key === 'probe.summary_fields'
+		? db.prepare(`INSERT INTO board_settings(category,key,value,updated_at) VALUES (?,?,?,unixepoch())
+			ON CONFLICT(category,key) DO NOTHING`).bind(category, key, JSON.stringify(value))
+		: db.prepare(`UPDATE board_settings SET value=?, revision=revision+1, updated_at=unixepoch()
+			WHERE category=? AND key=? AND revision=?`).bind(JSON.stringify(value), category, key, revision);
+	// 仅成功更新探针摘要字段时清空旧摘要，避免其他类别的同名键影响设备。
+	const result = category === 'probe' && key === 'summary_fields'
 		? (await db.batch([write, db.prepare(`UPDATE probe_latest SET summary='{}',
 			revision=revision+1 WHERE changes()=1 AND summary<>'{}'`)]))[0]
 		: await write.run();
 	if (result.meta.changes !== 1) return false;
-	await cache?.delete(settingsKey).catch(() => {});
+	const rule = policy(category);
+	if (rule.mode !== 'none') {
+		const cacheKey = rule.mode === 'category' ? 'settings:v2:' + category : entryKey(category, key);
+		await CACHE.delete(cacheKey).catch(() => {});
+	}
 	return true;
+}
+
+/** 将固定配置写回默认值并递增版本，保留并发检查。 */
+export async function resetSetting<K extends keyof Settings>(
+	env: Bindings, category: 'probe', key: K, revision: number
+) {
+	checkKey(category, key);
+	return saveSetting(env, category, key, defaults[key], revision);
 }

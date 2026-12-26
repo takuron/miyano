@@ -3,16 +3,17 @@ import assert from 'node:assert/strict';
 import { migrate } from './migrate.mjs';
 import { getPlatformProxy } from 'wrangler';
 import { canRejectFromCache } from '../src/lib/server/storage/reports.ts';
-import { settingsKey } from '../src/lib/server/storage/settings.ts';
+import { categoryCache } from '../src/lib/server/storage/settings.ts';
 import { authenticate } from '../src/lib/server/protocol/auth.ts';
 import { client } from '../scripts/client.mjs';
 import { handshake } from '../src/lib/server/protocol/packet.ts';
 
 import {
 	registerDevice, readCredential, rotateCredential, setDeviceEnabled, deleteDevice,
-	InvalidReport, commitReport, saveSetting, readSettings
+	InvalidReport, commitReport, saveSetting, readCategoryFresh
 } from '../src/lib/server/storage/index.ts';
 
+const settingsKey = categoryCache('probe').key;
 let proxy, db;
 
 before(async () => {
@@ -155,19 +156,19 @@ test('容量推导、缺失清空和 Board 接入观测隔离', async () => {
 
 test('配置按版本写入，清空摘要不影响原始快照', async () => {
 	const id = await device();
-	const key = 'probe.summary_fields';
-	assert.deepEqual((await readSettings(db)).values[key], []);
-	await assert.rejects(saveSetting(db, key, ['unknown'], 0));
-	await assert.rejects(saveSetting(db, 'probe.history_fields', ['message'], 0));
-	assert.equal(await saveSetting(db, key, ['cpu.used_pct'], 0), true);
+	const key = 'summary_fields';
+	assert.deepEqual((await readCategoryFresh(db, 'probe')).values[key], []);
+	await assert.rejects(saveSetting(proxy.env, 'probe', key, ['unknown'], 0));
+	await assert.rejects(saveSetting(proxy.env, 'probe', 'history_fields', ['message'], 0));
+	assert.equal(await saveSetting(proxy.env, 'probe', key, ['cpu.used_pct'], 0), true);
 	await commitReport(db, id, 1, report(0, { 'cpu.used_pct': 0 }));
-	assert.equal(await saveSetting(db, key, [], 0), false);
+	assert.equal(await saveSetting(proxy.env, 'probe', key, [], 0), false);
 	assert.deepEqual(JSON.parse((await latest(id)).summary), { 'cpu.used_pct': 0 });
-	assert.equal(await saveSetting(db, key, [], 1), true);
+	assert.equal(await saveSetting(proxy.env, 'probe', key, [], 1), true);
 	const row = await latest(id);
 	assert.equal(row.summary, '{}');
 	assert.deepEqual(JSON.parse(row.cpu), { 'cpu.used_pct': 0 });
-	assert.equal((await readSettings(db)).revisions[key], 2);
+	assert.equal((await readCategoryFresh(db, 'probe')).revisions[key], 2);
 });
 
 test('已知值和重复键先于裁决校验，未知值与 Board 专属值跳过', async () => {
@@ -273,11 +274,11 @@ test('四次并发只占三个名额，迟到的报告不回退快照', async ()
 
 test('独立观测只接受新值，关闭曲线后仍保存累计', async () => {
 	const id = await device();
-	const summaryKey = 'probe.summary_fields';
-	const historyKey = 'probe.history_fields';
-	const { revisions, values } = await readSettings(db);
-	await saveSetting(db, summaryKey, ['edge.rtt_ms'], revisions[summaryKey]);
-	await saveSetting(db, historyKey, [], revisions[historyKey]);
+	const summaryKey = 'summary_fields';
+	const historyKey = 'history_fields';
+	const { revisions, values } = await readCategoryFresh(db, 'probe');
+	await saveSetting(proxy.env, 'probe', summaryKey, ['edge.rtt_ms'], revisions[summaryKey]);
+	await saveSetting(proxy.env, 'probe', historyKey, [], revisions[historyKey]);
 	try {
 		const edge = { at: start * 1000, rtt: 2, source: 'post' };
 		const hints = await deviceHints(id);
@@ -296,8 +297,8 @@ test('独立观测只接受新值，关闭曲线后仍保存累计', async () =>
 		assert.equal(point.latency, null);
 		assert.deepEqual(JSON.parse(point.net), { d: '0', ds: start });
 	} finally {
-		await saveSetting(db, summaryKey, values[summaryKey], revisions[summaryKey] + 1);
-		await saveSetting(db, historyKey, values[historyKey], revisions[historyKey] + 1);
+		await saveSetting(proxy.env, 'probe', summaryKey, values[summaryKey], revisions[summaryKey] + 1);
+		await saveSetting(proxy.env, 'probe', historyKey, values[historyKey], revisions[historyKey] + 1);
 	}
 });
 
@@ -447,13 +448,13 @@ test('缓存配置损坏或过期时回源，版本冲突不占配额、不写�
 	const session = {};
 	const settings = { raw: '{', store(raw) { settings.raw = raw; } };
 	const hints = { ...await deviceHints(id), settings };
-	const key = 'probe.history_fields';
-	const { values, revisions } = await readSettings(db);
+	const key = 'history_fields';
+	const { values, revisions } = await readCategoryFresh(db, 'probe');
 	const send = offset => commitReport(binding, id, 1, report(offset, { 'cpu.used_pct': 20 }), hints, session);
 	assert.equal(await send(0), 'stored');
 	assert.deepEqual(calls.splice(0), ['state', 'settings', 'batch']);
 	const previous = settings.raw;
-	assert.ok(await saveSetting(db, key, [], revisions[key]));
+	assert.ok(await saveSetting(proxy.env, 'probe', key, [], revisions[key]));
 	try {
 		assert.equal(await send(300), 'stored');
 		assert.deepEqual(calls.splice(0), ['batch', 'state', 'settings', 'batch']);
@@ -467,7 +468,7 @@ test('缓存配置损坏或过期时回源，版本冲突不占配额、不写�
 	} finally {
 		const deleted = [];
 		const cache = { delete: async name => deleted.push(name) };
-		assert.ok(await saveSetting(db, key, values[key], revisions[key] + 1, cache));
+		assert.ok(await saveSetting({ DB: db, CACHE: cache }, 'probe', key, values[key], revisions[key] + 1));
 		assert.deepEqual(deleted, [settingsKey]);
 	}
 });

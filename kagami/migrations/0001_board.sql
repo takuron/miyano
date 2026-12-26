@@ -105,8 +105,10 @@ CREATE TABLE probe_credentials (
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE board_settings (
-    key TEXT PRIMARY KEY CHECK (length(key) > 0),
+    category TEXT NOT NULL CHECK (length(category) > 0),
+    key TEXT NOT NULL CHECK (length(key) > 0),
     value TEXT NOT NULL CHECK (json_valid(value) AND json_type(value) <> 'null'),
     revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
-    updated_at INTEGER NOT NULL CHECK (updated_at >= 0)
+    updated_at INTEGER NOT NULL CHECK (updated_at >= 0),
+    PRIMARY KEY (category, key)
 ) STRICT, WITHOUT ROWID;

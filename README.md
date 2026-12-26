@@ -55,6 +55,8 @@ cargo run --manifest-path suzu/Cargo.toml -- --sample-debug --config suzu/docs/c
 
 ## 开发 MiyaNoKagami
 
+后续管理后端按 [HTTP API v1 开发契约](kagami/docs/api.md) 实现，首批为单管理员认证，当前版本尚未提供这些接口。
+
 使用 Node.js 24 或 26 和 pnpm 12。首次安装后启动支持热更新的开发服务器。
 
 ```sh

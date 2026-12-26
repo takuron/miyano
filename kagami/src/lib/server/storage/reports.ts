@@ -2,7 +2,7 @@ import type { D1Database } from '@cloudflare/workers-types';
 import { categories, type Groups } from '../ingest/catalog.ts';
 import { buildSnapshot, prepareSnapshot, validateEdge, type EdgeObservation, type Snapshot } from '../ingest/snapshot.ts';
 import type { TrafficRow } from '../ingest/traffic.ts';
-import { readSettings, type SettingsCache } from './settings.ts';
+import { readProbeSettings, type SettingsCache } from './settings.ts';
 
 const slots = 30 * 24 * 60;
 const windowMs = 60000;
@@ -127,7 +127,7 @@ export async function commitReport(
 		const statements = [];
 
 		if (decision === 'stored') {
-			const settings = await readSettings(db, cache);
+			const settings = await readProbeSettings(db, cache);
 			let edge: EdgeObservation | null = state.edge_at_ms !== null && state.edge_source && state.rtt !== null
 				? { at: state.edge_at_ms, source: state.edge_source, rtt: state.rtt } : null;
 			// 每次冲突重试都与最新观测比较。仅随 stored 提交较新的读数。
@@ -142,9 +142,9 @@ export async function commitReport(
 				JSON.stringify(summary),
 				traffic.traffic_state, traffic.tx_total_bytes, traffic.rx_total_bytes, ...encode(latest));
 			// 旧配置计算出的摘要或历史不能在设置生效之后写回。
-			configGuard = ` AND coalesce((SELECT revision FROM board_settings WHERE key='probe.summary_fields'),0)=?
-				AND coalesce((SELECT revision FROM board_settings WHERE key='probe.history_fields'),0)=?`;
-			guardValues.push(settings.revisions['probe.summary_fields'], settings.revisions['probe.history_fields']);
+			configGuard = ` AND coalesce((SELECT revision FROM board_settings WHERE category='probe' AND key='summary_fields'),0)=?
+				AND coalesce((SELECT revision FROM board_settings WHERE category='probe' AND key='history_fields'),0)=?`;
+			guardValues.push(settings.revisions.summary_fields, settings.revisions.history_fields);
 			statements.push(insertHistory(db, uuid, token, state.revision + 1, history));
 		}
 

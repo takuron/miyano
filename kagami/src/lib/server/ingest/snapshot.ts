@@ -95,10 +95,10 @@ export function buildSnapshot(
 		if (value === undefined) delete values[key];
 		else values[key] = value;
 	}
-	for (const key of settings['probe.summary_fields']) {
+	for (const key of settings.summary_fields) {
 		if (values[key] !== undefined) summary[key] = values[key];
 	}
-	for (const key of settings['probe.history_fields']) {
+	for (const key of settings.history_fields) {
 		const value = values[key];
 		if (value === undefined) continue;
 		if (key === 'edge.rtt_ms' && (!edge || edge.at > report.received_ms ||
