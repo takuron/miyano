@@ -1,5 +1,5 @@
 use crate::config::Endpoint;
-use crate::data::Fields;
+use crate::data::{Fields, Status};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::hmac;
 use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
@@ -32,13 +32,14 @@ pub(crate) struct Report {
 impl Report {
     /// Encodes authorized fields within the v1 packet size limit.
     // // 在 v1 包长限制内编码已授权字段。
-    pub(crate) fn encode(at: u64, fields: &Fields) -> Option<Self> {
+    pub(crate) fn encode(at: u64, status: Status, fields: &Fields) -> Option<Self> {
         let data: Vec<_> = fields
             .iter()
             .map(|(k, v)| serde_json::json!({"k":k,"v":v.as_ref()}))
             .collect();
+        let status = status as u8;
         let json = format!(
-            r#"{{"version":1,"status":8,"reported_at":{at},"data":{}}}"#,
+            r#"{{"version":1,"status":{status},"reported_at":{at},"data":{}}}"#,
             Value::Array(data)
         );
         (json.len() <= LIMIT - 58 && (1..=9_007_199_254_740_991).contains(&at))
@@ -200,17 +201,65 @@ pub(crate) fn ack(endpoint: &Endpoint, packet: &[u8], time: u64) -> Option<u64> 
 mod tests {
     use super::*;
     #[test]
+    fn status_survives_filtering_and_retries_but_message_requires_authorization() {
+        use crate::data::Snapshot;
+        use crate::report::{Policy, Template, report_fields};
+        use std::num::NonZeroU64;
+
+        let endpoint = test_endpoint();
+        for status in [Status::Offline, Status::Degraded, Status::Normal] {
+            let mut snapshot = Snapshot::default();
+            snapshot.status = status;
+            snapshot.field("message", Some("维护".into()));
+            for (template, allowed) in [
+                (Template::None, false),
+                (Template::Default, false),
+                (Template::All, true),
+            ] {
+                let policy = Policy::new(template, Default::default(), Default::default());
+                let fields = report_fields(&policy, NonZeroU64::MIN, &snapshot);
+                let report = Report::encode(100, snapshot.status, &fields).unwrap();
+                let parsed: Value = serde_json::from_str(&report.json).unwrap();
+                assert_eq!(parsed["status"], status as u8);
+                assert_eq!(parsed["version"], 1);
+                if allowed {
+                    assert!(
+                        parsed["data"]
+                            .as_array()
+                            .unwrap()
+                            .contains(&serde_json::json!({"k":"message","v":"维护"}))
+                    );
+                } else {
+                    assert_eq!(parsed["data"], serde_json::json!([]));
+                }
+                let original = report.packet(&endpoint, 100).unwrap();
+                let retry = report.packet(&endpoint, 101).unwrap();
+                assert_eq!(
+                    &original[26..original.len() - 32],
+                    &retry[26..retry.len() - 32]
+                );
+            }
+        }
+    }
+
+    #[test]
     fn limits_encoded_bytes_and_preserves_text() {
         let mut fields = Fields::new();
         fields.insert("message", "测试".into());
-        let report = Report::encode(1, &fields).unwrap();
+        let report = Report::encode(1, Status::Normal, &fields).unwrap();
         let parsed: Value = serde_json::from_str(&report.json).unwrap();
         assert_eq!(parsed["data"][0]["v"], "测试");
         let room = LIMIT - 58 - report.json.len() + "测试".len();
         fields.insert("message", "x".repeat(room).into());
-        assert_eq!(Report::encode(1, &fields).unwrap().json.len(), LIMIT - 58);
+        assert_eq!(
+            Report::encode(1, Status::Normal, &fields)
+                .unwrap()
+                .json
+                .len(),
+            LIMIT - 58
+        );
         fields.insert("message", "x".repeat(room + 1).into());
-        assert!(Report::encode(1, &fields).is_none());
+        assert!(Report::encode(1, Status::Normal, &fields).is_none());
     }
 
     fn test_endpoint() -> Endpoint {
@@ -228,7 +277,7 @@ mod tests {
     fn matches_transport_vectors() {
         let endpoint = test_endpoint();
         let t = 1700000000;
-        let report = Report::encode(t, &Fields::new()).unwrap();
+        let report = Report::encode(t, Status::Normal, &Fields::new()).unwrap();
         assert_eq!(
             upgrade(&endpoint, t),
             "yKKRlc_537eMWaY4lRuDFQdRo9C2ExciFsIe3Wz1WgA"

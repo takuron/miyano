@@ -10,7 +10,7 @@ config_version = 1
 
 当前允许省略 `boards`。本地缓存启动信息，按周期采集动态字段并发布[完整快照](probe.md)。`permissions`、`whitelist`、`blacklist` 仅控制该目标接收的内容。[目标控制器](../src/controller/board.rs)启动时及各自周期到期时调用[字段组装](../src/report/builder.rs)，按目标补充获准的 `agent.interval_s`，只保留本目标最近一次准备的字段。每个目标一个[异步投递任务](../src/controller/worker.rs)，共享一个网络工作线程。旧配置中的每个目标都需要补全入口和密钥，并在顶层填写设备 UUID。仅采集时删除或注释所有目标。
 
-主线程休眠到最近的采样或汇报期限，跳过错过的周期。网络任务等待消息或最近的心跳、拨号、重试、冷却等期限。当前固定上报状态 8，尚未读取状态文件、计算区间流量或附加往返耗时。下文这些部分为设计目标。
+主线程休眠到最近的采样或汇报期限，跳过错过的周期。网络任务等待消息或最近的心跳、拨号、重试、冷却等期限。可按第 4 节启用状态文件。区间流量与往返耗时仍为设计目标。
 
 ## 1. 文件位置和加载
 
@@ -25,7 +25,7 @@ cargo run --manifest-path suzu/Cargo.toml -- --sample-debug --config suzu/docs/c
 ```
 
 - 默认关闭。调试和发布构建均须显式传入 `--sample-debug` 才输出快照，TOML 不提供此开关。用法、调试标题和错误提示均使用英文。
-- 首轮及后续每次本地采样发布后，标准输出立即打印一组按键名排序的 `键 = 值`。标题显示调度启动后的整秒数和本轮字段数。差分指标需要前一轮读数，缺失项省略，零值保留。Board 单独到期不触发输出。
+- 首轮及后续每次本地采样发布后，标准输出立即打印一组按键名排序的 `键 = 值`。标题显示调度启动后的整秒数和本轮字段数。`status` 在标题后单列，不计入字段数。差分指标需要前一轮读数，缺失项省略，零值保留。Board 单独到期不触发输出。
 - `traffic.*` 单列本机网卡累计读数，不计入标题的字段数。它们不能直接作为按 Board 计算的区间流量。本地原样输出全部已采集字段，包括主机名和私网地址。Board 权限只控制汇报内容。输出不含配置文件内容或凭证。
 - 输出在当前线程中执行，慢速终端可能推迟后续唤醒，输出用时不计入 `agent.collection_ms`。下游关闭管道后，下一次写入遇到管道断开时程序正常退出。
 
@@ -57,7 +57,7 @@ base_url = "<主面板的 HTTPS 父入口>"
 psk_base64 = "<主面板的设备密钥，标准 Base64>"
 ```
 
-除上述必填项外，其余设置均可省略。默认每 10 秒采样，每 300 秒汇报，优先使用 WebSocket，ACK 超时为 30 秒。默认共享四项使用率，无 Swap 时改为声明总量为零。要让第二个 Board 每 60 秒接收一次状态和 CPU 使用率，在文件末尾追加以下内容。
+除上述必填项外，其余设置均可省略。默认每 10 秒采样，每 300 秒汇报，优先使用 WebSocket，ACK 超时为 30 秒。默认共享所有可用的 L0 字段。要让第二个 Board 每 60 秒接收一次状态和 CPU 使用率，在文件末尾追加以下内容。
 
 ```toml
 [[boards]]
@@ -125,26 +125,44 @@ private_ip_address = ""
 
 ## 3. 每个 Board 能看到什么
 
-协议不要求双方共享字段白名单。下列设置只控制 Suzu 主动向某个目标披露哪些信息，不限制接收端识别新字段。每个 Board 独立计算 **共享范围 =（模板集合 ∪ 逐项授权）− 排除项**。逐项授权可以扩展任意模板，包括 `none`。同一键同时出现在两个名单时不发送。名单只控制 Report 的 `data`，必填的 `version`、`status`、`reported_at` 和 `data` 始终保留。
+协议不要求双方共享字段白名单。下列设置只控制 Suzu 主动向某个目标披露哪些信息，不限制接收端识别新字段。每个 Board 独立计算 **授权范围 =（模板集合 ∪ 逐项授权）− 排除项**。逐项授权可以扩展任意模板，包括 `none`。同一键同时出现在两个名单时不发送。名单只控制 Report 的 `data`，必填的 `version`、`status`、`reported_at` 和 `data` 始终保留。
 
 | `permissions` | 两个名单为空时的共享范围 |
 |---|---|
-| `all` | 本机可提供的非 L2 数据，包括状态文件中的 `message` 和本 Board 的 `response_ms`。不自动授权敏感项 |
-| `default` | `cpu.used_pct`、`mem.used_pct`、`disk.used_pct`、`swap.used_pct`。确认无 Swap 时改报 `swap.total_bytes="0"`，不披露非零容量 |
+| `all` | 全部可用字段，包括 L2 主机名、私网地址和 L1 公告 |
+| `default` | 所有可用的 L0 字段，当前为 `os.family`、`agent.healthy`、`cpu.arch`、`cpu.used_pct`、`mem.used_pct`、`disk.used_pct`、`disk.inode_used_pct`、`swap.used_pct` |
 | `none` | 仅汇报状态，发送 `"data":[]`。仍按周期发送并等待 ACK |
+
+**上位自动屏蔽。** 所有模板在应用白名单和黑名单后，按[上位屏蔽表](../src/report/suppression.rs)逐个目标检查本次报告。内存、磁盘空间和 Swap 分别判定。只要同一资源的总量、已用量、可用量中有任意两项实际发送，便省略对应的 `used_pct`，即使百分比已加入白名单。总量为零时仅凭总量即可判定不可用，也省略百分比。其余情况保留获准且可用的百分比。该规则不会新增授权或省略字节字段。
+
+例如 `default` 配合 `whitelist = ["mem.total_bytes", "mem.used_bytes"]`，两项齐全时省略 `mem.used_pct`。若已用量读取失败或被排除，仍发送可用的百分比。Board 会在摘要和历史曲线中使用推导值，原始快照只保留收到的字段。磁盘 inode 和 cgroup 内存使用率不受影响。
 
 **本地采样时间。** `agent.sampled_at` 为 L1 可选指标，`all` 包含它，`default` 和 `none` 可用 `whitelist = ["agent.sampled_at"]` 单独授权。黑名单仍优先。任何模板都不能隐藏顶层汇报时间 `reported_at`。
 
-**Swap 的零值例外。** Windows 固定视为 Swap 不可用，其他系统须确知总量为零。此时 `default` 允许 `swap.total_bytes` 的零值，`all` 也允许。`none` 仍需逐项授权。显式排除 `swap.total_bytes` 优先于例外，排除 `swap.used_pct` 仅影响百分比。读取失败时不生成零值。要完全隐藏 Swap，请同时排除相应的容量、使用率和速率字段。
+**使用 `all` 的风险。** 升级后该模板直接授权所有可用字段，包括新增字段。若不允许目标接收主机名或私网地址，必须在升级前将对应键加入该目标的黑名单。若允许发送，必须确保面板只允许授权管理员查看，禁止通过页面、接口、历史记录、导出或缓存公开 L2 数据。发送公告也不代表同意面板公开公告。
 
-`whitelist` 是可选的本地逐项授权，`blacklist` 用于排除。键名区分大小写，不使用通配符，同一列表内不得重复。无需查询对方的字段目录。本地没有采集能力的键不产生数据。`network.private_ip` 和 `system.hostname` 只有对目标单独授权后才能发送，且禁止公开。即使使用 `all` 也须显式加入白名单。`edge.rtt_ms` 仅由 Board 观测。Report 中的同名项会被安全忽略。
+```toml
+permissions = "all"
+blacklist = ["system.hostname", "network.private_ip"]
+```
 
-比如在主面板的 `[[boards]]` 内加入以下配置，最终只共享 CPU、内存、磁盘使用率和可用的上报往返耗时。
+**升级提示。** 省略 `permissions` 或使用 `default` 的目标会新增系统家族、自检结果、CPU 架构和 inode 使用率。模板跟随[内置字段分级表](../src/report/policy.rs)更新。若要固定为原来的四项使用率，可使用以下配置。
+
+```toml
+permissions = "none"
+whitelist = ["cpu.used_pct", "mem.used_pct", "disk.used_pct", "swap.used_pct"]
+```
+
+`swap.total_bytes` 属于 L1，零值也不再例外。未配置 Swap 时，默认报告中没有 Swap 使用率或总量，面板无法据此区分不可用与未共享。如需发送总量，可将 `swap.total_bytes` 加入白名单，这也会授权非零容量。
+
+`whitelist` 是可选的本地逐项授权，`blacklist` 用于排除。键名区分大小写，不使用通配符，同一列表内不得重复。无需查询对方的字段目录。本地没有采集能力的键不产生数据。`edge.rtt_ms` 仅由 Board 观测。Report 中的同名项会被安全忽略。
+
+例如，以下目标在 L0 基础上增加系统名称，排除 Swap 使用率和系统版本。
 
 ```toml
 permissions = "default"
-whitelist = ["response_ms", "message"]
-blacklist = ["swap.used_pct", "message"]
+whitelist = ["os.name", "os.version"]
+blacklist = ["swap.used_pct", "os.version"]
 ```
 
 - 按本机能力全量观测，各连接任务在编码前独立过滤。只报状态的目标不会改变本地采集范围。采集失败或观测窗口不足时省略该项，保留真实零值，不沿用旧值。速率按相邻有效观测的实际经过时间计算。
@@ -157,7 +175,7 @@ blacklist = ["swap.used_pct", "message"]
 whitelist = ["net.window_start", "net.tx_bytes", "net.rx_bytes"]
 ```
 
-## 4. 服务器状态文件（待实现）
+## 4. 服务器状态文件
 
 默认不读取状态文件，始终汇报 `status = 8`，不附带消息。要启用，在顶层标量之后、第一个 `[[boards]]` 之前加入以下配置。
 
@@ -172,25 +190,25 @@ directory = "/run/miyano"
 | `enabled` | 布尔值 | 默认 `false`。省略整张表或仅填写目录都不会启用读取 |
 | `directory` | 字符串 | 启用时必填，缺失或为空则启动校验失败。相对路径以 TOML 所在目录为准，文件名固定为 `status.json` |
 
-启用后，每次生成新 Report 时读取目录中的 `status.json`，多个目标同时到期只读一次。文件更新无需重启，不触发额外汇报。建议写入临时文件后原子替换，并限制写入权限。
+启用后，每次本地采样开始时读取一次 `status.json`，无论是否有 Board 到期。状态和消息与本轮指标一起发布，所有目标共用同一份快照。修改文件后下一轮采样生效，不触发额外汇报。建议限制写入权限，先写临时文件再原子替换。
 
-**已配置目录，但目录或文件不存在时**，继续按期汇报，使用以下降级状态和固定英文消息，不沿用上次内容。下一轮重新读取，文件恢复后即采用文件中的状态。
-
-```json
-{"status": 4, "message": "Unable to read server status information."}
-```
-
-所有目标均收到状态 `4`。这条消息与文件中的消息一样，受每个 Board 的权限控制。使用 `default` 模板时，可将 `"message"` 加入 `whitelist` 并确保黑名单未排除它。
-
-文件为单个 UTF-8 JSON 对象，只有必填的 `status` 和可选的 `message`。例如[维护状态](status.example.json)如下。
+**文件格式与升级。** 文件为不超过 64 KiB 的单个 UTF-8 JSON 对象。旧版示例须补上 `"version":1`。只允许以下三个键，禁止重复键。参见[维护状态示例](status.example.json)。
 
 ```json
-{"status": 4, "message": "正在维护，部分服务暂时不可用。"}
+{"version": 1, "status": 4, "message": "正在维护，部分服务暂时不可用。"}
 ```
 
+- `version` 必填，当前仅支持整数 `1`，位置不限。先扫描顶层成员，只读取唯一的版本号并跳过其他值。确认版本为 1 后才对同一份字节按 v1 结构反序列化。此版本独立于 TOML 和线上 Report 的版本。
 - `status` 必须是整数 `0`（离线）、`4`（降级）或 `8`（正常）。`0` 仍按原周期上报。状态不受指标缺失、断线或 ACK 超时影响。
 - `message` 须满足[字段解释与展示](../../protocol/fields.md)第 7 节的全部单行纯文本限制。解码后为 1～512 个 Unicode 标量值，UTF-8 最多 2,048 字节，禁止尖括号、换行及规范列出的控制字符。无消息时省略该字段，不接受空串或 `null`。仅向授权了 `message` 的目标发送，将其放在 `data` 中，键为 `message`。
-- 文件存在但无权读取、JSON 格式错误、键重复、含额外字段或值非法时，记录不含原文的错误，跳过本轮新快照，下轮重新读取，避免误报正常。此前已生成的快照重试时保留原始 JSON 并重新签发。
+
+| 读取结果 | 本轮处理 |
+|---|---|
+| 合法 | 使用文件中的状态和可选公告。未提供公告时清除上轮公告 |
+| 内容非法，包括超限、版本缺失或不支持、键重复、值非法 | 照常采集，声明 `status = 4`，公告固定为 `Invalid server status file.`，不回显文件原文 |
+| 目录或文件不存在、无权读取或其他读取错误 | 跳过本轮采集，恢复成功采样前不使用旧快照生成新报告。下个采样周期重试读取 |
+
+所有目标都收到顶层 `status`。文件公告与固定错误公告都按 L1 筛选，`default` 下可设置 `whitelist = ["message"]`。已经生成的报告重试仍复用原始 JSON。
 
 ## 5. 常驻循环与发送时钟
 

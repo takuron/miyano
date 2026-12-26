@@ -1,6 +1,6 @@
 use super::schedule::Schedule;
 use crate::config::BoardSettings;
-use crate::data::{Fields, Snapshot};
+use crate::data::{Fields, Snapshot, Status};
 use crate::report::{self, Policy};
 use std::{num::NonZeroU64, time::Duration};
 use tokio::{runtime::Runtime, sync::watch};
@@ -12,7 +12,7 @@ pub(super) struct BoardController {
     interval: NonZeroU64,
     schedule: Schedule,
     last: Option<u64>,
-    latest: watch::Sender<Option<(u64, Fields)>>,
+    latest: watch::Sender<Option<(u64, Status, Fields)>>,
 }
 
 impl BoardController {
@@ -68,7 +68,8 @@ impl BoardController {
     pub(super) fn prepare(&mut self, snapshot: &Snapshot, at: u64) {
         self.last = Some(at);
         let fields = report::report_fields(&self.policy, self.interval, snapshot);
-        self.latest.send_replace(Some((at, fields)));
+        self.latest
+            .send_replace(Some((at, snapshot.status, fields)));
     }
 
     #[cfg(test)]
@@ -82,6 +83,6 @@ impl BoardController {
     /// Returns the latest selected fields for tests.
     // // 返回最近筛选的字段供测试使用。
     pub(super) fn latest(&self) -> Fields {
-        self.latest.borrow().as_ref().unwrap().1.clone()
+        self.latest.borrow().as_ref().unwrap().2.clone()
     }
 }

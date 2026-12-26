@@ -17,7 +17,8 @@ config_version = 1
 # [status_file]
 # 默认不读取文件，始终汇报状态 8，无消息。
 # enabled = false
-# 状态文件读取尚未实现，请保持禁用。
+# 启用后每次采样读取目录内的 status.json，例如 {"version":1,"status":8}。
+# 相对目录以配置文件为准。文件缺失或不可读时跳过采集，内容非法时声明降级。
 # directory = "/run/miyano"
 
 # 启用上报时再取消下面三行注释并替换入口和密钥。
@@ -31,10 +32,12 @@ config_version = 1
 # ack_timeout_secs = 30
 # use_websocket = true # 设为 false 时只用 HTTPS POST
 
-# default 共享 CPU、内存、磁盘、Swap 使用率。无 Swap 时改报总量 0。
+# default 共享所有可用的 L0 字段。Swap 总量属于 L1，即使为零也不默认发送。
 # permissions = "default"
 # 权限只控制本目标的上报内容，不影响本地采集。
-# all 不自动上报私网地址和主机名。需要上报主机名时可将 whitelist 改为 ["system.hostname"]。
+# 风险：all 授权全部可用字段，包括主机名、私网地址和公告。禁止公开 L2 信息。
+# 若不希望目标收到主机名和私网地址，设置 blacklist = ["system.hostname", "network.private_ip"]。
+# default 下如需发送状态公告，可设置 whitelist = ["message"]。
 # 如需分享本地采样时间，可将 "agent.sampled_at" 加入白名单。汇报时间始终随报告发送。
 # 区间流量功能实现后，按需将 whitelist 改为 ["net.window_start", "net.tx_bytes", "net.rx_bytes"]。
 # whitelist = []

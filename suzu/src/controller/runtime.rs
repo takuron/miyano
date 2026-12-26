@@ -16,7 +16,13 @@ use std::time::{Duration, Instant};
 // // # 错误
 // // 返回网络运行时启动或终端输出错误。
 pub(crate) fn run(config: Config, store: Arc<SnapshotStore>, started: Instant) -> io::Result<()> {
-    let mut sampling = Sampling::new(config.interval, config.network, Arc::clone(&store), started);
+    let mut sampling = Sampling::new(
+        config.interval,
+        config.network,
+        config.status_file,
+        Arc::clone(&store),
+        started,
+    );
     // 采样留在主线程，所有目标共用一个异步网络线程。纯采集模式不启动运行时。
     let mut boards = Vec::new();
     let runtime;
@@ -38,7 +44,7 @@ pub(crate) fn run(config: Config, store: Arc<SnapshotStore>, started: Instant) -
             console::write_snapshot(io::stdout().lock(), elapsed, &snapshot)?;
         }
         let at = crate::protocol::now();
-        prepare_due(elapsed, at, &mut boards, &store);
+        prepare_due(elapsed, at, &mut boards, sampling.report_store());
         let next = boards
             .iter()
             .map(|b| b.next(elapsed, at))
@@ -48,11 +54,19 @@ pub(crate) fn run(config: Config, store: Arc<SnapshotStore>, started: Instant) -
     }
 }
 
-fn prepare_due(elapsed: Duration, at: u64, boards: &mut [BoardController], store: &SnapshotStore) {
+fn prepare_due(
+    elapsed: Duration,
+    at: u64,
+    boards: &mut [BoardController],
+    store: Option<&SnapshotStore>,
+) {
     // 汇报时钟只读缓存，同刻到期的目标共用同一版本。
     let mut snapshot = None;
     for board in boards {
-        if board.due(elapsed, at) {
+        // 无可用快照也要消费到期事件，避免空转。
+        if board.due(elapsed, at)
+            && let Some(store) = store
+        {
             board.prepare(snapshot.get_or_insert_with(|| store.latest()), at);
         }
     }
@@ -87,6 +101,16 @@ mod tests {
     }
 
     #[test]
+    fn skipped_sample_consumes_due_event_without_publishing_a_report() {
+        let mut boards = [target(60, "message")];
+        prepare_due(Duration::ZERO, 100, &mut boards, None);
+        assert_eq!(boards[0].next(Duration::ZERO, 100), Duration::from_secs(60));
+        let store = SnapshotStore::default();
+        prepare_due(Duration::from_secs(60), 160, &mut boards, Some(&store));
+        assert!(boards[0].latest().is_empty());
+    }
+
+    #[test]
     fn targets_read_last_published_version_between_local_ticks() {
         let mut local = Schedule::new(NonZeroU64::new(7).unwrap());
         let store = SnapshotStore::default();
@@ -101,7 +125,7 @@ mod tests {
                 snapshot.field("agent.sampled_at", Some(sec.to_string()));
                 store.publish(snapshot);
             }
-            prepare_due(elapsed, 100 + sec, &mut boards, &store);
+            prepare_due(elapsed, 100 + sec, &mut boards, Some(&store));
             for (board, period) in boards.iter().zip([60, 90]) {
                 let expected = sec / period * period / 7 * 7;
                 assert_eq!(

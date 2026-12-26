@@ -27,6 +27,47 @@ pub(crate) fn load() -> Result<Config, String> {
 }
 
 fn parse_file(path: &std::path::Path, source: &str, insecure: bool) -> Result<Config, String> {
-    settings::parse_with_transport(source, insecure)
-        .map_err(|err| format!("Invalid configuration in {}: {err}", path.display()))
+    let mut config = settings::parse_with_transport(source, insecure)
+        .map_err(|err| format!("Invalid configuration in {}: {err}", path.display()))?;
+    if let Some(file) = &mut config.status_file
+        && file.is_relative()
+        && let Some(parent) = path.parent()
+    {
+        *file = parent.join(&*file);
+    }
+    Ok(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn status_file_is_opt_in_and_relative_to_toml() {
+        let load = |settings: &str| {
+            parse_file(
+                Path::new("etc/config.toml"),
+                &format!("config_version=1\n[status_file]\n{settings}"),
+                false,
+            )
+        };
+        assert!(load("directory='state'").unwrap().status_file.is_none());
+        assert_eq!(
+            load("enabled=true\ndirectory='state'")
+                .unwrap()
+                .status_file
+                .as_deref(),
+            Some(Path::new("etc/state/status.json"))
+        );
+        for bad in [
+            "enabled=true",
+            "enabled=true\ndirectory=' '",
+            "enabled=1",
+            "directory=false",
+            "extra=1",
+        ] {
+            assert!(load(bad).is_err());
+        }
+    }
 }

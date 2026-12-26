@@ -1,6 +1,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
+use std::path::PathBuf;
 use uuid::Uuid;
 
 use crate::report::{Policy, Template};
@@ -19,6 +20,9 @@ pub(crate) struct Config {
     /// Local network selection shared by all samples.
     // // 所有本地采样共用的网络范围。
     pub(crate) network: crate::data::NetworkOptions,
+    /// Optional status.json path resolved relative to the configuration file.
+    // // 可选的 status.json 路径，相对于配置文件解析。
+    pub(crate) status_file: Option<PathBuf>,
     /// Targets in TOML declaration order.
     // // 按 TOML 声明顺序排列的目标。
     pub(crate) boards: Vec<BoardSettings>,
@@ -165,6 +169,32 @@ fn interval(table: &toml::Table, key: &str, default: i64, minimum: u64) -> Optio
     NonZeroU64::new(u64::try_from(seconds).ok()?).filter(|s| s.get() >= minimum)
 }
 
+fn status_file(value: Option<&toml::Value>) -> Result<Option<PathBuf>, &'static str> {
+    let Some(value) = value else { return Ok(None) };
+    let table = value.as_table().ok_or("status_file must be a table")?;
+    if table
+        .keys()
+        .any(|key| !matches!(key.as_str(), "enabled" | "directory"))
+    {
+        return Err("Unknown status_file setting");
+    }
+    let enabled = table
+        .get("enabled")
+        .map_or(Some(false), toml::Value::as_bool)
+        .ok_or("status_file.enabled must be a boolean")?;
+    let directory = table
+        .get("directory")
+        .map_or(Some(""), toml::Value::as_str)
+        .ok_or("status_file.directory must be a string")?;
+    if !enabled {
+        return Ok(None);
+    }
+    if directory.trim().is_empty() || directory.contains('\0') {
+        return Err("A valid status_file.directory is required when enabled");
+    }
+    Ok(Some(PathBuf::from(directory).join("status.json")))
+}
+
 fn field_list(value: Option<&toml::Value>) -> Result<BTreeSet<String>, &'static str> {
     let mut fields = BTreeSet::new();
     if let Some(value) = value {
@@ -258,6 +288,7 @@ pub(super) fn parse_with_transport(source: &str, insecure: bool) -> Result<Confi
     }
     Ok(Config {
         sample_debug: false,
+        status_file: status_file(table.get("status_file"))?,
         interval,
         boards,
         network: super::network::parse(table.get("network"))?,
@@ -278,6 +309,8 @@ mod tests {
         assert_eq!(board.endpoint.timeout, 30);
         assert_eq!(board.report_interval.get(), 300);
         assert!(board.policy.allows("cpu.used_pct"));
+        assert!(board.policy.allows("os.family"));
+        assert!(!board.policy.allows("agent.interval_s"));
         assert!(!board.policy.allows("system.hostname"));
     }
 

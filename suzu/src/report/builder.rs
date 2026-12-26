@@ -15,21 +15,14 @@ pub(crate) fn report_fields(policy: &Policy, interval: NonZeroU64, snapshot: &Sn
         .map(|(&key, value)| (key, Arc::clone(value)))
         .collect();
 
-    if policy.share_empty_swap()
-        && snapshot
-            .fields()
-            .get("swap.total_bytes")
-            .is_some_and(|v| v.as_ref() == "0")
-    {
-        fields.insert("swap.total_bytes", "0".into());
-    }
-
     // 同一台设备可以有多个汇报周期，该值只属于当前目标。
     if policy.allows("agent.interval_s")
         && let Some(seconds) = count(interval.get())
     {
         fields.insert("agent.interval_s", seconds.into());
     }
+    // 只根据即将发送的字段屏蔽冗余项，不能使用未授权的本地读数。
+    super::suppression::suppress_redundant_fields(&mut fields);
     fields
 }
 
@@ -39,21 +32,63 @@ mod tests {
     use crate::report::Template;
 
     #[test]
-    fn default_only_shares_zero_swap_when_not_excluded() {
+    fn default_requires_explicit_grant_for_any_swap_capacity() {
         let mut snapshot = Snapshot::default();
         let key = "swap.total_bytes";
         let policy = Policy::new(Template::Default, Default::default(), Default::default());
-        let excluded = Policy::new(
+        let granted = Policy::new(
             Template::Default,
-            Default::default(),
             [key.to_owned()].into(),
+            Default::default(),
         );
         for value in ["0", "1024"] {
             snapshot.field(key, Some(value.into()));
             let fields = report_fields(&policy, NonZeroU64::MIN, &snapshot);
-            assert_eq!(fields.contains_key(key), value == "0");
-            assert!(!report_fields(&excluded, NonZeroU64::MIN, &snapshot).contains_key(key));
+            assert!(!fields.contains_key(key));
+            assert_eq!(
+                &*report_fields(&granted, NonZeroU64::MIN, &snapshot)[key],
+                value
+            );
         }
+    }
+
+    #[test]
+    fn suppression_uses_only_available_authorized_values_per_target() {
+        let mut snapshot = Snapshot::default();
+        snapshot.field("mem.used_pct", Some("37.5".into()));
+        snapshot.field("mem.total_bytes", Some("8".into()));
+        snapshot.field("disk.inode_used_pct", Some("20".into()));
+        let both = Policy::new(
+            Template::None,
+            [
+                "mem.used_pct".into(),
+                "mem.total_bytes".into(),
+                "mem.used_bytes".into(),
+            ]
+            .into(),
+            Default::default(),
+        );
+        let excluded = Policy::new(
+            Template::All,
+            Default::default(),
+            ["mem.used_bytes".into()].into(),
+        );
+        let interval = NonZeroU64::MIN;
+        assert!(report_fields(&both, interval, &snapshot).contains_key("mem.used_pct"));
+
+        snapshot.field("mem.used_bytes", Some("3".into()));
+        let selected = report_fields(&both, interval, &snapshot);
+        assert_eq!(
+            selected,
+            Fields::from([
+                ("mem.total_bytes", "8".into()),
+                ("mem.used_bytes", "3".into()),
+            ])
+        );
+        let partial = report_fields(&excluded, interval, &snapshot);
+        assert_eq!(&*partial["mem.used_pct"], "37.5");
+        assert!(!partial.contains_key("mem.used_bytes"));
+        assert_eq!(&*partial["disk.inode_used_pct"], "20");
     }
 
     #[test]
@@ -72,13 +107,13 @@ mod tests {
         let interval = NonZeroU64::new(90).unwrap();
         assert!(report_fields(&none, interval, &snapshot).is_empty());
         let full = report_fields(&all, interval, &snapshot);
-        assert!(!full.contains_key("system.hostname"));
+        assert_eq!(&*full["system.hostname"], "test-host");
         assert_eq!(&*full["cpu.used_pct"], "0");
         assert_eq!(&*full["agent.interval_s"], "90");
         let selected = report_fields(&custom, NonZeroU64::new(300).unwrap(), &snapshot);
         assert_eq!(&*selected["agent.interval_s"], "300");
         assert!(!selected.contains_key("cpu.used_pct"));
-        assert!(!selected.contains_key("os.family"));
+        assert_eq!(&*selected["os.family"], "linux");
         assert!(Arc::ptr_eq(
             &selected["system.hostname"],
             &snapshot.fields()["system.hostname"]

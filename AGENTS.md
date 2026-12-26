@@ -18,12 +18,12 @@
 |---|---|---|
 | 仓库根目录 | 项目说明、协作规范和开发记录 | [README.md](README.md)、[日志脚本](llm_log.py)、[开发日志](llm_log.txt) |
 | [suzu/](suzu/) | Rust 2024 探针，负责采样、签名、上报与重试 | [项目结构设计](suzu/docs/architecture.md)、[首版探针参数](suzu/docs/probe.md)、[配置草案](suzu/docs/config.md)、[程序入口](suzu/src/main.rs)、[调试输出](suzu/src/console.rs)、[配置加载](suzu/src/config/mod.rs)、[依赖和包配置](suzu/Cargo.toml) |
-| [suzu/src/probe/](suzu/src/probe/) | 按类别全量采集本机信息，维护差分基线并构造快照 | [采集入口](suzu/src/probe/mod.rs)、[磁盘](suzu/src/probe/disk/mod.rs)、[网络](suzu/src/probe/network/mod.rs)、[采集口径](suzu/docs/probe.md) |
+| [suzu/src/probe/](suzu/src/probe/) | 按类别全量采集本机信息，维护差分基线并构造快照 | [采集入口](suzu/src/probe/mod.rs)、[状态文件](suzu/src/probe/status.rs)、[磁盘](suzu/src/probe/disk/mod.rs)、[网络](suzu/src/probe/network/mod.rs)、[采集口径](suzu/docs/probe.md) |
 | [suzu/src/data/](suzu/src/data/) | 探针数据模型、字段值校验和进程内快照存储 | [模块入口](suzu/src/data/mod.rs)、[快照模型](suzu/src/data/snapshot.rs)、[网卡选择与累计计数](suzu/src/data/network.rs)、[读写锁与存储](suzu/src/data/store.rs)、[字段值](suzu/src/data/value.rs) |
 | [suzu/src/config/](suzu/src/config/) | 解析参数、选择配置路径、校验 TOML | [命令行](suzu/src/config/cli.rs)、[路径](suzu/src/config/path.rs)、[设置](suzu/src/config/settings.rs)、[网络采集配置](suzu/src/config/network.rs) |
 | [suzu/src/controller/](suzu/src/controller/) | 常驻循环、采样协调、每个 Board 的汇报时钟和异步投递 | [主循环](suzu/src/controller/runtime.rs)、[时钟](suzu/src/controller/schedule.rs)、[采样](suzu/src/controller/sampling.rs)、[目标控制器](suzu/src/controller/board.rs)、[投递与重试](suzu/src/controller/worker.rs) |
 | [suzu/src/protocol.rs](suzu/src/protocol.rs)、[suzu/src/transport.rs](suzu/src/transport.rs) | 上报编码、签名与 ACK 验证，WebSocket 心跳和 POST 传输 | [传输规范](protocol/transport.md)、[Report 封装](protocol/report.md) |
-| [suzu/src/report/](suzu/src/report/) | 按 Board 的权限筛选待上报字段，补充目标专属值 | [权限策略](suzu/src/report/policy.rs)、[字段组装](suzu/src/report/builder.rs) |
+| [suzu/src/report/](suzu/src/report/) | 按 Board 的权限筛选待上报字段，补充目标专属值 | [权限策略](suzu/src/report/policy.rs)、[字段组装](suzu/src/report/builder.rs)、[上位屏蔽表](suzu/src/report/suppression.rs) |
 | [kagami/](kagami/) | SvelteKit 面板与 Workers 部署单元 | [本地开发与部署](kagami/README.md)、[pnpm 脚本](kagami/package.json)、[适配器](kagami/svelte.config.js)、[Wrangler 配置](kagami/wrangler.jsonc) |
 | [kagami/docs/](kagami/docs/) | 面板架构与实施计划 | [数据接收与分析核心](kagami/docs/ingestion.md)、[D1 数据库字段规范](kagami/docs/database.md) |
 | [kagami/src/routes/](kagami/src/routes/) | 页面、路由和请求处理 | [页面布局](kagami/src/routes/+layout.svelte)、[首页](kagami/src/routes/+page.svelte)、[服务端加载示例](kagami/src/routes/+page.server.ts) |

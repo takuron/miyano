@@ -2,7 +2,7 @@
 
 [配置](config.md) · [采集口径](probe.md) · [通信协议](../../protocol/README.md)
 
-**当前进度。** 已按下文划分配置、控制器、数据模型、采集和字段组装模块。本地时钟驱动全量动态采样，目标时钟只读最新快照。已实现协议编解码、连接管理及网络上报。状态文件读取和区间流量汇报仍待实现。
+**当前进度。** 已按下文划分配置、控制器、数据模型、采集和字段组装模块。本地时钟驱动全量动态采样，目标时钟只读最新快照。已实现协议编解码、连接管理及网络上报。已支持按本地采样周期读取状态文件，区间流量汇报仍待实现。
 
 ## 1. 职责划分
 
@@ -36,11 +36,10 @@ suzu/
 │   │   ├── network.rs           网卡选择和私网地址校验
 │   │   └── settings.rs          TOML 解析、校验和运行设置
 │   ├── data/
-│   │   ├── snapshot.rs          Snapshot、Fields 和观测时间
+│   │   ├── snapshot.rs          Snapshot、Fields 和设备声明状态 Status
 │   │   ├── store.rs             SnapshotStore 与进程内读写锁
 │   │   ├── network.rs           网卡范围和内部累计读数
-│   │   ├── value.rs             文本、计数等通用值约束
-│   │   └── status.rs            设备声明状态与可选消息
+│   │   └── value.rs             文本、计数等通用值约束
 │   ├── probe/
 │   │   ├── os.rs                系统与内核
 │   │   ├── host.rs              主机身份与运行时间
@@ -62,7 +61,8 @@ suzu/
 │   │   ├── board.rs             单个 Board 的连接和投递状态机
 │   │   └── retry.rs             尝试预算、退避与冷却计算
 │   ├── report/
-│   │   ├── policy.rs            权限模板、白名单、黑名单
+│   │   ├── policy.rs            字段分级表、权限模板、白名单、黑名单
+│   │   ├── suppression.rs       上位屏蔽表与冗余百分比筛选
 │   │   └── builder.rs           构造目标专属 Report
 │   ├── protocol/
 │   │   ├── payload.rs           Report JSON 编码与 ACK 载荷解析
@@ -109,7 +109,7 @@ flowchart LR
 | 本地采样时间 `agent.sampled_at` | 采样控制器 | 随本机快照发布，供目标按权限选用。速率计算另用单调时钟 |
 | 汇报时间 `reported_at` | 对应 Board 控制器 | 生成新报告时确定，匹配 ACK、去重和汇报间隔只用汇报时间。重试只更新包头签发时间和标签 |
 | 最新完整本机快照 | 采样任务写，连接任务读 | 快照只保存本机数据。凭证、连接和重试状态留在目标任务内 |
-| 设备声明状态和消息 | 本轮汇报的准备逻辑 | 同刻只读一次状态文件，保持 8 正常、4 降级、0 离线。消息按目标筛选 |
+| 设备声明状态和消息 | 采样控制器 | 每次采样先[校验状态文件版本并读取声明](../src/probe/status.rs)，不可读时跳过采样并暂停生成新报告。消息按目标筛选 |
 | 汇报周期、业务 RTT、心跳 RTT | 对应 Board 控制器 | `agent.interval_s`、`response_ms`、`agent.heartbeat_rtt_ms` 不写回公共快照 |
 | 流量起点和汇报时读取的计数 | 对应 Board 控制器 | 每目标独立保存，只推进到已确认报告的汇报时间及对应缓存读数。见第 6 节 |
 | 在途包、最新待发包、ACK 期限、重试与冷却 | 对应 Board 控制器 | 每目标最多一份在途和一份最新待发。重试保留原始 JSON，每次重新签发 |
@@ -129,11 +129,11 @@ flowchart LR
 | [controller/board.rs](../src/controller/board.rs) | 每个目标独立维护汇报时钟和最新筛选结果，新一轮覆盖旧结果，不排队 |
 | [controller/worker.rs](../src/controller/worker.rs) | 每个目标用独立任务处理在途报告、确认期限、重试、降级和重连 |
 | [protocol.rs](../src/protocol.rs)、[transport.rs](../src/transport.rs) | v1 编码、签名、ACK 验证、WSS 心跳和 POST 请求 |
-| [report](../src/report/mod.rs) | [权限策略](../src/report/policy.rs)决定哪些字段可发，[组装器](../src/report/builder.rs)按策略选取字段并补充本目标的汇报周期。只依赖数据模型与传入的策略，不依赖 TOML 或网络 |
+| [report](../src/report/mod.rs) | [权限策略](../src/report/policy.rs)决定哪些字段可发，[组装器](../src/report/builder.rs)按策略选取字段并补充本目标的汇报周期，最后按[上位屏蔽表](../src/report/suppression.rs)省略冗余使用率。只依赖数据模型与传入的策略，不依赖 TOML 或网络 |
 
 `Sampling::tick` 是唯一写入入口。`Sampler` 首轮缓存静态字段，每轮以此构造新快照，动态项读取失败时不会沿用旧值。`prepare_due` 只持有存储的读取入口，同一轮到期的目标共享一次 `latest()` 返回的引用。主线程负责采样和字段筛选，网络任务共用一个 Tokio 工作线程。采集耗时会推迟同轮字段准备。
 
-汇报任务从 `watch` 通道取得该目标的最新授权字段。每次投递只保留一份在途报告，重签时复用原始 JSON。默认权限允许单独声明 Swap 容量为零，黑名单优先。重启等待和区间流量仍待实现。
+汇报任务从 `watch` 通道取得该目标的最新授权字段。每次投递只保留一份在途报告，重签时复用原始 JSON。默认模板允许所有可用的 L0 字段，黑名单优先。重启等待和区间流量仍待实现。
 
 目录迁移未改变配置文件格式或线上 v1 报文。代码验证使用 `cargo fmt --check`、`cargo clippy --all-targets` 和 `cargo test`。
 

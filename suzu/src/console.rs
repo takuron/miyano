@@ -22,6 +22,7 @@ pub(crate) fn write_snapshot(
         elapsed.as_secs(),
         snapshot.fields().len()
     )?;
+    writeln!(out, "status = {}", snapshot.status as u8)?;
     for (&key, value) in snapshot.fields() {
         writeln!(out, "{key} = {value}")?;
     }

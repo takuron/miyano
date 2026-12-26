@@ -7,10 +7,29 @@ use super::{Traffic, valid_text};
 // // 本地快照与过滤后的上报数据使用的指标键和共享字符串值。
 pub(crate) type Fields = BTreeMap<&'static str, Arc<str>>;
 
+/// Device declaration independent of connectivity and metric permissions.
+// // 设备的声明状态，独立于连接状态和指标权限。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Status {
+    /// Declared offline, with reporting still active.
+    // // 声明离线，继续汇报。
+    Offline = 0,
+    /// Degraded service.
+    // // 服务降级。
+    Degraded = 4,
+    /// Normal service when no status file is configured.
+    // // 服务正常，未配置状态文件时的默认值。
+    #[default]
+    Normal = 8,
+}
+
 /// Complete local observations, independent of Board configuration.
 // // 与 Board 配置无关的完整本机观测结果。
 #[derive(Clone, Default)]
 pub(crate) struct Snapshot {
+    /// Required top-level status for every target.
+    // // 各目标必带的顶层声明状态。
+    pub(crate) status: Status,
     fields: Fields,
     /// Raw local network totals kept separate from filtered metrics.
     // // 与可筛选指标分开存放的本地网络原始累计量。

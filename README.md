@@ -23,9 +23,17 @@ miyano 是一套服务器探针与监控面板。探针已实现启动信息缓�
 cargo run --manifest-path suzu/Cargo.toml -- --config suzu/docs/config.example.toml
 ```
 
-启动时缓存静态信息，每轮尝试读取全部已实现的动态指标。即使没有配置 Board 或权限为 `none`，也会生成一份完整的[进程内快照](suzu/src/data/snapshot.rs)。各 Board 的权限只控制发送内容，主机名仍需逐项授权才能上报。
+启动时缓存静态信息，每轮尝试读取全部已实现的动态指标。即使没有配置 Board 或权限为 `none`，也会生成一份完整的[进程内快照](suzu/src/data/snapshot.rs)。各 Board 的权限只控制发送内容。
 
-[主循环](suzu/src/controller/runtime.rs)启动即触发一次，之后休眠到最近一次采样或汇报到期。本地周期由 `sample_interval_secs` 控制（默认 10 秒），各 Board 另按自己的 `report_interval_secs` 读取最新快照，不会触发额外采集。CPU 使用率、IO 和网络速率等差分指标从第二次有效观测开始提供。当前固定声明正常状态 8，尚未读取状态 JSON。
+**升级前请检查 `permissions = "all"`。** 该模板现在授权全部可用字段，包括主机名、私网地址和状态公告。若不希望目标收到主机名和私网地址，请设置 `blacklist = ["system.hostname", "network.private_ip"]`。若允许发送，必须确保面板不会公开这些 L2 信息。
+
+省略 `permissions` 或设为 `"default"` 时，默认发送所有可用的 L0 字段。升级后会多发系统家族、CPU 架构、探针自检结果和 inode 使用率，并停止默认发送 Swap 总量零值。配置格式和 v1 协议不变。需要限制共享范围时，见[权限配置与升级说明](suzu/docs/config.md#3-每个-board-能看到什么)。
+
+各目标实际发送内存、磁盘空间或 Swap 的总量、已用量、可用量中任意两项时，Suzu 会自动省略该资源的使用率，Board 按容量计算。总量为零时按不可用处理。此规则无需配置，直接读取原始报告的程序可按[容量判定规则](protocol/fields.md#5-容量和使用率的判定)计算使用率。
+
+[主循环](suzu/src/controller/runtime.rs)启动即触发一次，之后休眠到最近一次采样或汇报到期。本地周期由 `sample_interval_secs` 控制（默认 10 秒），各 Board 另按自己的 `report_interval_secs` 读取最新快照，不会触发额外采集。CPU 使用率、IO 和网络速率等差分指标从第二次有效观测开始提供。未启用状态文件时声明正常状态 8。
+
+启用 [状态文件](suzu/docs/config.md#4-服务器状态文件)后，每轮本地采样读取一次 `status.json`。旧文件需补上整数版本号，如 `{"version":1,"status":4,"message":"维护中"}`。文件内容非法时声明降级，文件缺失或不可读时跳过本轮采集。`message` 属于 L1，默认模板需要在 `whitelist` 中添加它。
 
 要启用汇报，请复制[配置模板](suzu/docs/config.example.toml)，取消顶层 `device_uuid` 的注释并填写登记值。每个 `[[boards]]` 只需填写 `base_url` 和 `psk_base64`，其余选项可省略，见[最小配置](suzu/docs/config.md#2-单个和多个-board)。旧版只配权限的目标需补齐凭证或移除。每个 Board 有独立异步任务，所有目标共用一个网络工作线程。默认 `use_websocket = true`，WSS 建连遇到可重试错误时立即尝试 HTTPS POST。设为 `false` 时只发 POST。收到验签通过且匹配的确认后不再重发。
 

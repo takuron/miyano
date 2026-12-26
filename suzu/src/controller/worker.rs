@@ -1,6 +1,6 @@
 use crate::{
     config::Endpoint,
-    data::Fields,
+    data::{Fields, Status},
     protocol::{Report, now},
     transport::{self, Failure, Socket},
 };
@@ -10,7 +10,7 @@ use tokio::{
     time::{Instant, sleep_until, timeout},
 };
 
-type Input = watch::Receiver<Option<(u64, Fields)>>;
+type Input = watch::Receiver<Option<(u64, Status, Fields)>>;
 
 #[derive(Default)]
 struct Backoff {
@@ -314,8 +314,8 @@ pub(super) async fn run(board: usize, endpoint: Endpoint, mut rx: Input) -> Resu
             changed = rx.changed() => {
                 if changed.is_err() { return Ok(()); }
                 let latest = rx.borrow_and_update().clone();
-                if let Some((at, fields)) = latest {
-                    let Some(report) = Report::encode(at, &fields) else {
+                if let Some((at, status, fields)) = latest {
+                    let Some(report) = Report::encode(at, status, &fields) else {
                         state.finish_unconfirmed();
                         eprintln!("Board {board}: Report too large or invalid.");
                         continue;
@@ -387,7 +387,7 @@ pub(super) async fn run(board: usize, endpoint: Endpoint, mut rx: Input) -> Resu
 mod tests {
     use super::*;
     fn sample(at: u64) -> Report {
-        Report::encode(at, &Default::default()).unwrap()
+        Report::encode(at, Status::Normal, &Default::default()).unwrap()
     }
 
     #[tokio::test(start_paused = true)]
