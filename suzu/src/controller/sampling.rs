@@ -14,6 +14,12 @@ pub(super) struct Sampling {
 }
 
 impl Sampling {
+    /// Returns the next observation deadline relative to startup.
+    // // 返回相对启动时刻的下一次采样期限。
+    pub(super) fn next(&self) -> Duration {
+        self.schedule.next()
+    }
+
     /// Sets up the local clock and sampling state without doing any I/O.
     // // 初始化本地时钟和采集状态，首次到期时再读取指标。
     pub(super) fn new(

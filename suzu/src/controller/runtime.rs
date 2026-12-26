@@ -1,29 +1,34 @@
 use super::board::BoardController;
 use super::sampling::Sampling;
-use super::schedule::until_next_tick;
 use crate::config::Config;
 use crate::console;
 use crate::data::SnapshotStore;
 use std::io;
 use std::sync::Arc;
-use std::thread;
 use std::time::{Duration, Instant};
 
 /// Runs the monotonic sampling and per-target preparation loop.
 ///
 /// # Errors
-/// Returns a write error if the requested console output fails.
+/// Returns network runtime startup or console output errors.
 // // 运行使用单调时钟的常驻采样和分目标字段准备循环。
 // //
 // // # 错误
-// // 启用调试输出后，写入失败时返回对应错误。
+// // 返回网络运行时启动或终端输出错误。
 pub(crate) fn run(config: Config, store: Arc<SnapshotStore>, started: Instant) -> io::Result<()> {
     let mut sampling = Sampling::new(config.interval, config.network, Arc::clone(&store), started);
-    let mut boards: Vec<_> = config
-        .boards
-        .into_iter()
-        .map(BoardController::new)
-        .collect();
+    // 采样留在主线程，所有目标共用一个异步网络线程。纯采集模式不启动运行时。
+    let mut boards = Vec::new();
+    let runtime;
+    if !config.boards.is_empty() {
+        runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()?;
+        for (i, settings) in config.boards.into_iter().enumerate() {
+            boards.push(BoardController::start(settings, &runtime, i + 1));
+        }
+    }
     let start = Instant::now();
     loop {
         let elapsed = start.elapsed();
@@ -32,18 +37,23 @@ pub(crate) fn run(config: Config, store: Arc<SnapshotStore>, started: Instant) -
             let snapshot = store.latest();
             console::write_snapshot(io::stdout().lock(), elapsed, &snapshot)?;
         }
-        prepare_due(elapsed, &mut boards, &store);
+        let at = crate::protocol::now();
+        prepare_due(elapsed, at, &mut boards, &store);
+        let next = boards
+            .iter()
+            .map(|b| b.next(elapsed, at))
+            .fold(sampling.next(), Duration::min);
         // 工作结束后重新读钟，避免累积处理耗时。
-        thread::sleep(until_next_tick(start.elapsed()));
+        std::thread::sleep(next.saturating_sub(start.elapsed()));
     }
 }
 
-fn prepare_due(elapsed: Duration, boards: &mut [BoardController], store: &SnapshotStore) {
+fn prepare_due(elapsed: Duration, at: u64, boards: &mut [BoardController], store: &SnapshotStore) {
     // 汇报时钟只读缓存，同刻到期的目标共用同一版本。
     let mut snapshot = None;
     for board in boards {
-        if board.due(elapsed) {
-            board.prepare(snapshot.get_or_insert_with(|| store.latest()));
+        if board.due(elapsed, at) {
+            board.prepare(snapshot.get_or_insert_with(|| store.latest()), at);
         }
     }
 }
@@ -52,15 +62,28 @@ fn prepare_due(elapsed: Duration, boards: &mut [BoardController], store: &Snapsh
 mod tests {
     use super::super::schedule::Schedule;
     use super::*;
-    use crate::config::BoardSettings;
+
     use crate::report::{Policy, Template};
     use std::num::NonZeroU64;
 
     fn target(seconds: u64, key: &str) -> BoardController {
-        BoardController::new(BoardSettings {
-            report_interval: NonZeroU64::new(seconds).unwrap(),
-            policy: Policy::new(Template::None, [key.into()].into(), Default::default()),
-        })
+        BoardController::test_clock(
+            NonZeroU64::new(seconds).unwrap(),
+            Policy::new(Template::None, [key.into()].into(), Default::default()),
+        )
+    }
+
+    #[test]
+    fn a_short_wall_clock_interval_delays_but_does_not_skip_a_period() {
+        let mut board = target(60, "agent.sampled_at");
+        assert!(board.due(Duration::ZERO, 100));
+        board.prepare(&Default::default(), 100);
+        assert!(!board.due(Duration::from_secs(60), 159));
+        assert_eq!(
+            board.next(Duration::from_secs(60), 159),
+            Duration::from_secs(61)
+        );
+        assert!(board.due(Duration::from_secs(61), 160));
     }
 
     #[test]
@@ -78,7 +101,7 @@ mod tests {
                 snapshot.field("agent.sampled_at", Some(sec.to_string()));
                 store.publish(snapshot);
             }
-            prepare_due(elapsed, &mut boards, &store);
+            prepare_due(elapsed, 100 + sec, &mut boards, &store);
             for (board, period) in boards.iter().zip([60, 90]) {
                 let expected = sec / period * period / 7 * 7;
                 assert_eq!(

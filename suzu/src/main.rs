@@ -3,7 +3,9 @@ mod console;
 mod controller;
 mod data;
 mod probe;
+mod protocol;
 mod report;
+mod transport;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -22,10 +24,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!(
-                "miyanosuzu: Failed to write sample output: {}",
-                error.kind()
-            );
+            eprintln!("miyanosuzu: Controller error: {}", error.kind());
             ExitCode::FAILURE
         }
     }

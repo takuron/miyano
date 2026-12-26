@@ -39,6 +39,12 @@ impl Policy {
         }
     }
 
+    /// Allows the default zero-capacity signal without revealing nonzero capacity.
+    // // 默认允许声明容量为零，不披露非零容量。
+    pub(super) fn share_empty_swap(&self) -> bool {
+        matches!(self.template, Template::Default) && !self.blacklist.contains("swap.total_bytes")
+    }
+
     /// Checks whether this Board may receive a locally supported field.
     // // 判断该 Board 能否接收本地支持的字段。
     pub(crate) fn allows(&self, key: &str) -> bool {

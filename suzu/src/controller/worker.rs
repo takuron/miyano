@@ -1,0 +1,545 @@
+use crate::{
+    config::Endpoint,
+    data::Fields,
+    protocol::{Report, now},
+    transport::{self, Failure, Socket},
+};
+use std::{future::pending, time::Duration};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep_until, timeout},
+};
+
+type Input = watch::Receiver<Option<(u64, Fields)>>;
+
+#[derive(Default)]
+struct Backoff {
+    level: u8,
+    deadline: Option<Instant>,
+}
+
+impl Backoff {
+    fn schedule(&mut self) {
+        self.level = (self.level + 1).min(16);
+        self.deadline = Some(self.next_deadline());
+    }
+
+    fn next_deadline(&self) -> Instant {
+        // 级别从 1 开始。恢复后若减至 0，立即允许重连。
+        let ceiling = match self.level {
+            0 => 0,
+            level => 5_000u64 << (level - 1),
+        };
+        let millis = rand::random_range(ceiling * 4 / 5..=ceiling);
+        Instant::now() + Duration::from_millis(millis)
+    }
+
+    fn ease(&mut self) {
+        // 原定拨号可能更早，减轻惩罚不能推迟它，也不能为仅 POST 模式创建拨号任务。
+        self.level /= 2;
+        self.deadline = self.deadline.map(|old| old.min(self.next_deadline()));
+    }
+
+    async fn wait(&self, cooldown: Instant) {
+        match self.deadline {
+            Some(at) => sleep_until(at.max(cooldown)).await,
+            None => pending().await,
+        }
+    }
+}
+
+struct Attempt {
+    report: Report,
+    sent: u32,
+    due: Instant,
+}
+
+impl Attempt {
+    fn new(report: Report) -> Self {
+        Self {
+            report,
+            sent: 0,
+            due: Instant::now(),
+        }
+    }
+
+    fn begin(&mut self, limit: Duration) {
+        self.sent += 1;
+        // 从实际发送时刻计算，第二、三次分别等待 A、2A。
+        self.due = Instant::now() + limit * self.sent.min(2);
+    }
+}
+
+struct Delivery {
+    active: Option<Attempt>,
+    cooldown: Instant,
+    use_post: bool,
+    timeouts: u8,
+    missed_reports: u8,
+}
+
+impl Delivery {
+    const OFFLINE_THRESHOLD: u8 = 3;
+
+    fn new() -> Self {
+        Self {
+            active: None,
+            cooldown: Instant::now(),
+            use_post: false,
+            timeouts: 0,
+            missed_reports: 0,
+        }
+    }
+
+    fn finish_unconfirmed(&mut self) {
+        // 一份报告不论重传几次只结算一次。未开始投递的报告不计入通信故障。
+        if self.active.take().is_some_and(|a| a.sent > 0) {
+            self.missed_reports = (self.missed_reports + 1).min(Self::OFFLINE_THRESHOLD);
+        }
+    }
+
+    fn replace(&mut self, report: Report, websocket: bool) {
+        self.finish_unconfirmed();
+        self.active = Some(Attempt::new(report));
+        self.use_post = !websocket;
+    }
+
+    fn confirm(&mut self, at: u64, via_ws: bool, reconnect: &mut Backoff) {
+        // 仅接受已实际发送且仍在等待确认的报告，迟到的旧 ACK 不改变当前状态。
+        if !self
+            .active
+            .as_ref()
+            .is_some_and(|a| a.sent > 0 && a.report.at == at)
+        {
+            return;
+        }
+        if via_ws {
+            *reconnect = Backoff::default();
+        } else if self.missed_reports >= Self::OFFLINE_THRESHOLD {
+            reconnect.ease();
+        }
+        self.missed_reports = 0;
+        self.active = None;
+        self.timeouts = 0;
+    }
+
+    fn retry(&mut self) {
+        if self.active.as_ref().is_some_and(|a| a.sent >= 3) {
+            eprintln!("Report failed after three attempts");
+            self.finish_unconfirmed();
+        }
+    }
+
+    async fn wait(&self) {
+        match &self.active {
+            Some(a) => sleep_until(a.due.max(self.cooldown)).await,
+            None => pending().await,
+        }
+    }
+}
+
+async fn receive(socket: &mut Option<Socket>, endpoint: &Endpoint) -> Result<u64, Failure> {
+    match socket {
+        Some(ws) => ws.receive(endpoint).await,
+        None => pending().await,
+    }
+}
+
+struct Channel {
+    client: reqwest::Client,
+    socket: Option<Socket>,
+    endpoint: Endpoint,
+    limit: Duration,
+    reconnect: Backoff,
+}
+
+impl Channel {
+    async fn connect(&mut self) -> Result<(), Failure> {
+        let socket = timeout(
+            Duration::from_secs(15),
+            Socket::connect(&self.client, &self.endpoint),
+        )
+        .await
+        .map_err(|_| Failure::Retry)??;
+        self.socket = Some(socket);
+        self.reconnect.deadline = None;
+        Ok(())
+    }
+
+    async fn send(&mut self, report: &Report, packet: Vec<u8>) -> Result<u64, Failure> {
+        if let Some(ws) = self.socket.as_mut() {
+            ws.send(packet).await?;
+            loop {
+                let echoed = ws.receive(&self.endpoint).await?;
+                if echoed == report.at {
+                    return Ok(echoed);
+                }
+            }
+        }
+        transport::post(&self.client, &self.endpoint, packet).await
+    }
+
+    async fn deliver(&mut self, state: &mut Delivery, rx: &Input) -> Result<Option<u64>, Failure> {
+        if !state.use_post && self.socket.is_none() && self.reconnect.deadline.is_none() {
+            match self.connect().await {
+                Ok(()) => state.timeouts = 0,
+                Err(err) if err != Failure::Retry => return Err(err),
+                Err(_) => {
+                    // 握手失败不消耗业务重试次数，本轮直接尝试 POST。
+                    eprintln!("WebSocket unavailable, trying POST");
+                    state.use_post = true;
+                    self.reconnect.schedule();
+                }
+            }
+        }
+        // 拨号期间可能已有更新的快照，尚未开始的投递可以被替换。
+        if rx.has_changed().unwrap_or(true) {
+            return Ok(None);
+        }
+        let Some(attempt) = state.active.as_mut() else {
+            return Ok(None);
+        };
+        let Some(packet) = attempt.report.packet(&self.endpoint, now()) else {
+            eprintln!("Cannot sign report: check system clock");
+            return Err(Failure::Drop);
+        };
+        attempt.begin(self.limit);
+        let response = timeout(self.limit, self.send(&attempt.report, packet)).await;
+        match response {
+            Ok(Ok(at)) if at != attempt.report.at => Err(Failure::Retry),
+            Ok(response) => response.map(Some),
+            Err(_) => {
+                if self.socket.is_some() {
+                    state.timeouts += 1;
+                    if state.timeouts >= 2 {
+                        self.socket = None;
+                        state.use_post = true;
+                        self.reconnect.schedule();
+                    }
+                }
+                state.retry();
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// Drives one Board until shutdown or an unrecoverable configuration error.
+// // 驱动单个目标，直到关闭或遇到不可恢复的配置错误。
+pub(super) async fn run(endpoint: Endpoint, mut rx: Input) -> Result<(), ()> {
+    // 升级失败的连接可能正在关闭，POST 必须新建连接。
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .http1_only()
+        .pool_max_idle_per_host(0)
+        .https_only(!endpoint.insecure)
+        .danger_accept_invalid_certs(endpoint.insecure)
+        .build()
+        .map_err(|_| ())?;
+    let limit = Duration::from_secs(endpoint.timeout);
+    let mut channel = Channel {
+        client,
+        endpoint,
+        limit,
+        socket: None,
+        reconnect: Backoff::default(),
+    };
+    let mut state = Delivery::new();
+    loop {
+        // 空闲或等待重试期间继续保活，迟到的有效确认可以取消重发。
+        let result = tokio::select! {
+            biased;
+            changed = rx.changed() => {
+                if changed.is_err() { return Ok(()); }
+                let latest = rx.borrow_and_update().clone();
+                if let Some((at, fields)) = latest {
+                    let Some(report) = Report::encode(at, &fields) else {
+                        state.finish_unconfirmed();
+                        eprintln!("Report too large or invalid");
+                        continue;
+                    };
+                    state.replace(report, channel.endpoint.websocket);
+                }
+                continue;
+            }
+            response = receive(&mut channel.socket, &channel.endpoint) => response.map(Some),
+            _ = state.wait() => channel.deliver(&mut state, &rx).await,
+            _ = channel.reconnect.wait(state.cooldown) => {
+                // 后台重连不重新提交已确认的报告，新报告到达时优先处理。
+                tokio::select! {
+                    changed = rx.changed() => {
+                        if changed.is_err() { return Ok(()); }
+                        rx.mark_changed();
+                        continue;
+                    }
+                    _ = state.wait() => continue,
+                    result = channel.connect() => match result {
+                        Ok(()) => { state.timeouts = 0; continue; }
+                        Err(Failure::Retry) => { channel.reconnect.schedule(); continue; }
+                        Err(err) => Err(err),
+                    }
+                }
+            }
+        };
+        let failure = match result {
+            Ok(Some(at)) => {
+                state.confirm(at, channel.socket.is_some(), &mut channel.reconnect);
+                continue;
+            }
+            Ok(None) => continue,
+            Err(failure) => failure,
+        };
+        if channel.socket.take().is_some() && failure == Failure::Retry {
+            channel.reconnect.schedule();
+        }
+        match failure {
+            Failure::Stop => {
+                return Err(());
+            }
+            Failure::Cooldown(delay) => {
+                let Some(until) = Instant::now().checked_add(delay) else {
+                    eprintln!("Reporting stopped: invalid cooldown");
+                    return Err(());
+                };
+                state.cooldown = until;
+                state.active = None;
+            }
+            Failure::Retry => state.retry(),
+            Failure::Invalid => {
+                eprintln!("Invalid acknowledgement");
+                state.finish_unconfirmed();
+            }
+            Failure::Drop => {
+                eprintln!("Report dropped");
+                state.active = None;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample(at: u64) -> Report {
+        Report::encode(at, &Default::default()).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reconnect_caps_at_level_sixteen_without_delaying_post() {
+        let mut backoff = Backoff::default();
+        let start = Instant::now();
+        for failure in 1..=20 {
+            backoff.schedule();
+            let ceiling = Duration::from_secs(5u64 << (failure.min(16) - 1));
+            let delay = backoff.deadline.unwrap() - start;
+            assert!((ceiling * 4 / 5..=ceiling).contains(&delay));
+        }
+        let deadline = backoff.deadline.unwrap();
+        let mut state = Delivery::new();
+        // WSS 等待恢复期间，新的报告仍能按原周期投递并确认。
+        for at in [300, 600] {
+            sleep_until(start + Duration::from_secs(at)).await;
+            state.replace(sample(at), true);
+            tokio::select! {
+                _ = backoff.wait(start) => panic!("Unexpected early reconnect"),
+                _ = state.wait() => {}
+            }
+            begin(&mut state);
+            state.confirm(at, false, &mut backoff);
+            assert_eq!(backoff.deadline, Some(deadline));
+            assert_eq!(Instant::now(), start + Duration::from_secs(at));
+            assert!(state.active.is_none());
+        }
+        backoff.wait(start).await;
+        assert_eq!(Instant::now(), deadline);
+    }
+
+    fn begin(state: &mut Delivery) {
+        state
+            .active
+            .as_mut()
+            .unwrap()
+            .begin(Duration::from_secs(30));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn three_reports_not_three_attempts_trigger_post_recovery() {
+        let mut backoff = Backoff::default();
+        for _ in 0..16 {
+            backoff.schedule();
+        }
+        let mut state = Delivery::new();
+        for round in 1..=3 {
+            state.replace(sample(round * 300), true);
+            for attempt in 1..=3 {
+                state.wait().await;
+                begin(&mut state);
+                state.retry();
+                let expected = if attempt == 3 { round } else { round - 1 };
+                assert_eq!(state.missed_reports, u8::try_from(expected).unwrap());
+            }
+            state.retry();
+            assert_eq!(state.missed_reports as u64, round);
+            tokio::time::advance(Duration::from_secs(210)).await;
+        }
+        assert_eq!(backoff.level, 16);
+        state.replace(sample(1200), true);
+        begin(&mut state);
+        state.confirm(900, false, &mut backoff);
+        assert_eq!(state.missed_reports, 3);
+        assert_eq!(backoff.level, 16);
+        state.confirm(1200, false, &mut backoff);
+        assert_eq!(state.missed_reports, 0);
+        assert_eq!(backoff.level, 8);
+        let deadline = backoff.deadline.unwrap();
+        assert!(
+            (Duration::from_secs(512)..=Duration::from_secs(640))
+                .contains(&(deadline - Instant::now()))
+        );
+        state.replace(sample(1500), true);
+        begin(&mut state);
+        state.confirm(1500, false, &mut backoff);
+        assert_eq!(backoff.deadline, Some(deadline));
+        assert_eq!(backoff.level, 8);
+    }
+
+    #[test]
+    fn confirmation_on_third_attempt_does_not_turn_two_misses_into_three() {
+        let mut state = Delivery::new();
+        let mut backoff = Backoff::default();
+        backoff.schedule();
+        let deadline = backoff.deadline;
+        for at in [60, 120] {
+            state.replace(sample(at), true);
+            begin(&mut state);
+        }
+        state.replace(sample(180), true);
+        assert_eq!(state.missed_reports, 2);
+        for _ in 0..2 {
+            begin(&mut state);
+            state.retry();
+        }
+        begin(&mut state);
+        state.confirm(180, false, &mut backoff);
+        assert_eq!(state.missed_reports, 0);
+        assert_eq!(backoff.level, 1);
+        assert_eq!(backoff.deadline, deadline);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn replaced_reports_count_once_and_ws_can_recover_first() {
+        let mut backoff = Backoff::default();
+        backoff.schedule();
+        let mut state = Delivery::new();
+        state.replace(sample(60), true);
+        state.replace(sample(120), true);
+        assert_eq!(state.missed_reports, 0);
+        for at in [180, 240, 300, 360] {
+            begin(&mut state);
+            state.retry();
+            begin(&mut state);
+            state.retry();
+            state.replace(sample(at), true);
+        }
+        assert_eq!(state.missed_reports, 3);
+        let start = Instant::now();
+        backoff.wait(start).await;
+        assert!(Instant::now() - start <= Duration::from_secs(5));
+        backoff.deadline = None;
+        state.confirm(360, true, &mut backoff);
+        assert_eq!(state.missed_reports, 3);
+        begin(&mut state);
+        state.confirm(360, true, &mut backoff);
+        assert_eq!(state.missed_reports, 0);
+        assert_eq!(backoff.level, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn easing_never_delays_or_creates_a_reconnect() {
+        let mut backoff = Backoff::default();
+        let mut state = Delivery::new();
+        state.missed_reports = 3;
+        state.replace(sample(300), false);
+        begin(&mut state);
+        state.confirm(300, false, &mut backoff);
+        assert!(backoff.deadline.is_none());
+        for _ in 0..15 {
+            backoff.schedule();
+        }
+        let early = Instant::now() + Duration::from_secs(10);
+        backoff.deadline = Some(early);
+        backoff.ease();
+        assert_eq!(backoff.level, 7);
+        assert_eq!(backoff.deadline, Some(early));
+        backoff.ease();
+        backoff.ease();
+        backoff.ease();
+        assert_eq!(backoff.level, 0);
+        assert_eq!(backoff.deadline, Some(Instant::now()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retry_wakes_at_deadline_or_later_cooldown() {
+        let start = Instant::now();
+        let mut state = Delivery {
+            active: Some(Attempt::new(sample(100))),
+            cooldown: start,
+            use_post: true,
+            ..Delivery::new()
+        };
+        state
+            .active
+            .as_mut()
+            .unwrap()
+            .begin(Duration::from_secs(37));
+        state.wait().await;
+        assert_eq!(Instant::now() - start, Duration::from_secs(37));
+        state
+            .active
+            .as_mut()
+            .unwrap()
+            .begin(Duration::from_secs(37));
+        state.cooldown = start + Duration::from_secs(120);
+        state.wait().await;
+        assert_eq!(Instant::now() - start, Duration::from_secs(120));
+        state.confirm(100, false, &mut Backoff::default());
+        assert!(
+            timeout(Duration::from_secs(300), state.wait())
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn only_matching_ack_cancels_retry_and_next_period_resets_channel() {
+        let mut state = Delivery {
+            active: None,
+            cooldown: Instant::now(),
+            use_post: true,
+            timeouts: 1,
+            ..Delivery::new()
+        };
+        state.replace(sample(100), false);
+        state
+            .active
+            .as_mut()
+            .unwrap()
+            .begin(Duration::from_secs(30));
+        state.confirm(40, false, &mut Backoff::default());
+        assert!(state.active.is_some());
+        state.confirm(100, false, &mut Backoff::default());
+        assert!(state.active.is_none());
+        state.replace(sample(160), true);
+        assert!(!state.use_post);
+        assert_eq!(state.timeouts, 0);
+        for n in 1..=3 {
+            let attempt = state.active.as_mut().unwrap();
+            let start = Instant::now();
+            attempt.begin(Duration::from_secs(30));
+            assert!(attempt.due >= start + Duration::from_secs(30 * n.min(2)));
+            state.retry();
+        }
+        assert!(state.active.is_none());
+    }
+}

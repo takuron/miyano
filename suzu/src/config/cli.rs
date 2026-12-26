@@ -1,7 +1,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-const USAGE: &str = "Usage: miyanosuzu [--config <path>] [--sample-debug]";
+const USAGE: &str =
+    "Usage: miyanosuzu [--config <path>] [--sample-debug] [--insecure-report-debug]";
 
 /// Options provided only on the command line.
 // // 仅从命令行读取的启动选项。
@@ -13,6 +14,9 @@ pub(super) struct Options {
     /// Print each locally published snapshot.
     // // 输出每轮已发布的本地快照。
     pub(super) sample_debug: bool,
+    /// Allow untrusted TLS and plaintext reporting for local tests.
+    // // 允许本地测试使用不受信任的 TLS 和明文汇报。
+    pub(super) insecure: bool,
 }
 
 /// Parses options in either order, excluding the program name.
@@ -28,6 +32,8 @@ pub(super) fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options,
     while let Some(flag) = args.next() {
         if (flag == "--sample-debug" || flag == "--采集Debug") && !options.sample_debug {
             options.sample_debug = true;
+        } else if flag == "--insecure-report-debug" && !options.insecure {
+            options.insecure = true;
         } else if flag == "--config" && options.path.is_none() {
             let path = args.next().ok_or(USAGE)?;
             if path.is_empty() || path.as_encoded_bytes().starts_with(b"--") {
@@ -52,7 +58,9 @@ mod tests {
     #[test]
     fn sample_debug_is_opt_in_and_independent_of_config_order() {
         let defaults = options(&[]).unwrap();
-        assert!(!defaults.sample_debug);
+        assert!(!defaults.sample_debug && !defaults.insecure);
+        assert!(options(&["--insecure-report-debug"]).unwrap().insecure);
+        assert!(options(&["--insecure-report-debug", "--insecure-report-debug"]).is_err());
         assert!(defaults.path.is_none());
         assert!(!options(&["--config", "local.toml"]).unwrap().sample_debug);
         let debug = options(&["--sample-debug"]).unwrap();

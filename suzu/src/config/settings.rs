@@ -1,5 +1,7 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
+use uuid::Uuid;
 
 use crate::report::{Policy, Template};
 
@@ -7,7 +9,6 @@ const DEFAULT_INTERVAL_SECS: i64 = 10;
 
 /// Local scheduling settings and per-Board reporting policies.
 // // 本地采样调度设置和各 Board 的上报策略。
-#[derive(Debug)]
 pub(crate) struct Config {
     /// Enables local snapshot output only when requested on the command line.
     // // 仅在命令行显式请求时启用本地快照输出。
@@ -18,15 +19,17 @@ pub(crate) struct Config {
     /// Local network selection shared by all samples.
     // // 所有本地采样共用的网络范围。
     pub(crate) network: crate::data::NetworkOptions,
-    /// Targets in TOML declaration order, without credentials.
-    // // 按 TOML 声明顺序排列的目标，不含凭证。
+    /// Targets in TOML declaration order.
+    // // 按 TOML 声明顺序排列的目标。
     pub(crate) boards: Vec<BoardSettings>,
 }
 
-/// Reporting policy for one Board, without its network credentials.
-// // 单个 Board 的上报授权策略，不含网络凭证。
-#[derive(Debug)]
+/// Reporting policy for one Board.
+// // 单个 Board 的上报授权策略。
 pub(crate) struct BoardSettings {
+    /// Private connection parameters for the reporting task.
+    // // 汇报任务专用连接参数。
+    pub(crate) endpoint: Endpoint,
     /// Period between new reports in whole seconds, at least 60.
     // // 新快照的汇报周期，单位为整秒，最短 60 秒。
     pub(crate) report_interval: NonZeroU64,
@@ -35,8 +38,57 @@ pub(crate) struct BoardSettings {
     pub(crate) policy: Policy,
 }
 
+/// Private parameters owned by a single reporting task.
+// // 单个汇报任务独享的连接参数。
+pub(crate) struct Endpoint {
+    /// Normalized parent URL ending in a slash.
+    // // 以斜杠结尾的规范化父入口。
+    pub(crate) base: String,
+    /// Registered device identity.
+    // // 已登记的设备标识。
+    pub(crate) uuid: Uuid,
+    /// Decoded signing key.
+    // // 解码后的签名密钥。
+    pub(crate) key: [u8; 32],
+    /// Prefer WebSocket when enabled.
+    // // 启用时优先使用 WebSocket。
+    pub(crate) websocket: bool,
+    /// Command-line transport debugging override.
+    // // 命令行传输调试开关。
+    pub(crate) insecure: bool,
+    /// Deadline per attempt in seconds.
+    // // 每次尝试的期限，单位秒。
+    pub(crate) timeout: u64,
+}
+
+fn parent_url(raw: &str, insecure: bool) -> Option<String> {
+    // URL 库会消除点段，必须先检查原始路径。
+    let (scheme, tail) = raw.split_once("://")?;
+    let (authority, path) = tail.split_once('/')?;
+    if !(scheme == "https" || insecure && scheme == "http")
+        || authority.is_empty()
+        || authority.contains('@')
+        || raw.contains(['?', '#', '\\'])
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
+        || path
+            .strip_suffix('/')
+            .unwrap_or(path)
+            .split('/')
+            .any(|part| {
+                let segment = part.to_ascii_lowercase().replace("%2e", ".");
+                matches!(segment.as_str(), "" | "." | "..")
+                    || segment.contains("%2f")
+                    || segment.contains("%5c")
+            })
+    {
+        return None;
+    }
+    let url = reqwest::Url::parse(raw).ok()?;
+    Some(format!("{}/", url.as_str().trim_end_matches('/')))
+}
+
 impl BoardSettings {
-    fn parse(table: &toml::Table) -> Result<Self, &'static str> {
+    fn parse(table: &toml::Table, uuid: Uuid, insecure: bool) -> Result<Self, &'static str> {
         let report_interval = interval(table, "report_interval_secs", 300, 60)
             .ok_or("report_interval_secs must be an integer of at least 60 seconds")?;
         let permissions = match table.get("permissions") {
@@ -48,7 +100,54 @@ impl BoardSettings {
                 _ => return Err("permissions must be all, default, or none"),
             },
         };
+        if table.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "name"
+                    | "base_url"
+                    | "psk_base64"
+                    | "use_websocket"
+                    | "ack_timeout_secs"
+                    | "report_interval_secs"
+                    | "permissions"
+                    | "whitelist"
+                    | "blacklist"
+            )
+        }) {
+            return Err("Unknown Board setting");
+        }
+        let base = table
+            .get("base_url")
+            .and_then(toml::Value::as_str)
+            .and_then(|s| parent_url(s, insecure))
+            .ok_or("Invalid base_url (expected an HTTPS parent URL)")?;
+        let key = table
+            .get("psk_base64")
+            .and_then(toml::Value::as_str)
+            .and_then(|s| STANDARD.decode(s).ok())
+            .and_then(|v| v.try_into().ok())
+            .ok_or("psk_base64 must encode 32 bytes")?;
+        let websocket = table
+            .get("use_websocket")
+            .map_or(Some(true), toml::Value::as_bool)
+            .ok_or("use_websocket must be a boolean")?;
+        let timeout = interval(table, "ack_timeout_secs", 30, 30)
+            .filter(|v| {
+                std::time::Instant::now()
+                    .checked_add(std::time::Duration::from_secs(v.get() * 2))
+                    .is_some()
+            })
+            .ok_or("ack_timeout_secs must be at least 30")?
+            .get();
         Ok(Self {
+            endpoint: Endpoint {
+                base,
+                key,
+                uuid,
+                websocket,
+                insecure,
+                timeout,
+            },
             report_interval,
             policy: Policy::new(
                 permissions,
@@ -80,15 +179,22 @@ fn field_list(value: Option<&toml::Value>) -> Result<BTreeSet<String>, &'static 
     Ok(fields)
 }
 
-/// Parses local sampling settings without retaining credentials.
+/// Parses test settings with secure defaults.
+// // 使用安全默认值解析测试配置。
+#[cfg(test)]
+pub(super) fn parse(source: &str) -> Result<Config, &'static str> {
+    parse_with_transport(source, false)
+}
+
+/// Parses sampling and reporting settings.
 ///
 /// # Errors
 /// Returns a redacted error for invalid TOML or sampling settings.
-// // 解析本地采样设置，不保留凭证。
+// // 解析采样和上报设置。
 // //
 // // # 错误
 // // TOML 或采样设置无效时返回脱敏错误。
-pub(super) fn parse(source: &str) -> Result<Config, &'static str> {
+pub(super) fn parse_with_transport(source: &str, insecure: bool) -> Result<Config, &'static str> {
     // TOML 原始错误可能包含密钥所在行，不将其传给日志。
     let table = source
         .parse::<toml::Table>()
@@ -116,12 +222,38 @@ pub(super) fn parse(source: &str) -> Result<Config, &'static str> {
     let interval = interval(&table, "sample_interval_secs", DEFAULT_INTERVAL_SECS, 1)
         .ok_or("sample_interval_secs must be a positive integer in seconds")?;
 
-    // 只保留上报策略和周期，避免将入口及密钥带入缓存。
+    let mut names = BTreeSet::new();
     let mut boards = Vec::new();
     if let Some(value) = table.get("boards") {
         let error = "boards must be an array of tables";
         for entry in value.as_array().ok_or(error)? {
-            boards.push(BoardSettings::parse(entry.as_table().ok_or(error)?)?);
+            let id = table
+                .get("device_uuid")
+                .and_then(toml::Value::as_str)
+                .ok_or("Missing device_uuid")?;
+            let uuid = Uuid::parse_str(id)
+                .ok()
+                .filter(|u| u.to_string() == id)
+                .ok_or("Invalid device_uuid")?;
+            let fields = entry.as_table().ok_or(error)?;
+            if let Some(value) = fields.get("name") {
+                let name = value.as_str().ok_or("Invalid Board name")?;
+                if name.is_empty()
+                    || !name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    || !names.insert(name)
+                {
+                    return Err("Invalid or duplicate Board name");
+                }
+            }
+            let board = BoardSettings::parse(fields, uuid, insecure)?;
+            if boards.iter().any(|b: &BoardSettings| {
+                b.endpoint.base == board.endpoint.base || b.endpoint.key == board.endpoint.key
+            }) {
+                return Err("Duplicate Board endpoint or PSK");
+            }
+            boards.push(board);
         }
     }
     Ok(Config {
@@ -136,25 +268,53 @@ pub(super) fn parse(source: &str) -> Result<Config, &'static str> {
 mod tests {
     use super::*;
 
+    const TARGET: &str = "config_version=1\ndevice_uuid='00112233-4455-4677-8899-aabbccddeeff'\n[[boards]]\nbase_url='https://example.invalid/test'\npsk_base64='AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8='";
+
+    fn check_defaults(config: &Config) {
+        assert_eq!(config.interval.get(), 10);
+        let board = &config.boards[0];
+        assert!(board.endpoint.websocket);
+        assert!(!board.endpoint.insecure);
+        assert_eq!(board.endpoint.timeout, 30);
+        assert_eq!(board.report_interval.get(), 300);
+        assert!(board.policy.allows("cpu.used_pct"));
+        assert!(!board.policy.allows("system.hostname"));
+    }
+
+    #[test]
+    fn minimal_board_uses_secure_reporting_defaults() {
+        check_defaults(&parse(TARGET).unwrap());
+    }
+
+    #[test]
+    fn checks_transport_before_normalization() {
+        let http = TARGET.replace("https:", "http:") + "\nuse_websocket=false";
+        assert!(parse(&http).is_err());
+        assert!(
+            !parse_with_transport(&http, true).unwrap().boards[0]
+                .endpoint
+                .websocket
+        );
+        for path in ["", "a//b", "a/../b", "%2e", "a%2Fb", "a?b", "a#b"] {
+            assert!(parent_url(&format!("https://example.invalid/{path}"), false).is_none());
+        }
+    }
+
     #[test]
     fn reads_local_interval_independently_of_boards() {
         assert_eq!(parse("config_version = 1").unwrap().interval.get(), 10);
-        let source =
-            "config_version = 1\nsample_interval_secs = 1\n[[boards]]\nreport_interval_secs = 60";
+        let source = &format!("sample_interval_secs = 1\n{TARGET}\nreport_interval_secs = 60");
         let config = parse(source).unwrap();
         assert_eq!(config.interval.get(), 1);
         assert_eq!(config.boards[0].report_interval.get(), 60);
-        assert_eq!(
-            parse("config_version = 1\n[[boards]]").unwrap().boards[0]
-                .report_interval
-                .get(),
-            300
-        );
+        assert_eq!(parse(TARGET).unwrap().boards[0].report_interval.get(), 300);
     }
 
     #[test]
     fn rejects_invalid_permissions_and_report_periods() {
         for setting in [
+            "use_websocket = 1",
+            "ack_timeout_secs = 29",
             "permissions = 'ALL'",
             "report_interval_secs = 59",
             "report_interval_secs = 60.0",
@@ -162,7 +322,7 @@ mod tests {
             "blacklist = ['os.*']",
             "whitelist = true",
         ] {
-            assert!(parse(&format!("config_version = 1\n[[boards]]\n{setting}")).is_err());
+            assert!(parse(&format!("{TARGET}\n{setting}")).is_err());
         }
     }
 
@@ -178,7 +338,9 @@ mod tests {
         }
         assert!(parse("config_version = 2").is_err());
         assert!(parse("config_version = 1\nsample_interval_sec = 1").is_err());
-        let error = parse("config_version = 1\n[[boards]]\npsk_base64 = 'redacted").unwrap_err();
+        let error = parse("config_version = 1\n[[boards]]\npsk_base64 = 'redacted")
+            .err()
+            .unwrap();
         assert!(!error.contains("redacted"));
     }
 }

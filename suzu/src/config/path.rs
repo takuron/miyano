@@ -82,11 +82,11 @@ mod tests {
         let portable = dir.join("config.toml");
         let load = |path| {
             let (path, source) = load_from(path, system.clone(), || Ok(dir.join("miyanosuzu")))?;
-            crate::config::parse_file(&path, &source)
+            crate::config::parse_file(&path, &source, false)
         };
         let configured = || load(Some(explicit.clone()));
 
-        let error = configured().unwrap_err();
+        let error = configured().err().unwrap();
         assert!(error.starts_with("Configuration file not found."));
         for name in ["explicit.toml", "system.toml", "config.toml"] {
             assert!(error.contains(name));
@@ -108,14 +108,14 @@ mod tests {
         assert_eq!(configured().unwrap().interval.get(), 1);
 
         write(&explicit, 0);
-        let invalid = configured().unwrap_err();
+        let invalid = configured().err().unwrap();
         assert!(
             invalid.contains(
                 "explicit.toml: sample_interval_secs must be a positive integer in seconds"
             )
         );
         fs::write(&system, [0xff]).unwrap();
-        let unreadable = load(None).unwrap_err();
+        let unreadable = load(None).err().unwrap();
         assert!(unreadable.starts_with("Cannot read configuration file "));
         assert!(unreadable.contains("system.toml"));
         fs::remove_dir_all(dir).unwrap();

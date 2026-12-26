@@ -1,40 +1,44 @@
 # MiyaNoSuzu 配置草案。复制到系统默认位置或程序同目录的 config.toml，替换所有占位符。
 # 依次查找 --config 指定路径、系统默认位置、程序目录，仅文件缺失时回退。
-# 顶层字段写在所有表之前。UUID 取自协议测试向量，部署时换成自己的。
+# 仅本地采集只需 config_version。启用上报时取消 device_uuid 注释并换成登记值。
 config_version = 1
-device_uuid = "00112233-4455-4677-8899-aabbccddeeff"
+# device_uuid = "00112233-4455-4677-8899-aabbccddeeff"
 
 # 本地定时观测，最短 1 秒。建议短于最短汇报周期，汇报只读最新快照。
-sample_interval_secs = 10
+# sample_interval_secs = 10
 
 # 可省略此表。接口列表为空时自动选择，显式填写时使用本机接口名。
-[network]
-interfaces = []
-exclude_interfaces = []
-private_ip_interface = ""
-private_ip_address = ""
+# [network]
+# interfaces = []
+# exclude_interfaces = []
+# private_ip_interface = ""
+# private_ip_address = ""
 
-[status_file]
+# [status_file]
 # 默认不读取文件，始终汇报状态 8，无消息。
-enabled = false
-# 启用时必须指定目录。目录下的 status.json 不存在时汇报状态 4。
+# enabled = false
+# 状态文件读取尚未实现，请保持禁用。
 # directory = "/run/miyano"
 
-[[boards]]
-name = "primary"
-base_url = "<此 Board 的 HTTPS 父入口>"
-psk_base64 = "<此 Board 为本设备分配的 32 字节密钥的标准 Base64>"
-report_interval_secs = 300
-ack_timeout_secs = 30
+# 启用上报时再取消下面三行注释并替换入口和密钥。
+# [[boards]]
+# base_url = "<此 Board 的 HTTPS 父入口>"
+# psk_base64 = "<此 Board 为本设备分配的 32 字节密钥的标准 Base64>"
 
-# default 共享 CPU、内存、磁盘、Swap 使用率。无 Swap 时改报总量 0。all 也会共享状态文件中的消息。
-permissions = "default"
+# 以下均为可选项，仅需写出与默认值不同的设置。
+# name = "primary"
+# report_interval_secs = 300
+# ack_timeout_secs = 30
+# use_websocket = true # 设为 false 时只用 HTTPS POST
+
+# default 共享 CPU、内存、磁盘、Swap 使用率。无 Swap 时改报总量 0。
+# permissions = "default"
 # 权限只控制本目标的上报内容，不影响本地采集。
 # all 不自动上报私网地址和主机名。需要上报主机名时可将 whitelist 改为 ["system.hostname"]。
 # 如需分享本地采样时间，可将 "agent.sampled_at" 加入白名单。汇报时间始终随报告发送。
 # 区间流量功能实现后，按需将 whitelist 改为 ["net.window_start", "net.tx_bytes", "net.rx_bytes"]。
-whitelist = []
-blacklist = []
+# whitelist = []
+# blacklist = []
 
 # 第二个 Board 每 60 秒只报状态。取消以下整段注释并替换占位符即可启用。
 # [[boards]]

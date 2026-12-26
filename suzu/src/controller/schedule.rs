@@ -1,12 +1,6 @@
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-/// Returns the remaining time to the next whole second since startup.
-// // 返回距启动后下一个整秒的剩余时间。
-pub(super) fn until_next_tick(elapsed: Duration) -> Duration {
-    Duration::from_secs(1) - Duration::from_nanos(elapsed.subsec_nanos().into())
-}
-
 /// Monotonic periodic schedule anchored at startup.
 // // 以启动时刻为基准的单调周期调度器。
 pub(super) struct Schedule {
@@ -22,6 +16,13 @@ impl Schedule {
             interval,
             last_period: None,
         }
+    }
+
+    /// Returns the next deadline relative to startup.
+    // // 返回下一次到期时刻相对启动的时长。
+    pub(super) fn next(&self) -> Duration {
+        let period = self.last_period.map_or(0, |n| n.saturating_add(1));
+        Duration::from_secs(period.saturating_mul(self.interval.get()))
     }
 
     /// Consumes at most one due event for the elapsed time since startup.
@@ -63,10 +64,10 @@ mod tests {
     fn one_second_period_and_work_time_compensation() {
         let mut schedule = Schedule::new(NonZeroU64::MIN);
         assert!(schedule.due(Duration::ZERO));
-        assert_eq!(until_next_tick(Duration::ZERO), Duration::from_secs(1));
+        assert_eq!(schedule.next(), Duration::from_secs(1));
         let elapsed = Duration::from_millis(250);
         assert!(!schedule.due(elapsed));
-        assert_eq!(until_next_tick(elapsed), Duration::from_millis(750));
-        assert!(schedule.due(elapsed + until_next_tick(elapsed)));
+        assert_eq!(schedule.next() - elapsed, Duration::from_millis(750));
+        assert!(schedule.due(schedule.next()));
     }
 }

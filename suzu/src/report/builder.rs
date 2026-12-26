@@ -15,6 +15,15 @@ pub(crate) fn report_fields(policy: &Policy, interval: NonZeroU64, snapshot: &Sn
         .map(|(&key, value)| (key, Arc::clone(value)))
         .collect();
 
+    if policy.share_empty_swap()
+        && snapshot
+            .fields()
+            .get("swap.total_bytes")
+            .is_some_and(|v| v.as_ref() == "0")
+    {
+        fields.insert("swap.total_bytes", "0".into());
+    }
+
     // 同一台设备可以有多个汇报周期，该值只属于当前目标。
     if policy.allows("agent.interval_s")
         && let Some(seconds) = count(interval.get())
@@ -28,6 +37,24 @@ pub(crate) fn report_fields(policy: &Policy, interval: NonZeroU64, snapshot: &Sn
 mod tests {
     use super::*;
     use crate::report::Template;
+
+    #[test]
+    fn default_only_shares_zero_swap_when_not_excluded() {
+        let mut snapshot = Snapshot::default();
+        let key = "swap.total_bytes";
+        let policy = Policy::new(Template::Default, Default::default(), Default::default());
+        let excluded = Policy::new(
+            Template::Default,
+            Default::default(),
+            [key.to_owned()].into(),
+        );
+        for value in ["0", "1024"] {
+            snapshot.field(key, Some(value.into()));
+            let fields = report_fields(&policy, NonZeroU64::MIN, &snapshot);
+            assert_eq!(fields.contains_key(key), value == "0");
+            assert!(!report_fields(&excluded, NonZeroU64::MIN, &snapshot).contains_key(key));
+        }
+    }
 
     #[test]
     fn targets_filter_the_same_snapshot_independently() {

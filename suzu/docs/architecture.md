@@ -2,7 +2,7 @@
 
 [配置](config.md) · [采集口径](probe.md) · [通信协议](../../protocol/README.md)
 
-**当前进度。** 已按下文划分配置、控制器、数据模型、采集和字段组装模块。本地时钟驱动全量动态采样，目标时钟只读最新快照。状态文件读取、协议编解码、连接管理及网络上报仍待实现。
+**当前进度。** 已按下文划分配置、控制器、数据模型、采集和字段组装模块。本地时钟驱动全量动态采样，目标时钟只读最新快照。已实现协议编解码、连接管理及网络上报。状态文件读取和区间流量汇报仍待实现。
 
 ## 1. 职责划分
 
@@ -124,14 +124,16 @@ flowchart LR
 | [main.rs](../src/main.rs) | 加载配置、创建共享存储、启动控制器或返回失败退出码 |
 | [console.rs](../src/console.rs) | 启用 `--sample-debug` 后由主循环在发布完成时传入只读快照，锁外原样输出全部本地字段和独立网络读数，不修改快照 |
 | [config](../src/config/mod.rs) | [解析参数](../src/config/cli.rs)、[依次读取候选路径](../src/config/path.rs)、[校验设置](../src/config/settings.rs)。输出本地周期、[网络范围](../src/config/network.rs)和每目标的周期、权限策略 |
-| [controller/runtime.rs](../src/controller/runtime.rs) | 每秒唤醒，使用[通用周期调度器](../src/controller/schedule.rs)，先检查本地采样，再让到期的目标读取最新快照 |
+| [controller/runtime.rs](../src/controller/runtime.rs) | 按最近的采样或汇报期限唤醒，使用[通用周期调度器](../src/controller/schedule.rs)，先检查本地采样，再让到期的目标读取最新快照 |
 | [controller/sampling.rs](../src/controller/sampling.rs) | 独占[采集器](../src/probe/mod.rs)，启动及本地周期到期时向[快照存储](../src/data/store.rs)发布新版本 |
 | [controller/board.rs](../src/controller/board.rs) | 每个目标独立维护汇报时钟和最新筛选结果，新一轮覆盖旧结果，不排队 |
+| [controller/worker.rs](../src/controller/worker.rs) | 每个目标用独立任务处理在途报告、确认期限、重试、降级和重连 |
+| [protocol.rs](../src/protocol.rs)、[transport.rs](../src/transport.rs) | v1 编码、签名、ACK 验证、WSS 心跳和 POST 请求 |
 | [report](../src/report/mod.rs) | [权限策略](../src/report/policy.rs)决定哪些字段可发，[组装器](../src/report/builder.rs)按策略选取字段并补充本目标的汇报周期。只依赖数据模型与传入的策略，不依赖 TOML 或网络 |
 
-`Sampling::tick` 是唯一写入入口。`Sampler` 首轮缓存静态字段，每轮以此构造新快照，动态项读取失败时不会沿用旧值。`prepare_due` 只持有存储的读取入口，同一轮到期的目标共享一次 `latest()` 返回的引用。当前仍是单线程循环，采集耗时会推迟同轮字段准备。
+`Sampling::tick` 是唯一写入入口。`Sampler` 首轮缓存静态字段，每轮以此构造新快照，动态项读取失败时不会沿用旧值。`prepare_due` 只持有存储的读取入口，同一轮到期的目标共享一次 `latest()` 返回的引用。主线程负责采样和字段筛选，网络任务共用一个 Tokio 工作线程。采集耗时会推迟同轮字段准备。
 
-当前按键名筛选的 `Policy` 还不能单独处理 Swap 总量为零的例外。后续实现汇报时，组装器须结合模板、名单和实际值判断，黑名单优先。字段准备事件不代表已经创建或投递了新的 v1 Report。接入网络前还需处理重启等待、实际汇报时间间隔、签发、ACK、重试与冷却。届时按[传输规范](../../protocol/transport.md)第 9 节验证首发与重传，编码和网络等待不得占用采样循环。
+汇报任务从 `watch` 通道取得该目标的最新授权字段。每次投递只保留一份在途报告，重签时复用原始 JSON。默认权限允许单独声明 Swap 容量为零，黑名单优先。重启等待和区间流量仍待实现。
 
 目录迁移未改变配置文件格式或线上 v1 报文。代码验证使用 `cargo fmt --check`、`cargo clippy --all-targets` 和 `cargo test`。
 

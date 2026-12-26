@@ -3,7 +3,7 @@ mod network;
 mod path;
 mod settings;
 
-pub(crate) use settings::{BoardSettings, Config};
+pub(crate) use settings::{BoardSettings, Config, Endpoint};
 
 /// Loads the sampling configuration from the selected TOML file.
 ///
@@ -16,12 +16,17 @@ pub(crate) use settings::{BoardSettings, Config};
 pub(crate) fn load() -> Result<Config, String> {
     let options = cli::parse(std::env::args_os().skip(1))?;
     let (path, source) = path::read(options.path)?;
-    let mut config = parse_file(&path, &source)?;
+    let mut config = parse_file(&path, &source, options.insecure)?;
+    if options.insecure {
+        eprintln!(
+            "WARNING: Insecure reporting enabled. HTTP is allowed and TLS certificates are not verified."
+        );
+    }
     config.sample_debug = options.sample_debug;
     Ok(config)
 }
 
-fn parse_file(path: &std::path::Path, source: &str) -> Result<Config, String> {
-    settings::parse(source)
+fn parse_file(path: &std::path::Path, source: &str, insecure: bool) -> Result<Config, String> {
+    settings::parse_with_transport(source, insecure)
         .map_err(|err| format!("Invalid configuration in {}: {err}", path.display()))
 }
