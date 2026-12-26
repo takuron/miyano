@@ -1,6 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { migrate } from './migrate.mjs';
 import { getPlatformProxy } from 'wrangler';
 import { canRejectFromCache } from '../src/lib/server/storage/reports.ts';
 import { settingsKey } from '../src/lib/server/storage/settings.ts';
@@ -19,8 +19,7 @@ before(async () => {
 	// 使用临时 D1，禁止复用开发数据库。
 	proxy = await getPlatformProxy({ persist: false, remoteBindings: false });
 	db = proxy.env.DB;
-	const sql = await readFile(new URL('../migrations/0001_board.sql', import.meta.url), 'utf8');
-	await db.batch(sql.split(';').filter((s) => s.trim()).map((s) => db.prepare(s)));
+	await migrate(db);
 });
 
 after(async () => proxy?.dispose());
@@ -32,7 +31,7 @@ test('数据库时钟支持毫秒精度', async () => {
 
 const randomKey = () => crypto.getRandomValues(new Uint8Array(32));
 const master = { version: 1, bytes: randomKey() };
-const start = Math.floor(Date.now() / 300000) * 300 - 600;
+const start = Math.floor(Date.now() / 60000) * 60 - 600;
 
 async function device(psk = randomKey()) {
 	const uuid = crypto.randomUUID();
@@ -112,7 +111,7 @@ test('并发重复报告只写一次，历史和累计与赢家一致', async ()
 	assert.equal(String(JSON.parse(row.net)['net.tx_bytes']), row.tx_total_bytes);
 });
 
-test('同起点延伸、五分钟首点和单方向缺项', async () => {
+test('同起点延伸、逐分钟历史和单方向缺项', async () => {
 	const id = await device();
 	const first = report(0, { 'net.window_start': start - 60, 'net.tx_bytes': 100, 'net.rx_bytes': 0 });
 	assert.equal(await commitReport(db, id, 1, first), 'stored');
@@ -123,9 +122,10 @@ test('同起点延伸、五分钟首点和单方向缺项', async () => {
 	assert.equal(row.tx_total_bytes, '350');
 	assert.equal(JSON.parse(row.net)['net.tx_total_bytes'], undefined);
 	const points = await history(id);
-	assert.equal(points.length, 2);
+	assert.equal(points.length, 3);
 	assert.deepEqual(JSON.parse(points[0].net), { u: '100', us: start, d: '0', ds: start });
-	assert.deepEqual(JSON.parse(points[1].net), { d: '0', ds: start });
+	assert.deepEqual(JSON.parse(points[1].net), { u: '350', us: start });
+	assert.deepEqual(JSON.parse(points[2].net), { d: '0', ds: start });
 });
 
 test('容量推导、缺失清空和 Board 接入观测隔离', async () => {
@@ -199,11 +199,11 @@ test('已知值和重复键先于裁决校验，未知值与 Board 专属值跳�
 
 test('过期报告只更新最新行，轮换时清空旧槽位的分类', async () => {
 	const id = await device();
-	const old = start - 8640 * 300;
+	const old = start - 43200 * 60;
 	assert.equal(await commitReport(db, id, 1, report(old - start)), 'stored');
 	assert.equal((await history(id)).length, 0);
 	await db.prepare("INSERT INTO probe_history(device_uuid,slot,reported_at,status,cpu) VALUES (?,?,?,4,'{\"c\":1}')")
-		.bind(id, (old / 300) % 8640, old).run();
+		.bind(id, (old / 60) % 43200, old).run();
 	assert.equal(await commitReport(db, id, 1, report()), 'stored');
 	const points = await history(id);
 	assert.equal(points.length, 1);
@@ -500,5 +500,47 @@ test('重新登记、轮换凭证或不同设备不能带入旧握手观测', as
 		assert.equal(await commitReport(db, id, 1, report(), hints, session), 'stored');
 		assert.equal(session.pending, undefined);
 		assert.equal((await latest(id)).edge_at_ms, null);
+	}
+});
+
+test('跨分钟仍按汇报秒判定间隔，非整分起报和非整分周期逐份保留', async () => {
+	const id = await device();
+	assert.equal(await commitReport(db, id, 1, report(47)), 'stored');
+	assert.equal(await commitReport(db, id, 1, report(106)), 'interval');
+	assert.equal(await commitReport(db, id, 1, report(107)), 'stored');
+	assert.deepEqual((await history(id)).map(row => row.reported_at), [start + 47, start + 107]);
+
+	const other = await device();
+	const times = [47, 108, 198];
+	for (const offset of times) {
+		assert.equal(await commitReport(db, other, 1, report(offset)), 'stored');
+	}
+	assert.deepEqual((await history(other)).map(row => [row.reported_at, row.slot]),
+		times.map(t => [start + t, Math.floor((start + t) / 60) % 43200]));
+});
+
+test('升级五分钟历史时保留过期行、原始汇报秒及分类，槽位从 43199 回绕到 0', async () => {
+	const isolated = await getPlatformProxy({ persist: false, remoteBindings: false });
+	try {
+		const oldDb = isolated.env.DB;
+		await migrate(oldDb, '0001');
+		const id = crypto.randomUUID();
+		await registerDevice(oldDb, id, randomKey(), master);
+		const boundary = 43200 * 60 * 600;
+		for (const time of [boundary - 13, boundary + 47]) {
+			await oldDb.prepare(`INSERT INTO probe_history(device_uuid,slot,reported_at,status,cpu,net)
+				VALUES (?,?,?,4,'{"c":2}','{"u":"123","us":1}')`)
+				.bind(id, Math.floor(time / 300) % 8640, time).run();
+		}
+		const rows = () => oldDb.prepare('SELECT * FROM probe_history ORDER BY reported_at').all();
+		const before = (await rows()).results;
+		await migrate(oldDb, '0002');
+		assert.deepEqual((await rows()).results, [{ ...before[0], slot: 43199 }, { ...before[1], slot: 0 }]);
+		await assert.rejects(oldDb.prepare('UPDATE probe_history SET slot=43200 WHERE slot=0').run());
+		await assert.rejects(oldDb.prepare('UPDATE probe_history SET slot=1 WHERE slot=0').run());
+		await deleteDevice(oldDb, id);
+		assert.equal((await rows()).results.length, 0);
+	} finally {
+		await isolated.dispose();
 	}
 });

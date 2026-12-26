@@ -102,7 +102,7 @@ export function buildSnapshot(
 		const value = values[key];
 		if (value === undefined) continue;
 		if (key === 'edge.rtt_ms' && (!edge || edge.at > report.received_ms ||
-			Math.floor(edge.at / 300000) !== Math.floor(report.reported_at / 300))) continue;
+			Math.floor(edge.at / 60000) !== Math.floor(report.reported_at / 60))) continue;
 		(history[catalog[key][0]] ??= {})[curves[key]] = Array.isArray(value) ? value[0] : value;
 	}
 	return { latest, history, summary, traffic };

@@ -4,7 +4,7 @@ import { buildSnapshot, prepareSnapshot, validateEdge, type EdgeObservation, typ
 import type { TrafficRow } from '../ingest/traffic.ts';
 import { readSettings, type SettingsCache } from './settings.ts';
 
-const slots = 8640;
+const slots = 30 * 24 * 60;
 const windowMs = 60000;
 const guardMs = 1000;
 const stateColumns = `revision, reported_at, traffic_state, tx_total_bytes, rx_total_bytes,
@@ -38,15 +38,16 @@ function encode(groups: Groups) {
 function insertHistory(db: D1Database, uuid: string, token: string, revision: number, groups: Groups) {
 	// 使用数据库刚写入的时刻和状态。版本冲突时 SELECT 为空，故不会留下孤立历史。
 	return db.prepare(`INSERT INTO probe_history(device_uuid,slot,reported_at,status,${categories.join(',')})
-		SELECT device_uuid,(reported_at/300)%${slots},reported_at,status,${categories.map(() => '?').join(',')}
+		SELECT device_uuid,(reported_at/60)%${slots},reported_at,status,${categories.map(() => '?').join(',')}
 		FROM probe_latest WHERE device_uuid=? AND revision=? AND write_token=?
-			AND reported_at/300 > unixepoch()/300 - ${slots}
+			AND reported_at/60 > unixepoch()/60 - ${slots}
 		ON CONFLICT(device_uuid,slot) DO UPDATE SET reported_at=excluded.reported_at,
 			status=excluded.status,${categories.map((name) => `${name}=excluded.${name}`).join(',')}
-		WHERE excluded.reported_at/300 > probe_history.reported_at/300`)
+		WHERE excluded.reported_at/60 > probe_history.reported_at/60`)
 		.bind(...encode(groups), uuid, revision, token);
 }
 
+// 分钟只用于定位历史槽位。接收间隔按原始汇报秒判断，允许任意起始秒和周期。
 function classify(latest: number | null, time: number) {
 	if (latest === null) return 'stored';
 	if (time <= latest) return 'ignored';

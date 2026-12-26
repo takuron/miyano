@@ -33,7 +33,7 @@
 | [kagami/scripts/](kagami/scripts/) | 本地隔离调试 | [初始化和登记](kagami/scripts/debug.mjs)、[客户端](kagami/scripts/client.mjs)、[样例写入](kagami/scripts/send.mjs)、[WSS 与 HTTPS 联调](kagami/scripts/check-transport.mjs) |
 | [kagami/src/lib/server/ingest/](kagami/src/lib/server/ingest/) | 校验已验签报告的业务字段，构造快照与历史点 | [字段目录](kagami/src/lib/server/ingest/catalog.ts)、[值转换](kagami/src/lib/server/ingest/fields.ts)、[快照](kagami/src/lib/server/ingest/snapshot.ts)、[区间累计](kagami/src/lib/server/ingest/traffic.ts) |
 | [kagami/src/lib/server/storage/](kagami/src/lib/server/storage/) | 服务端 D1 操作、连接内计算状态与配置版本核对 | [入口](kagami/src/lib/server/storage/index.ts)、[设备和凭证](kagami/src/lib/server/storage/devices.ts)、[报告裁决与接入观测合并写入](kagami/src/lib/server/storage/reports.ts)、[配置](kagami/src/lib/server/storage/settings.ts) |
-| [kagami/migrations/](kagami/migrations/)、[kagami/tests/](kagami/tests/) | 数据库迁移和隔离测试 | [四张业务表](kagami/migrations/0001_board.sql)、[本地 D1 测试](kagami/tests/storage.test.mjs)、[跨通道测试](kagami/tests/http.test.mjs) |
+| [kagami/migrations/](kagami/migrations/)、[kagami/tests/](kagami/tests/) | 数据库迁移和隔离测试 | [四张业务表](kagami/migrations/0001_board.sql)、[分钟历史迁移](kagami/migrations/0002_minute_history.sql)、[测试迁移加载](kagami/tests/migrate.mjs)、[本地 D1 测试](kagami/tests/storage.test.mjs)、[跨通道测试](kagami/tests/http.test.mjs) |
 | [kagami/static/](kagami/static/) | 按原路径公开的静态资源 | [robots.txt](kagami/static/robots.txt)，此处禁止存放私有配置 |
 | [protocol/](protocol/) | Agent 与 Board 共用的通信契约 | [协议总览与联调顺序](protocol/README.md) |
 

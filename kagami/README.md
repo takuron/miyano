@@ -45,6 +45,12 @@ pnpm debug:serve
 
 调试文件已被 Git 忽略。禁止复制到静态目录、提交仓库、贴入日志或用于线上部署。若主动轮换本机路径，需同步调试客户端的父链接。服务端主密钥不能发送给 Agent。普通 HTTP 预览和 Vite 开发服务器不用于探针联调。
 
+## 分钟历史与升级
+
+每台设备按 UTC 分钟循环使用 43,200 个槽位（0～43,199），历史窗口包含当前分钟及之前 43,199 分钟。Agent 可从任意秒开始，按任意至少 60 秒的周期上报。通过认证、校验和配额检查后，Board 按 `reported_at` 的实际秒差裁决，窗口内每份 `stored` 报告均保留一个历史点。默认 300 秒的周期无需调整。当前不定时清理，过期行在同槽覆盖或设备注销时移除。
+
+**已有数据库需升级。** 暂停上报并备份数据库，确认有足够空间临时复制历史表和相应写入配额，再应用 [0002 分钟历史迁移](migrations/0002_minute_history.sql) 并切换到新版 Board，最后恢复上报。旧版与新版使用不同的槽位约束，混用可能导致整批写入回滚。迁移保留已有历史和原始汇报秒，旧版五分钟内未留存的点无法补回。v1 协议与 Agent 配置不变。本地库执行 `pnpm db:migrate`，隔离调试库执行 `pnpm debug:seed`。
+
 ## 存储与绑定
 
 Vite 通过 [SvelteKit 适配器](svelte.config.js) 获取本地绑定，Wrangler 预览直接运行 Worker。两者共享 `.wrangler/state/` 下的本地 D1 和 KV，重启后数据保留。线上数据与本地数据独立。旧版 Pages 配置曾使用占位 ID，切换后 Wrangler 可能为本地绑定使用新的存储空间。
@@ -81,11 +87,11 @@ const decision = await commitReport(db, uuid, credential.revision, {
 
 `commitReport` 先校验业务值，再按设备裁决。只有 `stored` 和 `ignored` 可以签发成功 ACK。`interval` 和 `rate` 表示最小间隔和滚动配额限制，`unauthorized` 要求重新检查身份，`busy` 表示暂时无法裁决。无效业务值抛出 `InvalidReport`，数据库异常或提交结果不明时按 `busy` 处理。
 
-WSS 握手不再单独写入 D1。原先调用 `recordEdge` 的服务端代码请改用 [握手处理器](src/lib/server/protocol/socket.ts) 的 `session.pending`，保留原始握手时间、RTT 和凭证标识。连接首次 `stored` 时合并较新的观测。只建连或仅重传旧报告后断开不会刷新 RTT。现有数据库和 Agent 无需迁移。
+WSS 握手不再单独写入 D1。原先调用 `recordEdge` 的服务端代码请改用 [握手处理器](src/lib/server/protocol/socket.ts) 的 `session.pending`，保留原始握手时间、RTT 和凭证标识。连接首次 `stored` 时合并较新的观测。只建连或仅重传旧报告后断开不会刷新 RTT。握手观测合并本身无需迁移。
 
 POST 将本次有效观测放入第五个参数的 `postEdge`，省略连接会话，只在 `stored` 时随快照提交。
 
-[接收缓存](docs/ingestion.md)在完成验签和业务校验后生效。满额缓存的剩余时间超过 1 秒且不超过 60 秒时直接拒绝。时钟偏差或人为重置配额时仍有误拒可能。凭证和配置命中且无冲突时，POST 正常存储需一次 D1 状态读取和一次批量提交。WSS 还可复用连接内状态，省去状态读取。所有获准提交仍由 D1 原子检查。无需迁移数据库或修改 Agent。
+[接收缓存](docs/ingestion.md)在完成验签和业务校验后生效。满额缓存的剩余时间超过 1 秒且不超过 60 秒时直接拒绝。时钟偏差或人为重置配额时仍有误拒可能。凭证和配置命中且无冲突时，POST 正常存储需一次 D1 状态读取和一次批量提交。WSS 还可复用连接内状态，省去状态读取。所有获准提交仍由 D1 原子检查。接收缓存本身无需迁移。
 
 设备维护使用 `rotateCredential`、`setDeviceEnabled`、`deleteDevice`，注销会级联删除凭证与历史。全局配置用 `readSettings` 和 `saveSetting` 按修订号读写，首次创建传入版本 0，保存时把 `CACHE` 作为第五个参数传入以主动失效缓存。示例和边界用例见[本地 D1 测试](tests/storage.test.mjs)。
 
@@ -117,7 +123,7 @@ Kagami 只接受与配置精确匹配的路径，按 Worker 收到的 URL 核对
 
 ### 首次部署的存储资源
 
-创建绑定与建表分开执行。构建、预览和 `pnpm db:migrate` 均不会迁移远程库。上线写入前需另行确认目标库并应用[业务迁移](migrations/0001_board.sql)。
+创建绑定与建表分开执行。构建、预览和 `pnpm db:migrate` 均不会迁移远程库。上线写入前需另行确认目标库并应用[全部业务迁移](migrations/)。
 
 配置保留 `DB` 和 `CACHE` 的绑定名，省略资源 ID，使用 [Wrangler 自动创建资源](https://developers.cloudflare.com/workers/wrangler/configuration/#automatic-provisioning)。通过命令行部署时 Wrangler 可将资源 ID 写回配置文件。通过 Git 部署后应在控制台核对绑定。不要将个人账户的资源 ID 合入公共模板。
 

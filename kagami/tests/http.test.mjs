@@ -1,7 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { migrate } from './migrate.mjs';
 import { getPlatformProxy } from 'wrangler';
 import { client } from '../scripts/client.mjs';
 import { probeRequest } from '../src/lib/server/protocol/router.ts';
@@ -18,8 +18,7 @@ const json = (reported_at, data = []) => JSON.stringify({ version: 1, reported_a
 before(async () => {
 	proxy = await getPlatformProxy({ persist: false, remoteBindings: false });
 	db = proxy.env.DB;
-	const sql = await readFile(new URL('../migrations/0001_board.sql', import.meta.url), 'utf8');
-	await db.batch(sql.split(';').filter(s => s.trim()).map(s => db.prepare(s)));
+	await migrate(db);
 });
 after(async () => proxy?.dispose());
 
@@ -126,7 +125,7 @@ test('首次分块 POST 无需握手，可收满 65536 字节，只有 stored �
 	assert.ok(row.edge_at_ms <= row.received_ms);
 	assert.deepEqual(JSON.parse(row.latency), { 'edge.rtt_ms': 0 });
 	const point = await db.prepare('SELECT latency FROM probe_history WHERE device_uuid=?').bind(uuid).first();
-	const sameSlot = Math.floor(row.edge_at_ms / 300000) === Math.floor(s / 300);
+	const sameSlot = Math.floor(row.edge_at_ms / 60000) === Math.floor(s / 60);
 	assert.deepEqual(JSON.parse(point.latency), sameSlot ? { e: 0 } : null);
 	assert.equal(ack(await ackBytes(await post(packet(payload), { rtt: 7 })), s), 'ignored');
 	await rejected(await post(packet(json(s + 59)), { rtt: 8 }), 429, 'interval');
@@ -172,6 +171,9 @@ test('POST 使用 WSS 缓存的凭证，密钥轮换后拒绝旧签名并接受�
 	assert.equal(prepared - batched, 1);
 	assert.equal(batches, 1);
 	env.DB = db;
+	const points = await db.prepare('SELECT reported_at FROM probe_history WHERE device_uuid=? ORDER BY reported_at')
+		.bind(uuid).all();
+	assert.deepEqual(points.results.map(row => row.reported_at), [s, s + 60]);
 	const key = randomBytes(32);
 	await rotateCredential(db, uuid, 1, key, master);
 	await rejected(await post(packet(json(s + 120))), 401);
