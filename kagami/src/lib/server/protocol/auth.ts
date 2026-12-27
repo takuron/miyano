@@ -40,7 +40,7 @@ export async function authenticate(
 	};
 	// 握手不经过报告提交，单独检查撤销、禁用和重新登记。报告在 D1 裁决时检查。
 	if (key && mode === 'upgrade') {
-		const active = await env.DB.prepare(`SELECT 1 FROM probe_credentials c JOIN probe_latest p USING(device_uuid)
+		const active = await env.DB.prepare(`SELECT 1 FROM probe_credentials c JOIN probe_devices p USING(device_uuid)
 			WHERE c.device_uuid=? AND c.revision=? AND c.nonce=? AND p.enabled=1`)
 			.bind(uuid, key.revision, key.nonce).first();
 		if (!active) key = null;

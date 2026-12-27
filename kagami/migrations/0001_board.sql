@@ -1,4 +1,4 @@
-CREATE TABLE probe_latest (
+CREATE TABLE probe_devices (
     device_uuid TEXT PRIMARY KEY CHECK (
         length(device_uuid) = 36 AND substr(device_uuid, 9, 1) = '-'
         AND substr(device_uuid, 14, 1) = '-' AND substr(device_uuid, 19, 1) = '-'
@@ -6,6 +6,31 @@ CREATE TABLE probe_latest (
         AND replace(device_uuid, '-', '') NOT GLOB '*[^0-9a-f]*'
     ),
     enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    expected_report_interval_s INTEGER NOT NULL DEFAULT 300 CHECK (expected_report_interval_s >= 60),
+    -- 第 2 个周期后降级，离线阈值更晚，换算毫秒不能超出安全整数。
+    offline_after_periods INTEGER NOT NULL DEFAULT 3 CHECK (
+        offline_after_periods >= 3 AND offline_after_periods <= 9007199254740 / expected_report_interval_s
+    ),
+    name TEXT CHECK (name IS NULL OR length(trim(name)) > 0),
+    description TEXT,
+    group_name TEXT,
+    region TEXT,
+    location TEXT,
+    provider TEXT,
+    tags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags) AND json_type(tags) = 'array'),
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    visibility INTEGER NOT NULL DEFAULT 0 CHECK (visibility IN (0, 1, 2)),
+    permissions INTEGER NOT NULL DEFAULT 0 CHECK (permissions IN (0, 1, 2, 3)),
+    whitelist TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(whitelist) AND json_type(whitelist) = 'array'),
+    blacklist TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(blacklist) AND json_type(blacklist) = 'array'),
+    asset_metadata TEXT CHECK (asset_metadata IS NULL OR (json_valid(asset_metadata) AND json_type(asset_metadata) = 'object')),
+    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch()) CHECK (updated_at >= 0),
+    CHECK (visibility = 0 OR name IS NOT NULL)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE probe_latest (
+    device_uuid TEXT PRIMARY KEY REFERENCES probe_devices(device_uuid) ON DELETE CASCADE,
     status INTEGER CHECK (status IN (0, 4, 8)),
     reported_at INTEGER CHECK (reported_at BETWEEN 1 AND 9007199254740991),
     received_ms INTEGER CHECK (received_ms >= 0),
@@ -58,8 +83,8 @@ CREATE TABLE probe_latest (
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE probe_history (
-    device_uuid TEXT NOT NULL REFERENCES probe_latest(device_uuid) ON DELETE CASCADE,
-    slot INTEGER NOT NULL CHECK (slot BETWEEN 0 AND 8639),
+    device_uuid TEXT NOT NULL REFERENCES probe_devices(device_uuid) ON DELETE CASCADE,
+    slot INTEGER NOT NULL CHECK (slot BETWEEN 0 AND 43199),
     reported_at INTEGER NOT NULL CHECK (reported_at BETWEEN 1 AND 9007199254740991),
     status INTEGER NOT NULL CHECK (status IN (0, 4, 8)),
     sys TEXT CHECK (sys IS NULL OR (json_valid(sys) AND json_type(sys) = 'object')),
@@ -90,11 +115,11 @@ CREATE TABLE probe_history (
                  AND json_extract(net, '$.d') NOT GLOB '*[^0-9]*'))
             AND json_extract(net, '$.ds') BETWEEN 1 AND reported_at)),
     PRIMARY KEY (device_uuid, slot),
-    CHECK (slot = (reported_at / 300) % 8640)
+    CHECK (slot = (reported_at / 60) % 43200)
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE probe_credentials (
-    device_uuid TEXT PRIMARY KEY REFERENCES probe_latest(device_uuid) ON DELETE CASCADE,
+    device_uuid TEXT PRIMARY KEY REFERENCES probe_devices(device_uuid) ON DELETE CASCADE,
     psk_encrypted BLOB NOT NULL CHECK (length(psk_encrypted) = 48),
     nonce BLOB NOT NULL CHECK (length(nonce) = 12),
     key_version INTEGER NOT NULL CHECK (key_version > 0),

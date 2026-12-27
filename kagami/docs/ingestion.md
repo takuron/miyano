@@ -2,7 +2,7 @@
 
 面向个人自部署、每台设备通常 300 秒上报一次的场景。首版沿用一个 SvelteKit Worker 和一个 D1 数据库。范围限于 Agent 周期上报接收、Board 定时 HTTP 请求、数据分析与轮换。HTTP 请求暂按 Board 主动拉取预先配置的外部数据设计，具体来源和格式待定。KV 缓存加密凭证、解禁时间和全局设置。Worker 可提前拒绝超额报告，只有 D1 可以批准提交。首版无需新增常驻服务、消息队列或 Durable Objects。
 
-**当前进度。** 已实现 [D1 四表迁移](../migrations/)、业务字段转换、按设备裁决、流量累计和历史槽位写入。入口为服务端 [commitReport](../src/lib/server/storage/reports.ts)，调用边界见[开发说明](../README.md)。第 2 节已实现 WSS 和 HTTPS POST 接入、验签、签名 ACK 和[本地联调](../README.md#本地上报调试)。定时对外请求和独立分析任务仍属计划，尚未提供前端查询。
+**当前进度。** 已实现 [D1 五表建库](../migrations/)、业务字段转换、按设备裁决、流量累计和历史槽位写入。入口为服务端 [commitReport](../src/lib/server/storage/reports.ts)，调用边界见[开发说明](../README.md)。第 2 节已实现 WSS 和 HTTPS POST 接入、验签、签名 ACK 和[本地联调](../README.md#本地上报调试)。定时对外请求和独立分析任务仍属计划，尚未提供前端查询。
 
 协议依据为 [v1 总览](https://github.com/takuron/miyano/blob/main/protocol/README.md)、[传输规范](https://github.com/takuron/miyano/blob/main/protocol/transport.md) 第 5～9 节、[Report 封装](https://github.com/takuron/miyano/blob/main/protocol/report.md) 和[字段规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md)。下文的表名、保留期、调度周期和部署步骤均为 Board 设计选择，不改变 v1 报文。
 
@@ -30,7 +30,7 @@ Cron → 轮流领取到期的外部 HTTP 数据源 → 重算已结束的时间
 | `src/lib/server/jobs/` | Cron 分派、HTTP 拉取、任务租约与失败退避 |
 | `src/lib/server/analysis/` | 时间分桶、缺口标记、聚合、清理 |
 
-构建与运行只依赖 `kagami/`。在仓库维护阶段将支持的字段定义和测试向量同步到面板内，记录来源修订号，仓库级检查对照协议。部署按钮复制子目录后仍能独立测试和构建。字段总表修订 8 的 612 个 ID 中，计划项为 71 个 Agent 字段、1 个 Board 观测项和 2 个 Board 本地统计项。按实际支持的键解释，不能用计划清单限制通用封装。
+构建与运行只依赖 `kagami/`。在仓库维护阶段将支持的字段定义和测试向量同步到面板内，记录来源修订号，仓库级检查对照协议。部署按钮复制子目录后仍能独立测试和构建。字段总表修订 9 排除 16 个只供读取的趋势 ID 后，余下的 612 个 ID 中，计划项为 71 个 Agent 字段、1 个 Board 观测项和 2 个 Board 本地统计项。按实际支持的键解释，不能用计划清单限制通用封装。
 
 ## 2. 接收顺序
 
@@ -70,12 +70,13 @@ Cron → 轮流领取到期的外部 HTTP 数据源 → 重算已结束的时间
 
 ## 3. D1 监控数据
 
-四张核心表的字段、类型、键、建表 SQL 和轮换规则以 [D1 数据库字段规范](database.md) 为准。
+五张核心表的字段、类型、键、建表 SQL 和轮换规则以 [D1 数据库字段规范](database.md) 为准。
 
-- `probe_latest` 每台已登记设备一行，唯一设备标识为 `device_uuid`。设备身份、接收配额、当前快照、接入观测和流量进度分别维护。上报只替换 Agent 提供的当前数据，不能覆盖 Board 独立观测。
+- `probe_devices` 以 `device_uuid` 登记设备，保存启停、展示资料、权限与巡查周期。登记时原子创建主行、空快照和凭证。注销时级联删除快照、历史及凭证。
+- `probe_latest` 每台已登记设备一行，维护接收配额、当前快照、接入观测和流量进度。上报只替换 Agent 提供的当前数据，不能覆盖 Board 独立观测。
 - `probe_history` 逐份保存窗口内的 stored 报告，按 `reported_at` 所在的 UTC 分钟定位，按 `(device_uuid, slot)` 循环使用每台设备的 43,200 个槽位。无指标时也可保留状态。
 - `board_settings` 按类别与键保存配置和状态，与设备生命周期独立。
-- `probe_credentials` 按设备 UUID 保存加密凭证，启停设备更新最新行版本，轮换凭证更新凭证版本，让并发提交能核对验签时的有效凭证。禁止向日志或 KV 暴露明文密钥、认证头和完整入口。
+- `probe_credentials` 按设备 UUID 保存加密凭证，启停设备只更新设备主行，轮换凭证更新凭证版本，让并发提交能核对验签时的有效凭证。禁止向日志或 KV 暴露明文密钥、认证头和完整入口。
 
 ## 4. 跨实例一致性与 ACK
 

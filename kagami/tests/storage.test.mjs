@@ -520,28 +520,95 @@ test('跨分钟仍按汇报秒判定间隔，非整分起报和非整分周期�
 		times.map(t => [start + t, Math.floor((start + t) / 60) % 43200]));
 });
 
-test('升级五分钟历史时保留过期行、原始汇报秒及分类，槽位从 43199 回绕到 0', async () => {
-	const isolated = await getPlatformProxy({ persist: false, remoteBindings: false });
-	try {
-		const oldDb = isolated.env.DB;
-		await migrate(oldDb, '0001');
-		const id = crypto.randomUUID();
-		await registerDevice(oldDb, id, randomKey(), master);
-		const boundary = 43200 * 60 * 600;
-		for (const time of [boundary - 13, boundary + 47]) {
-			await oldDb.prepare(`INSERT INTO probe_history(device_uuid,slot,reported_at,status,cpu,net)
-				VALUES (?,?,?,4,'{"c":2}','{"u":"123","us":1}')`)
-				.bind(id, Math.floor(time / 300) % 8640, time).run();
-		}
-		const rows = () => oldDb.prepare('SELECT * FROM probe_history ORDER BY reported_at').all();
-		const before = (await rows()).results;
-		await migrate(oldDb, '0002');
-		assert.deepEqual((await rows()).results, [{ ...before[0], slot: 43199 }, { ...before[1], slot: 0 }]);
-		await assert.rejects(oldDb.prepare('UPDATE probe_history SET slot=43200 WHERE slot=0').run());
-		await assert.rejects(oldDb.prepare('UPDATE probe_history SET slot=1 WHERE slot=0').run());
-		await deleteDevice(oldDb, id);
-		assert.equal((await rows()).results.length, 0);
-	} finally {
-		await isolated.dispose();
+test('设备巡查周期独立设置，离线阈值严格晚于两倍期望周期，上报不改写配置', async () => {
+	const id = await device();
+	const other = await device();
+	const intervals = uuid => db.prepare(`SELECT expected_report_interval_s, offline_after_periods
+		FROM probe_devices WHERE device_uuid=?`).bind(uuid).first();
+	const configure = (seconds, periods) => db.prepare(`UPDATE probe_devices
+		SET expected_report_interval_s=?, offline_after_periods=? WHERE device_uuid=?`)
+		.bind(seconds, periods, id).run();
+	const defaults = { expected_report_interval_s: 300, offline_after_periods: 3 };
+	assert.deepEqual(await intervals(id), defaults);
+	for (const [seconds, periods] of [[59, 3], [60, 2], [60, 3.5], [60, null], [60, 150119987580]]) {
+		await assert.rejects(configure(seconds, periods));
 	}
+	await configure(60, 5);
+	await db.prepare('UPDATE probe_devices SET expected_report_interval_s=120 WHERE device_uuid=?')
+		.bind(id).run();
+	await commitReport(db, id, 1, report());
+	assert.deepEqual(await intervals(id), { expected_report_interval_s: 120, offline_after_periods: 5 });
+	assert.deepEqual(await intervals(other), defaults);
+});
+
+test('设备主表独立保留展示配置，禁用后旧连接和重传均不能写入', async () => {
+	const id = await device();
+	const config = () => db.prepare('SELECT * FROM probe_devices WHERE device_uuid=?').bind(id).first();
+	const initial = await config();
+	assert.equal(initial.enabled, 1);
+	assert.equal(initial.visibility, 0);
+	assert.equal(initial.permissions, 0);
+	assert.equal(initial.name, null);
+	assert.equal(initial.asset_metadata, null);
+	for (const key of ['tags', 'whitelist', 'blacklist']) assert.equal(initial[key], '[]');
+	for (const change of ["visibility=2", "name=' '", "permissions=4", "tags='{}'",
+		"blacklist='null'", "whitelist='{}'", "asset_metadata='[]'"]) {
+		await assert.rejects(db.prepare(`UPDATE probe_devices SET ${change} WHERE device_uuid=?`).bind(id).run());
+	}
+	await db.prepare(`UPDATE probe_devices SET name='test', visibility=2, permissions=1,
+		whitelist='["cpu.used_pct"]', revision=revision+1 WHERE device_uuid=?`).bind(id).run();
+	const saved = await config();
+	const hints = await deviceHints(id);
+	const session = {};
+	assert.equal(await commitReport(db, id, 1, report(), hints, session), 'stored');
+	assert.ok(session.last);
+	assert.deepEqual(await config(), saved);
+	const snapshot = await latest(id);
+	assert.equal(await setDeviceEnabled(db, id, false), true);
+	assert.equal((await config()).revision, saved.revision + 1);
+	for (const offset of [0, 60]) {
+		assert.equal(await commitReport(db, id, 1, report(offset), hints, session), 'unauthorized');
+	}
+	assert.deepEqual(await latest(id), snapshot);
+	assert.equal((await history(id)).length, 1);
+	await setDeviceEnabled(db, id, true);
+	assert.equal(await commitReport(db, id, 1, report(60), hints, session), 'stored');
+	assert.equal((await config()).whitelist, saved.whitelist);
+	await deleteDevice(db, id);
+	assert.equal(await config(), null);
+	assert.equal(await commitReport(db, id, 1, report(120), hints, session), 'unauthorized');
+});
+
+test('登记凭证失败时设备和空快照一并回滚', async () => {
+	const id = crypto.randomUUID();
+	await db.prepare(`CREATE TRIGGER reject_registration BEFORE INSERT ON probe_credentials
+		BEGIN SELECT RAISE(ABORT, 'test'); END`).run();
+	try {
+		await assert.rejects(registerDevice(db, id, randomKey(), master));
+		assert.equal(await db.prepare('SELECT 1 FROM probe_devices WHERE device_uuid=?').bind(id).first(), null);
+		assert.equal(await latest(id), null);
+	} finally {
+		await db.prepare('DROP TRIGGER reject_registration').run();
+	}
+});
+
+test('分钟历史从 43199 回绕到 0，删除设备主行直接级联所有关联行', async () => {
+	const id = await device();
+	const boundary = 43200 * 60 * 600;
+	for (const time of [boundary - 13, boundary + 47]) {
+		await db.prepare(`INSERT INTO probe_history(device_uuid,slot,reported_at,status)
+			VALUES (?,?,?,4)`).bind(id, Math.floor(time / 60) % 43200, time).run();
+	}
+	assert.deepEqual((await history(id)).map(row => row.slot), [43199, 0]);
+	for (const slot of [43200, 1]) {
+		await assert.rejects(db.prepare('UPDATE probe_history SET slot=? WHERE device_uuid=? AND slot=0')
+			.bind(slot, id).run());
+	}
+	for (const table of ['probe_latest', 'probe_history', 'probe_credentials']) {
+		const fk = await db.prepare(`PRAGMA foreign_key_list(${table})`).first();
+		assert.equal(fk.table, 'probe_devices');
+		assert.equal(fk.on_delete, 'CASCADE');
+	}
+	await deleteDevice(db, id);
+	assert.equal((await history(id)).length, 0);
 });

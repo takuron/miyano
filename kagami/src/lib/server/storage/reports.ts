@@ -22,8 +22,10 @@ interface State extends TrafficRow {
 }
 
 function credentialGuard(matchNonce = false) {
-	return `enabled=1 AND EXISTS (
-		SELECT 1 FROM probe_credentials c WHERE c.device_uuid=probe_latest.device_uuid
+	// 即使连接复用快照，提交时仍须从设备主表核对启用状态。
+	return `EXISTS (
+		SELECT 1 FROM probe_credentials c JOIN probe_devices d USING (device_uuid)
+		WHERE c.device_uuid=probe_latest.device_uuid AND d.enabled=1
 		AND c.revision=?${matchNonce ? ' AND c.nonce=?' : ''}
 	)`;
 }

@@ -1,8 +1,8 @@
 # MiyaNoKagami · D1 数据库字段规范 v1
 
-本文定义 [Board 接收与分析核心](ingestion.md) 的四张表。第 9 节给出[迁移目录](../migrations/)和本地验证步骤。现阶段已实现服务端收集与存储，读取、展示和端点差分为后续设计。账号、探针入口和独立 HTTP 请求任务不在本规范内。
+本文定义 [Board 接收与分析核心](ingestion.md) 的五张表。第 9 节给出[迁移目录](../migrations/)和本地验证步骤。现阶段已实现服务端收集与存储，读取、展示和端点差分为后续设计。账号、探针入口和独立 HTTP 请求任务不在本规范内。
 
-依据 [Report v1](https://github.com/takuron/miyano/blob/main/protocol/report.md)、[传输规范第 6 节](https://github.com/takuron/miyano/blob/main/protocol/transport.md)、[字段规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md) 和[字段总表修订 8](https://github.com/takuron/miyano/blob/main/protocol/field-registry.json)。线上格式不变。数据库的类型转换、摘要和历史短键仅在 Board 内使用。
+依据 [Report v1](https://github.com/takuron/miyano/blob/main/protocol/report.md)、[传输规范第 6 节](https://github.com/takuron/miyano/blob/main/protocol/transport.md)、[字段规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md) 和[字段总表修订 9](https://github.com/takuron/miyano/blob/main/protocol/field-registry.json)。线上格式不变。数据库的类型转换、摘要和历史短键仅在 Board 内使用。
 
 ## 1. 核心模型
 
@@ -10,12 +10,13 @@
 
 | 表 | 主键 | 行数与职责 |
 |---|---|---|
-| `probe_latest` | `device_uuid` | 每台设备一行，保存登记身份、接收状态、最新快照、摘要和实时流量累计 |
+| `probe_devices` | `device_uuid` | 设备主表，保存启停、展示资料、公开权限、巡查周期和配置版本 |
+| `probe_latest` | `device_uuid` | 每台设备一行，保存接收状态、最新快照、摘要和实时流量累计 |
 | `probe_history` | `(device_uuid, slot)` | 每台最多 43,200 行。每份窗口内的 stored 报告保留选定指标及可统计方向的累计字节数 |
 | `probe_credentials` | `device_uuid` | 每台已配置设备一行，独立保存加密的 PSK 和轮换信息 |
 | `board_settings` | `(category, key)` | 每个类别内的配置项一行，无设备外键 |
 
-历史和凭证用同名外键引用最新表。登记时在同一事务创建最新行和凭证行。缺凭证或禁用的设备拒绝认证。禁用保留数据，注销删除最新行并级联清除历史和凭证。全局设置独立保留。
+快照、历史和凭证各自通过 `device_uuid` 引用设备主表。登记时在同一事务创建主行、空快照和凭证。缺凭证或禁用的设备拒绝认证。禁用保留数据，注销删除主行并级联清除快照、历史和凭证。全局设置独立保留。
 
 `probe_latest` 与 `probe_history` 使用相同的 **16 个业务分类列和 1 个扩展列**。分类决定数据放在哪里，字段注册表决定每项数据的含义和公开等级。新增同类指标只需在对应 JSON 对象中增加键，列结构保持稳定。
 
@@ -23,7 +24,7 @@
 
 ## 2. 共用分类表
 
-保留字段注册表的 38 个细组和 612 个预定义 ID。下表按原分组归入数据库列，数量包含预留项，不代表每台设备必须上报这些字段。
+字段总表共 38 个细组、628 个 ID。下表只统计 612 个存储候选项。另有 16 个 `.trend` 权限 ID 与原字段同组，读取时沿用原字段的历史列和短键，不新增列或短键。按原分组归入数据库列，数量包含预留项，不代表每台设备必须上报这些字段。
 
 | 列名 | 对应的注册表分组 | ID 数 |
 |---|---|---:|
@@ -58,11 +59,13 @@
 
 三项都以毫秒计。未知时留空，真实的零值有效。三种延迟不能相互代填，握手观测不能当作每次上报都产生的新测量。
 
-## 3. 设备与最新快照表 `probe_latest`
+## 3. 设备主表 `probe_devices` 与最新快照表 `probe_latest`
 
-**一行代表一台已登记设备。** 设备身份在登记后保持稳定。收到新的有效快照后，当前数据整体替换。注册后还没有数据、设备主动报告离线、设备长期未上报是三个独立状态。
+**主表与最新快照一一对应。** 设备身份在登记后保持稳定。收到新的有效快照后，当前数据整体替换。注册后还没有数据、设备主动报告离线、设备长期未上报是三个独立状态。
 
 ### 3.1 身份与状态
+
+**设备主表 `probe_devices`**
 
 各表中“必填”表示 `NOT NULL`，“可空”默认 SQL `NULL`。整数时间均为 UTC，精度随字段注明。业务层验证 UUID 格式、输入来源、数值精度和跨字段条件，数据库约束见第 9 节。
 
@@ -70,6 +73,18 @@
 |---|---|---|
 | `device_uuid` | TEXT 主键，必填 | 规范小写 UUID，按 8-4-4-4-12 分组，登记后不可变 |
 | `enabled` | INTEGER 必填，默认 1 | 1 允许认证，0 停止接收。独立于整机声明状态 |
+| `expected_report_interval_s` | INTEGER 必填，默认 300 | 期望汇报周期 P，单位为秒，至少 60，建议与本机向该 Board 的汇报周期一致 |
+| `offline_after_periods` | INTEGER 必填，默认 3 | 离线定义周期数 X，至少 3，P × X × 1000 不得超出安全整数 |
+
+其余设备列见[设备主表完整字段](display.md)。名称、分组、标签、地区、服务商、排序、可见性、模板、名单和预留资产信息都保存在主表。配置版本 `revision` 从 1 开始，更新时递增并设置 `updated_at`。快照版本和凭证版本各自独立。
+
+**巡查计划。** 期望汇报周期和离线周期数按设备独立配置。接收报告不改写配置，不据此改变限流或 Agent 调度。[查询草案](query-api.md#展示状态与巡查)预定从最后一次已存报告的 `received_ms` 起，满 2P 秒标记降级，满 XP 秒标记离线。X 指自上次接收起的总周期数。未汇报时保持未知。巡查尚未运行，不改写原始声明和历史。
+
+**最新快照表 `probe_latest`**
+
+| 字段 | D1 类型与默认 | 含义与写入条件 |
+|---|---|---|
+| `device_uuid` | TEXT 主键，必填 | 外键引用 `probe_devices.device_uuid`，删除时级联 |
 | `status` | INTEGER 可空 | Agent 声明，0 离线、4 降级、8 正常。未上报时为 NULL，过期或连接中断不改写 |
 | `reported_at` | INTEGER 可空 | 最近已保存 Report 的正整数 Unix 秒。参与去重、最小间隔、流量终点和历史分段 |
 | `received_ms` | INTEGER 可空 | Board 收齐最近已保存 Report 的 Unix 毫秒。提交、重传、握手及心跳时间不得代填 |
@@ -222,7 +237,7 @@ WSS 与 POST 跨实例共用三个名额。D1 执行原子条件更新时取一�
 
 | 字段 | D1 类型与默认 | 含义与约束 |
 |---|---|---|
-| `device_uuid` | TEXT 必填 | 复合主键第一列，外键引用 `probe_latest.device_uuid`，删除时级联 |
+| `device_uuid` | TEXT 必填 | 复合主键第一列，外键引用 `probe_devices.device_uuid`，删除时级联 |
 | `slot` | INTEGER 必填 | 复合主键第二列，设备内的循环槽位 0～43,199 |
 | `reported_at` | INTEGER 必填 | 报告的实际汇报时间，正整数 Unix 秒。用于时间范围过滤、排序和防止旧周期覆盖 |
 | `status` | INTEGER 必填 | 该报告的设备声明，0 离线、4 降级、8 正常 |
@@ -324,7 +339,7 @@ const rxBytes = a.d != null && b.d != null && a.ds != null && a.ds === b.ds
 
 当前阶段只定义接收、存储和内部统计。设备认证通过后，最新表按来源与值校验规则保存所有受支持的有效字段。摘要和历史的字段选择只决定各自保存的内容，不影响最新快照。跨设备筛选读取最新分类，历史查询只使用已留存的记录。
 
-本阶段不设计逐设备公开权限，也不增加相关表、列或全局设置。字段总表中的隐私等级保留供后续展示阶段使用。数据库记录和内部摘要不能直接作为公开响应，服务端输出过滤留待展示阶段设计。
+数据库记录和内部摘要不能直接作为公开响应。单机权限列已在主表定义，公开读取过滤与全局默认值的设计见[机器展示草案](display.md)。
 
 ## 7. 设备凭证表 `probe_credentials`
 
@@ -332,7 +347,7 @@ const rxBytes = a.d != null && b.d != null && a.ds != null && a.ds === b.ds
 
 | 字段 | D1 类型与默认 | 含义与约束 |
 |---|---|---|
-| `device_uuid` | TEXT 主键，必填 | 外键引用 `probe_latest.device_uuid`，删除时级联 |
+| `device_uuid` | TEXT 主键，必填 | 外键引用 `probe_devices.device_uuid`，删除时级联 |
 | `psk_encrypted` | BLOB 必填 | 32 字节密文后接 16 字节认证标签，共 48 字节 |
 | `nonce` | BLOB 必填 | 12 字节随机 IV，每次加密重新生成，同一主密钥下不得复用 |
 | `key_version` | INTEGER 必填 | 加密本行的 Board 主密钥版本，正整数 |
@@ -342,7 +357,7 @@ const rxBytes = a.d != null && b.d != null && a.ds != null && a.ds === b.ds
 
 1. **登记。** 先把标准 Base64 配置解码为 32 字节，再使用 [Web Crypto](https://developers.cloudflare.com/workers/runtime-apis/web-crypto/) 的 AES-256-GCM 封装。[GCM 参数](https://developer.mozilla.org/en-US/docs/Web/API/AesGcmParams)采用 96 位随机 IV 和 128 位标签。附加认证数据为 UTF-8 编码的 `kagami/psk/v1|设备UUID|主密钥版本|凭证修订号`，竖线为字面分隔符，UUID 使用规范小写文本，两个版本号均为无前导零的十进制。密文和 nonce 使用原始字节绑定。
 2. **认证。** WSS 握手和每条 Report 均按 UUID 检查启用状态及当前凭证。机密材料的持久化以 D1 为准，[KV 缓存](ingestion.md)中的凭证仅限加密封装。握手和报告获准前校验凭证修订号与 nonce，因满额缓存提前拒绝的报告不会执行 D1 复核。POST 与 WSS 报告共用认证及限流缓存。只在服务端内存解密并执行 HMAC。未知、禁用或缺少凭证拒绝认证。主密钥不可用或解密失败视为服务端故障，拒绝处理并返回 busy，不回显内部异常。快照提交再核对最新行和凭证行各自的 revision。
-3. **轮换。** 替换设备 PSK 需要同步更新对应 Agent。轮换 Board 主密钥时先保留旧版本解密能力，分批重新封装相同 PSK，逐行条件更新并核验，Agent 无需调整。启停设备递增最新行的 revision。凭证轮换不修改历史或累计值。
+3. **轮换。** 替换设备 PSK 需要同步更新对应 Agent。轮换 Board 主密钥时先保留旧版本解密能力，分批重新封装相同 PSK，逐行条件更新并核验，Agent 无需调整。启停设备只递增主表的 revision。快照提交的条件语句直接核对主表 enabled，已缓存连接也不能绕过停用状态。凭证轮换不修改历史或累计值。
 4. **隔离。** 主密钥独立备份，恢复时核对所有密钥版本。严禁将主密钥或明文 PSK 放入普通配置、日志、KV、摘要、历史和浏览器响应。常规监控查询不得联查凭证。
 
 ## 8. 全局配置表 `board_settings`
@@ -373,15 +388,13 @@ const rxBytes = a.d != null && b.d != null && a.ds != null && a.ds === b.ds
 
 [初始建表 SQL](../migrations/0001_board.sql) 使用联合主键，支持按 category 读取整类及按 (category, key) 定位单行。例如旧键 `probe.summary_fields` 拆成类别 `probe` 和键 `summary_fields`。值结构、缓存与版本策略见[分类配置](settings.md)。
 
-**旧开发库需要重建。** 重跑已登记的初始迁移不会修改旧表。本次没有增量升级脚本。停服并确认数据可丢弃后，仅删除 kagami 下 `.wrangler/state/v3/`、`.local-debug/state/v3/` 以及旧版 `.local-debug/state/` 内的 d1 和 kv 子目录。此操作会清空本地设备、历史和配置。保留 `.dev.vars`、调试客户端配置和证书。普通库执行 `pnpm db:migrate`，隔离库按[本地调试流程](../README.md#本地上报调试)执行 `pnpm debug:seed`。`pnpm debug:clear` 只注销调试设备。
+**旧开发库需要重建。** 重跑已登记的初始迁移不会修改旧表。设备主表、分类配置和分钟历史直接定义在初始建表中，没有额外升级脚本。停服并确认数据可丢弃后，仅删除 kagami 下 `.wrangler/state/v3/`、`.local-debug/state/v3/` 以及旧版 `.local-debug/state/` 内的 d1 和 kv 子目录。此操作会清空本地设备、历史和配置。保留 `.dev.vars`、调试客户端配置和证书。普通库执行 `pnpm db:migrate`，隔离库按[本地调试流程](../README.md#本地上报调试)执行 `pnpm debug:seed`。`pnpm debug:clear` 只注销调试设备。
 
 ## 9. 建表与验证
 
-按顺序应用 [0001_board.sql](../migrations/0001_board.sql) 和 [0002_minute_history.sql](../migrations/0002_minute_history.sql)。第二版重建历史表，按原始汇报秒重算所有旧槽位。旧槽周期同为 30 天，每个旧槽对应五个独立的分钟槽，已有行不会互相覆盖。历史中未保存的报告无法补回。四表使用 STRICT 和 WITHOUT ROWID，在数据库中约束 UUID 格式、分类 JSON 类型、累计列与 JSON 一致性、历史槽位和累计短键配对。字段来源、值转换与业务关系由 [ingest](../src/lib/server/ingest/) 校验。
+[0001_board.sql](../migrations/0001_board.sql) 一次创建五张表，直接采用分钟槽位。五表使用 STRICT 和 WITHOUT ROWID，在数据库中约束 UUID 格式、分类 JSON 类型、累计列与 JSON 一致性、历史槽位和累计短键配对。字段来源、值转换与业务关系由 [ingest](../src/lib/server/ingest/) 校验。
 
 在 `kagami/` 执行 `pnpm db:migrate` 应用本地迁移，重复运行只处理尚未应用的版本。需要隔离时使用 `pnpm db:migrate --persist-to <临时目录>`。运行 `pnpm test` 会在独立的临时 D1 重新建表并验证写入、回滚和轮换，不依赖已迁移的开发库。
-
-若本地已按旧草案建表，先备份，再用原设备 UUID 关联并从汇报时间重算槽位。旧草案若已按位保存累计值，迁移时先确认单位及能否整除 8，再用整数除法一次性转换为字节。历史只迁移有可信连续段的方向到 `net`，保留同列其他指标。旧历史若缺少逐份去重进度，不能从速率或稀疏样本重建累计值。应隔离旧历史，从新基线启用差分。
 
 ### 9.1 主键与读取边界（后续查询示例）
 

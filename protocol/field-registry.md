@@ -2,7 +2,7 @@
 
 [协议总览](README.md) · [Report 负载规范](report.md) · [机器可读总表](field-registry.json) · [分组索引](#分组索引)
 
-**修订 8，共 38 组、612 个唯一 ID。** ✅ 共 74 项，包含 [Suzu 首版探针的 71 项参数](../suzu/docs/probe.md)、1 项 Board 观测值 `edge.rtt_ms` 和 2 项 Board 本地统计值。❎ 共 538 项。4 个 Report 顶层必填字段单列，不计入上述统计。
+**修订 9，共 38 组、628 个唯一 ID。** ✅ 共 90 项，包含 [Suzu 首版探针的 71 项参数](../suzu/docs/probe.md)、1 项 Board 观测值 `edge.rtt_ms`、2 项 Board 本地统计值和 16 项[历史趋势权限](fields.md#2-字段与权限)。❎ 共 538 项。4 个 Report 顶层必填字段单列，不计入上述统计。
 
 ## 如何读表
 
@@ -10,14 +10,15 @@
 - **Suzu（Agent）最低版本、Kagami（Board）最低版本**　分别记录首次支持该字段的探针和面板发行版本。仅由 Board 观测或计算的字段不填写 Suzu 版本。表的修订号、传输版本和负载版本均不能代填。
 - **上报范围**　[Report v1](report.md) 的 `data` 使用开放键。计划标记不参与收包判定。双方可发送对端尚未识别的扩展字段，接收方按通用规则检查后跳过未知项。Board 专属键出现在 Report 中时按未知键忽略，不构成载荷错误。
 - **机器可读格式**　JSON 中 `planned` 使用布尔值，`suzu_min_version` 和 `kagami_min_version` 未填写时为 `null`。`value_format` 记录已定义的值格式，未登记的键仍可传输，`kind` 表示单位或含义。`wire_value_type` 仅适用于 `Report.data[].v`，其值始终为字符串。集合和坐标对的编码尚未定义。
+- **趋势权限**　已有历史数据的字段在原组内登记 `原字段ID.trend`，单位指单点。顶层 `status` 的趋势归入“状态与公告”。趋势 ID 仅用于 Board 读取授权，JSON 中的 `derived_from` 指向来源。
 
 ## 公开级别
 
 | 级别 | ID 数量 | 建议策略 |
 |---|---:|---|
 | L0 | 33 | 低风险，可作为公开候选 |
-| L1 | 359 | 默认隐藏，允许管理员逐项批准公开 |
-| L2 | 220 | 仅授权管理员按需查看，禁止公开 |
+| L1 | 375 | 默认隐藏，允许管理员逐项批准公开 |
+| L2 | 220 | 敏感数据，默认隐藏，允许授权公开，管理界面提示风险 |
 
 默认场景为个人匿名状态页的低频快照。L0 也可能因设备身份、历史曲线或业务敏感性而需要隐藏。组合字段按更高风险处理。精确位置、用户和资产标识需单独评估必要性。
 
@@ -60,7 +61,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 - `measure`、`percent` 和 `load` 各分量最多 8 位小数，详见[业务规则](fields.md)第 3 节。
 - `cpu.used_pct` 扣除 idle、iowait 和 steal。`disk.used_pct` 按本地持久化文件系统容量加权。Windows 或确认无 Swap 时 Suzu 用 `swap.total_bytes="0"` 表示不可用。
 - Suzu 本版 `agent.healthy` 固定为 `"1"`，不参与设备状态判断。`agent.collection_ms` 只计算本轮本机采集耗时。
-- `message` 为 L1，设备向 Board 共享后，仍须管理员按设备明确批准才可公开。遵守[字段解释与展示](fields.md)第 7 节的 1～512 个 Unicode 标量值、最多 2,048 个 UTF-8 字节、单行纯文本及禁用字符规则。服务端校验，按文本节点显示，不解析 HTML、Markdown 或链接。不得自动拼入异常信息。
+- `message` 为 L1，设备向 Board 共享后，仍须管理员通过全局或单机展示策略授权才可公开。遵守[字段解释与展示](fields.md)第 7 节的 1～512 个 Unicode 标量值、最多 2,048 个 UTF-8 字节、单行纯文本及禁用字符规则。服务端校验，按文本节点显示，不解析 HTML、Markdown 或链接。不得自动拼入异常信息。
 - `diagnostic.note`、`diagnostic.last_error`、`system.logs` 只用于内部脱敏摘要，均属 L2，暂不实现。禁止将诊断内容回退到公告。
 - 内存、磁盘和 Swap 允许已用量为 0。已知总量为 0 表示不可用，不能退回百分比。全部缺项表示未提供。具体值可计算时优先。禁止借公开百分比输出隐藏的字节数。
 - `response_ms` 仅表示上报至 ACK 的往返。`probe.latency_ms` 暂不实现，其含义是管理员指定且获授权的外部健康检查。`disk.await_ms` 是磁盘 IO 耗时。
@@ -76,19 +77,19 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 
 | 序号 | 分组 | 合计 | 准备实现 ✅ | 暂不实现 ❎ | L0 | L1 | L2 |
 |---:|---|---:|---:|---:|---:|---:|---:|
-| 01 | [状态与公告](#group-01) | 9 | 3 | 6 | 2 | 4 | 3 |
+| 01 | [状态与公告](#group-01) | 12 | 6 | 6 | 2 | 7 | 3 |
 | 02 | [操作系统与内核](#group-02) | 17 | 4 | 13 | 1 | 13 | 3 |
 | 03 | [主机身份与时间](#group-03) | 19 | 2 | 17 | 0 | 8 | 11 |
 | 04 | [云平台与地理](#group-04) | 19 | 0 | 19 | 1 | 9 | 9 |
-| 05 | [探针自身](#group-05) | 26 | 9 | 17 | 2 | 10 | 14 |
-| 06 | [处理器](#group-06) | 35 | 10 | 25 | 2 | 28 | 5 |
-| 07 | [调度与负载](#group-07) | 5 | 3 | 2 | 0 | 5 | 0 |
-| 08 | [物理内存](#group-08) | 29 | 6 | 23 | 1 | 26 | 2 |
-| 09 | [交换空间](#group-09) | 10 | 6 | 4 | 1 | 8 | 1 |
+| 05 | [探针自身](#group-05) | 27 | 10 | 17 | 2 | 11 | 14 |
+| 06 | [处理器](#group-06) | 37 | 12 | 25 | 2 | 30 | 5 |
+| 07 | [调度与负载](#group-07) | 6 | 4 | 2 | 0 | 6 | 0 |
+| 08 | [物理内存](#group-08) | 30 | 7 | 23 | 1 | 27 | 2 |
+| 09 | [交换空间](#group-09) | 11 | 7 | 4 | 1 | 9 | 1 |
 | 10 | [资源压力](#group-10) | 5 | 3 | 2 | 0 | 5 | 0 |
-| 11 | [存储空间与IO](#group-11) | 32 | 10 | 22 | 2 | 24 | 6 |
+| 11 | [存储空间与IO](#group-11) | 35 | 13 | 22 | 2 | 27 | 6 |
 | 12 | [硬盘健康与阵列](#group-12) | 20 | 0 | 20 | 1 | 10 | 9 |
-| 13 | [主机网络计数](#group-13) | 25 | 13 | 12 | 0 | 20 | 5 |
+| 13 | [主机网络计数](#group-13) | 29 | 17 | 12 | 0 | 24 | 5 |
 | 14 | [网络身份与配置](#group-14) | 14 | 1 | 13 | 0 | 2 | 12 |
 | 15 | [连接与协议栈](#group-15) | 16 | 0 | 16 | 0 | 8 | 8 |
 | 16 | [授权目标的连通性](#group-16) | 24 | 0 | 24 | 5 | 16 | 3 |
@@ -114,7 +115,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 | 36 | [备份与恢复](#group-36) | 14 | 0 | 14 | 0 | 1 | 13 |
 | 37 | [安全状态](#group-37) | 15 | 0 | 15 | 0 | 0 | 15 |
 | 38 | [资源账单与到期提醒](#group-38) | 8 | 0 | 8 | 0 | 0 | 8 |
-| | **合计** | **612** | **74** | **538** | **33** | **359** | **220** |
+| | **合计** | **628** | **90** | **538** | **33** | **375** | **220** |
 
 <a id="group-01"></a>
 
@@ -122,8 +123,11 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 
 | ID | 数据含义 | 单位或形式 | 级别 | 准备实现 | Suzu（Agent）最低版本 | Kagami（Board）最低版本 |
 |---|---|---|---|---|---|---|
+| `status.trend` | 设备声明状态（0、4、8）趋势 | 枚举 | L1 | ✅ | | |
 | `response_ms` | 业务上报往返耗时 | 毫秒 | L0 | ✅ | | |
+| `response_ms.trend` | 业务上报往返耗时趋势 | 毫秒 | L1 | ✅ | | |
 | `edge.rtt_ms` | Cloudflare 接入 RTT | 毫秒 | L0 | ✅ | | |
+| `edge.rtt_ms.trend` | Cloudflare 接入 RTT 趋势 | 毫秒 | L1 | ✅ | | |
 | `message` | 服务器对外状态公告 | 纯文本 | L1 | ✅ | | |
 | `maintenance` | 正在维护 | 布尔 | L1 | ❎ | | |
 | `maintenance_until` | 预计维护结束时间 | Unix 秒 | L1 | ❎ | | |
@@ -218,6 +222,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 |---|---|---|---|---|---|---|
 | `agent.healthy` | 探针自检通过 | 布尔 | L0 | ✅ | | |
 | `agent.heartbeat_rtt_ms` | WebSocket 心跳 RTT | 毫秒 | L0 | ✅ | | |
+| `agent.heartbeat_rtt_ms.trend` | WebSocket 心跳 RTT 趋势 | 毫秒 | L1 | ✅ | | |
 | `agent.version` | 软件版本 | 纯文本 | L1 | ✅ | | |
 | `agent.arch` | 构建架构 | 枚举 | L1 | ❎ | | |
 | `agent.os` | 构建目标系统 | 枚举 | L1 | ❎ | | |
@@ -250,6 +255,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 | ID | 数据含义 | 单位或形式 | 级别 | 准备实现 | Suzu（Agent）最低版本 | Kagami（Board）最低版本 |
 |---|---|---|---|---|---|---|
 | `cpu.used_pct` | 整机CPU使用率 | 百分比 | L0 | ✅ | | |
+| `cpu.used_pct.trend` | 整机 CPU 使用率趋势 | 百分比 | L1 | ✅ | | |
 | `cpu.arch` | 处理器架构 | 枚举 | L0 | ✅ | | |
 | `cpu.model` | 型号 | 纯文本 | L1 | ✅ | | |
 | `cpu.vendor` | 厂商 | 纯文本 | L1 | ❎ | | |
@@ -272,6 +278,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 | `cpu.irq_pct` | 硬中断占比 | 百分比 | L1 | ❎ | | |
 | `cpu.softirq_pct` | 软中断占比 | 百分比 | L1 | ❎ | | |
 | `cpu.steal_pct` | 被宿主机占用时间比例 | 百分比 | L1 | ✅ | | |
+| `cpu.steal_pct.trend` | 被宿主机占用时间比例趋势 | 百分比 | L1 | ✅ | | |
 | `cpu.guest_pct` | 运行客户机时间占比 | 百分比 | L1 | ❎ | | |
 | `cpu.temp_c` | 最高封装温度 | 摄氏度 | L1 | ❎ | | |
 | `cpu.power_w` | 当前封装功耗 | 瓦 | L1 | ❎ | | |
@@ -292,6 +299,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 | ID | 数据含义 | 单位或形式 | 级别 | 准备实现 | Suzu（Agent）最低版本 | Kagami（Board）最低版本 |
 |---|---|---|---|---|---|---|
 | `load.avg` | 最近1、5、15分钟平均负载 | 负载三元组 | L1 | ✅ | | |
+| `load.avg.trend` | 1 分钟平均负载趋势 | 数值 | L1 | ✅ | | |
 | `load.running_tasks` | 可运行任务数 | 计数或整数 | L1 | ✅ | | |
 | `load.blocked_tasks` | 阻塞任务数 | 计数或整数 | L1 | ✅ | | |
 | `load.total_tasks` | 调度任务总数 | 计数或整数 | L1 | ❎ | | |
@@ -304,6 +312,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 | ID | 数据含义 | 单位或形式 | 级别 | 准备实现 | Suzu（Agent）最低版本 | Kagami（Board）最低版本 |
 |---|---|---|---|---|---|---|
 | `mem.used_pct` | 内存使用率 | 百分比 | L0 | ✅ | | |
+| `mem.used_pct.trend` | 内存使用率趋势 | 百分比 | L1 | ✅ | | |
 | `mem.used_bytes` | 已用 | 字节 | L1 | ✅ | | |
 | `mem.available_bytes` | 可用 | 字节 | L1 | ✅ | | |
 | `mem.total_bytes` | 总量 | 字节 | L1 | ✅ | | |
@@ -340,6 +349,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 | ID | 数据含义 | 单位或形式 | 级别 | 准备实现 | Suzu（Agent）最低版本 | Kagami（Board）最低版本 |
 |---|---|---|---|---|---|---|
 | `swap.used_pct` | 交换空间使用率 | 百分比 | L0 | ✅ | | |
+| `swap.used_pct.trend` | 交换空间使用率趋势 | 百分比 | L1 | ✅ | | |
 | `swap.used_bytes` | 已用 | 字节 | L1 | ✅ | | |
 | `swap.available_bytes` | 可用 | 字节 | L1 | ✅ | | |
 | `swap.total_bytes` | 总量 | 字节 | L1 | ✅ | | |
@@ -369,6 +379,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 | ID | 数据含义 | 单位或形式 | 级别 | 准备实现 | Suzu（Agent）最低版本 | Kagami（Board）最低版本 |
 |---|---|---|---|---|---|---|
 | `disk.used_pct` | 磁盘容量使用率 | 百分比 | L0 | ✅ | | |
+| `disk.used_pct.trend` | 磁盘容量使用率趋势 | 百分比 | L1 | ✅ | | |
 | `disk.inode_used_pct` | 索引节点使用率 | 百分比 | L0 | ✅ | | |
 | `disk.used_bytes` | 已用 | 字节 | L1 | ✅ | | |
 | `disk.available_bytes` | 可用 | 字节 | L1 | ✅ | | |
@@ -378,7 +389,9 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 | `disk.inodes_available` | 可用索引节点 | 计数或整数 | L1 | ❎ | | |
 | `disk.inodes_total` | 总索引节点 | 计数或整数 | L1 | ❎ | | |
 | `disk.read_bytes_per_s` | 读取速度 | 字节/秒 | L1 | ✅ | | |
+| `disk.read_bytes_per_s.trend` | 读取速度趋势 | 字节/秒 | L1 | ✅ | | |
 | `disk.write_bytes_per_s` | 写入速度 | 字节/秒 | L1 | ✅ | | |
+| `disk.write_bytes_per_s.trend` | 写入速度趋势 | 字节/秒 | L1 | ✅ | | |
 | `disk.read_iops` | 读操作速率 | 操作/秒 | L1 | ✅ | | |
 | `disk.write_iops` | 写操作速率 | 操作/秒 | L1 | ✅ | | |
 | `disk.await_ms` | 平均IO耗时 | 毫秒 | L1 | ✅ | | |
@@ -439,12 +452,16 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 | ID | 数据含义 | 单位或形式 | 级别 | 准备实现 | Suzu（Agent）最低版本 | Kagami（Board）最低版本 |
 |---|---|---|---|---|---|---|
 | `net.tx_bytes_per_s` | 上行字节速率 | 字节/秒 | L1 | ✅ | | |
+| `net.tx_bytes_per_s.trend` | 上行字节速率趋势 | 字节/秒 | L1 | ✅ | | |
 | `net.rx_bytes_per_s` | 下行字节速率 | 字节/秒 | L1 | ✅ | | |
+| `net.rx_bytes_per_s.trend` | 下行字节速率趋势 | 字节/秒 | L1 | ✅ | | |
 | `net.window_start` | 流量统计起点 | Unix 秒 | L1 | ✅ | | |
 | `net.tx_bytes` | 自上次汇报以来累计上行字节 | 字节 | L1 | ✅ | | |
 | `net.rx_bytes` | 自上次汇报以来累计下行字节 | 字节 | L1 | ✅ | | |
 | `net.tx_total_bytes` | 截至本次汇报累计上传字节数（Board） | 字节 | L1 | ✅ | | |
+| `net.tx_total_bytes.trend` | 截至本次汇报累计上传字节数趋势 | 字节 | L1 | ✅ | | |
 | `net.rx_total_bytes` | 截至本次汇报累计下载字节数（Board） | 字节 | L1 | ✅ | | |
+| `net.rx_total_bytes.trend` | 截至本次汇报累计下载字节数趋势 | 字节 | L1 | ✅ | | |
 | `net.tx_packets` | 累计发包数 | 计数或整数 | L1 | ❎ | | |
 | `net.rx_packets` | 累计收包数 | 计数或整数 | L1 | ❎ | | |
 | `net.tx_packets_per_s` | 发包速率 | 次/秒 | L1 | ✅ | | |

@@ -35,7 +35,7 @@ config_version = 1
 # default 共享所有可用的 L0 字段。Swap 总量属于 L1，即使为零也不默认发送。
 # permissions = "default"
 # 权限只控制本目标的上报内容，不影响本地采集。
-# 风险：all 授权全部可用字段，包括主机名、私网地址和公告。禁止公开 L2 信息。
+# 风险：all 授权全部可用字段，包括主机名、私网地址和公告。Board 可另行授权公开 L2 信息。
 # 若不希望目标收到主机名和私网地址，设置 blacklist = ["system.hostname", "network.private_ip"]。
 # default 下如需发送状态公告，可设置 whitelist = ["message"]。
 # 如需分享本地采样时间，可将 "agent.sampled_at" 加入白名单。汇报时间始终随报告发送。

@@ -1,6 +1,6 @@
 # MiyaNoKagami
 
-MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。SvelteKit 在 Cloudflare Workers 上处理服务端渲染和动态请求，Workers Static Assets 提供静态文件。当前后端支持 WSS 和 HTTPS POST 上报，两种通道共用逐包验签、限流、D1 写入和签名 ACK。定时对外请求和前端查询尚未接入。
+MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。SvelteKit 在 Cloudflare Workers 上处理服务端渲染和动态请求，Workers Static Assets 提供静态文件。当前后端支持 WSS 和 HTTPS POST 上报，两种通道共用逐包验签、限流、D1 写入和签名 ACK。定时对外请求和前端查询尚未接入。[机器展示与公开权限](docs/display.md)和[数据查询 API](docs/query-api.md)为设计草案，包含可选管理员 JWT 的全量和分页列表、详情、字段权限、最近历史、趋势与状态点图查询示例。
 
 [后端设计草案](docs/ingestion.md)说明周期上报接收、定时 HTTP 请求、数据分析与轮换，以及验收计划。设备快照、历史流量差分、加密凭证和全局配置的字段与建表 SQL 见 [D1 数据库字段规范](docs/database.md)。
 
@@ -10,7 +10,7 @@ MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。S
 
 管理员自设密码，按 PHC 记录中的参数验证 PBKDF2-HMAC-SHA256。默认生成 10,000 次迭代以兼顾免费套餐 CPU 预算。**强烈建议付费用户或未来 Workers 配额提高后的部署者提高迭代次数**，详见[迭代次数与升级](docs/authentication.md#迭代次数与升级)。
 
-**升级前检查 `PROBE_PATH`。** Worker 保留 `/api` 及其子路径。若旧探针入口占用该路径，先迁移入口并同步 Agent。已有分类版 `board_settings` 的数据库无需新增迁移。
+**升级前检查 `PROBE_PATH`。** Worker 保留 `/api` 及其子路径。若旧探针入口占用该路径，先迁移入口并同步 Agent。认证本身复用分类版 `board_settings`。旧开发库的设备表变更见下文。
 
 在本机安全终端执行下列命令，密码由工具交互读取且不回显。将输出分别保存为完整的 `ADMIN_PASSWORD_PHC` 和独立的 `ADMIN_JWT_SECRET`。不要把输出写入构建日志或提交到仓库。
 
@@ -64,11 +64,17 @@ pnpm debug:serve
 
 调试文件已被 Git 忽略。禁止复制到静态目录、提交仓库、贴入日志或用于线上部署。若主动轮换本机路径，需同步调试客户端的父链接。服务端主密钥不能发送给 Agent。普通 HTTP 预览和 Vite 开发服务器不用于探针联调。
 
-## 分钟历史与升级
+## 设备主表与巡查周期
+
+`probe_devices` 保存设备登记信息、是否接收上报、展示资料、权限和巡查设置。登记时同步创建空快照和凭证。新设备默认启用接收、私有展示、继承全局策略。公开前须设置展示名称。禁用保留数据，注销主行会级联清除快照、历史和凭证。展示查询和配置界面仍在设计中。
+
+[初始建表](migrations/0001_board.sql)已为每台机器增加期望汇报秒数 `expected_report_interval_s`（默认 300）和离线周期数 `offline_after_periods`（默认 3）。按[查询草案](docs/query-api.md#展示状态与巡查)，满两个周期降级，满指定总周期数离线。自动巡查尚未启用。已有旧开发库按[本地重建步骤](docs/database.md#82-分类配置与本地重建)清理本地 D1 和 KV 后执行 `pnpm db:migrate`，隔离调试库执行 `pnpm debug:seed`。新建库直接应用现有迁移即可。
+
+## 分钟历史
 
 每台设备按 UTC 分钟循环使用 43,200 个槽位（0～43,199），历史窗口包含当前分钟及之前 43,199 分钟。Agent 可从任意秒开始，按任意至少 60 秒的周期上报。通过认证、校验和配额检查后，Board 按 `reported_at` 的实际秒差裁决，窗口内每份 `stored` 报告均保留一个历史点。默认 300 秒的周期无需调整。当前不定时清理，过期行在同槽覆盖或设备注销时移除。
 
-**已有数据库需升级。** 暂停上报并备份数据库，确认有足够空间临时复制历史表和相应写入配额，再应用 [0002 分钟历史迁移](migrations/0002_minute_history.sql) 并切换到新版 Board，最后恢复上报。旧版与新版使用不同的槽位约束，混用可能导致整批写入回滚。迁移保留已有历史和原始汇报秒，旧版五分钟内未留存的点无法补回。v1 协议与 Agent 配置不变。本地库执行 `pnpm db:migrate`，隔离调试库执行 `pnpm debug:seed`。
+分钟历史与设备主表共用初始 SQL，无需再执行单独的历史升级脚本。v1 协议与 Agent 配置保持不变。
 
 ## 存储与绑定
 

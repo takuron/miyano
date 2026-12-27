@@ -35,7 +35,7 @@ async function seal(uuid: string, psk: Uint8Array, master: MasterKey, revision: 
 }
 
 /**
- * 原子登记设备和初始凭证，重复 UUID 不覆盖已有记录。
+ * 原子登记设备、空快照和初始凭证，重复 UUID 不覆盖已有记录。
  * @param psk 已从标准 Base64 解码的 32 字节设备密钥
  * @throws UUID、密钥无效或数据库写入失败时抛出异常
  */
@@ -45,6 +45,7 @@ export async function registerDevice(db: D1Database, uuid: string, psk: Uint8Arr
 	}
 	const { ciphertext, iv } = await seal(uuid, psk, master, 1);
 	await db.batch([
+		db.prepare('INSERT INTO probe_devices(device_uuid) VALUES (?)').bind(uuid),
 		db.prepare('INSERT INTO probe_latest(device_uuid) VALUES (?)').bind(uuid),
 		db.prepare(`INSERT INTO probe_credentials
 			(device_uuid, psk_encrypted, nonce, key_version, created_at, updated_at)
@@ -73,7 +74,7 @@ export interface SealedCredential {
 /** 仅从 D1 获取处于启用状态的凭证密文。 */
 export function readEnvelope(db: D1Database, uuid: string) {
 	return db.prepare(`SELECT c.psk_encrypted, c.nonce, c.key_version, c.revision
-		FROM probe_credentials c JOIN probe_latest p USING (device_uuid)
+		FROM probe_credentials c JOIN probe_devices p USING (device_uuid)
 		WHERE c.device_uuid = ? AND p.enabled = 1`).bind(uuid).first<SealedCredential>();
 }
 
@@ -109,15 +110,15 @@ export async function rotateCredential(
 	return result.meta.changes === 1;
 }
 
-/** 启停设备并使旧快照写入版本失效，设备不存在时返回 false。 */
+/** 启停设备并递增设备配置版本，设备不存在时返回 false。 */
 export async function setDeviceEnabled(db: D1Database, uuid: string, enabled: boolean) {
-	const result = await db.prepare(`UPDATE probe_latest SET enabled = ?, revision = revision + 1
+	const result = await db.prepare(`UPDATE probe_devices SET enabled = ?, revision = revision + 1, updated_at = unixepoch()
 		WHERE device_uuid = ?`).bind(Number(enabled), uuid).run();
 	return result.meta.changes === 1;
 }
 
-/** 注销设备并级联删除凭证和历史，不存在时返回 false。 */
+/** 注销设备并级联删除快照、凭证和历史，不存在时返回 false。 */
 export async function deleteDevice(db: D1Database, uuid: string) {
-	const result = await db.prepare('DELETE FROM probe_latest WHERE device_uuid = ?').bind(uuid).run();
+	const result = await db.prepare('DELETE FROM probe_devices WHERE device_uuid = ?').bind(uuid).run();
 	return result.meta.changes > 0;
 }
