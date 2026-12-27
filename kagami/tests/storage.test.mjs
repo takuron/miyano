@@ -1,3 +1,4 @@
+import { memoryCache } from './edge-cache.mjs';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { migrate } from './migrate.mjs';
@@ -336,83 +337,83 @@ function traceDatabase() {
 	return { binding, calls };
 }
 
-test('KV 满额直接拒绝，仍先验签和校验业务值，凭证变更与 KV 故障可回源', async () => {
+test('缓存满额直接拒绝，仍先验签和校验业务值，凭证变更与缓存故障可回源', async () => {
 	const psk = randomKey();
 	const id = await device(psk);
-	const kv = new Map();
+	const origin = 'https://board.test';
+	const { entries, ctx, flush, api, calls: operations } = memoryCache(origin);
 	const env = {
-		DB: db, PSK_MASTER_KEY_V1: Buffer.from(master.bytes).toString('base64'),
-		CACHE: {
-			get: async keys => new Map(keys.map(k => [k, kv.get(k)])),
-			put: async (key, value) => kv.set(key, value)
-		}
+		DB: db, PSK_MASTER_KEY_V1: Buffer.from(master.bytes).toString('base64')
 	};
-	const ctx = { waitUntil: () => {} };
+
 	const signed = key => handshake(new Headers(client(id, key).headers()), Date.now());
 	const input = signed(psk);
-	const auth = await authenticate(env, ctx, input, 'upgrade');
+	const auth = await authenticate(env, ctx, input, 'upgrade', origin);
 	const credential = 'probe:v1:credential:' + id;
 	const rate = 'probe:v1:rate:' + id;
-	const sealed = JSON.parse(kv.get(credential));
+	await flush();
+	assert.deepEqual(operations, [['get', credential], ['put', credential, 900]]);
+	const sealed = JSON.parse(entries.get(credential));
 	assert.deepEqual(Object.keys(sealed).sort(), ['key_version', 'nonce', 'psk_encrypted', 'revision']);
 	assert.equal(sealed.psk_encrypted.length, 48);
-	kv.set(credential, 'invalid');
-	assert.equal((await authenticate(env, ctx, input, 'upgrade')).revision, 1);
+	entries.set(credential, 'invalid');
+	assert.equal((await authenticate(env, ctx, input, 'upgrade', origin)).revision, 1);
+	await flush();
 	const noDB = { prepare() { assert.fail('命中限流缓存不应查询 D1'); } };
-	kv.set(rate, String(Date.now() + 30000));
-	const hinted = await authenticate({ ...env, DB: noDB }, ctx, input, 'report');
+	entries.set(rate, String(Date.now() + 30000));
+	const hinted = await authenticate({ ...env, DB: noDB }, ctx, input, 'report', origin);
 	const before = await latest(id);
 	await assert.rejects(commitReport(noDB, id, 1, report(0, { message: '<>' }), hinted), InvalidReport);
 	assert.equal(await commitReport(noDB, id, 1, report(), hinted), 'rate');
 	assert.deepEqual(await latest(id), before);
-	await assert.rejects(authenticate(env, ctx, signed(randomKey()), 'report'), { code: 1008 });
-	kv.set(rate, 'corrupt');
-	const invalid = await authenticate(env, ctx, input, 'report');
+	await assert.rejects(authenticate(env, ctx, signed(randomKey()), 'report', origin), { code: 1008 });
+	entries.set(rate, 'corrupt');
+	const invalid = await authenticate(env, ctx, input, 'report', origin);
 	assert.equal(invalid.limitedUntilMs, 0);
 	assert.equal(await commitReport(db, id, 1, report(), invalid), 'stored');
-	kv.delete(rate);
+	entries.delete(rate);
 	for (let i = 0; i < 2; i++) assert.equal(await commitReport(db, id, 1, report(), auth), 'ignored');
-	assert.equal(Number(kv.get(rate)), (await latest(id)).t3 + 60000);
+	await flush();
+	assert.equal(Number(entries.get(rate)), (await latest(id)).t3 + 60000);
 	assert.equal(await commitReport(db, id, 1, report(), hinted), 'rate');
 	await rotateCredential(db, id, 1, psk, master);
 	assert.equal(await commitReport(db, id, 1, report(), hinted), 'rate');
 	assert.equal(await commitReport(db, id, 1, report(), auth), 'unauthorized');
-	assert.equal((await authenticate(env, ctx, input, 'upgrade')).revision, 2);
+	assert.equal((await authenticate(env, ctx, input, 'upgrade', origin)).revision, 2);
 	const next = randomKey();
 	await rotateCredential(db, id, 2, next, master);
-	await assert.rejects(authenticate(env, ctx, input, 'upgrade'), { code: 1008 });
+	await assert.rejects(authenticate(env, ctx, input, 'upgrade', origin), { code: 1008 });
 	const fresh = signed(next);
-	assert.equal((await authenticate(env, ctx, fresh, 'upgrade')).revision, 3);
+	assert.equal((await authenticate(env, ctx, fresh, 'upgrade', origin)).revision, 3);
 	await setDeviceEnabled(db, id, false);
-	await assert.rejects(authenticate(env, ctx, fresh, 'upgrade'), { code: 1008 });
+	await assert.rejects(authenticate(env, ctx, fresh, 'upgrade', origin), { code: 1008 });
 	await setDeviceEnabled(db, id, true);
-	env.CACHE.get = env.CACHE.put = async () => { throw Error('KV unavailable'); };
-	assert.equal((await authenticate(env, ctx, fresh, 'upgrade')).revision, 3);
+	api.match = api.put = async () => { throw Error('Cache unavailable'); };
+	assert.equal((await authenticate(env, ctx, fresh, 'upgrade', origin)).revision, 3);
 });
 
 test('同一连接正常报告只需一个 D1 批次，重连复用全局配置，旧连接冲突后重算', async () => {
 	const psk = randomKey();
 	const id = await device(psk);
 	const { binding, calls } = traceDatabase();
-	const kv = new Map();
+	const origin = 'https://board.test';
+	const { entries, ctx, flush } = memoryCache(origin);
 	const env = {
-		DB: db, PSK_MASTER_KEY_V1: Buffer.from(master.bytes).toString('base64'),
-		CACHE: {
-			get: async keys => new Map(keys.map(k => [k, kv.get(k)])),
-			put: async (k, v) => kv.set(k, v)
-		}
+		DB: db, PSK_MASTER_KEY_V1: Buffer.from(master.bytes).toString('base64')
 	};
 	const input = handshake(new Headers(client(id, psk).headers()), Date.now());
 	const first = connection(id, await deviceHints(id), 26);
 	const second = {};
 	async function send(session, seconds, bytes) {
-		const auth = await authenticate(env, { waitUntil: () => {} }, input, 'report');
+		const auth = await authenticate(env, ctx, input, 'report', origin);
 		const data = { 'net.window_start': start - 60, 'net.tx_bytes': bytes };
-		return commitReport(binding, id, auth.revision, report(seconds, data), auth, session);
+		const result = await commitReport(binding, id, auth.revision, report(seconds, data), auth, session);
+		await flush();
+		return result;
 	}
 	assert.equal(await send(first, 0, 10), 'stored');
 	assert.deepEqual(calls.splice(0), ['state', 'settings', 'batch']);
-	assert.ok(kv.has(settingsKey));
+	assert.ok(entries.has(settingsKey));
 	assert.equal(await send(first, 60, 20), 'stored');
 	assert.deepEqual(calls.splice(0), ['batch']);
 	assert.equal(JSON.parse((await latest(id)).latency)['edge.rtt_ms'], 26);
@@ -420,8 +421,8 @@ test('同一连接正常报告只需一个 D1 批次，重连复用全局配置�
 	assert.deepEqual(calls.splice(0), ['state', 'batch']);
 	assert.equal(await send(first, 60, 20), 'rate');
 	assert.deepEqual(calls, []);
-	// 模拟 KV 延迟，第三次获准记录仍由 D1 保护。
-	kv.clear();
+	// 模拟 本地缓存丢失，第三次获准记录仍由 D1 保护。
+	entries.clear();
 	assert.equal(await send(first, 180, 40), 'rate');
 	assert.equal((await latest(id)).tx_total_bytes, '30');
 });
@@ -468,7 +469,7 @@ test('缓存配置损坏或过期时回源，版本冲突不占配额、不写�
 	} finally {
 		const deleted = [];
 		const cache = { delete: async name => deleted.push(name) };
-		assert.ok(await saveSetting({ DB: db, CACHE: cache }, 'probe', key, values[key], revisions[key] + 1));
+		assert.ok(await saveSetting({ DB: db, cache }, 'probe', key, values[key], revisions[key] + 1));
 		assert.deepEqual(deleted, [settingsKey]);
 	}
 });

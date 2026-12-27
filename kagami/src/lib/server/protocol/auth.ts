@@ -1,3 +1,4 @@
+import { edgeCache } from '../storage/edge-cache.ts';
 import type { ExecutionContext } from '@cloudflare/workers-types';
 import { readEnvelope, openCredential, type SealedCredential } from '../storage/devices.ts';
 import { categoryCache } from '../storage/settings.ts';
@@ -12,16 +13,18 @@ function masterKey(env: App.WorkerEnv, version: number) {
 /** 验签时按 UUID 复用加密凭证。缓存失效、解封失败或签名不匹配时重查 D1。 */
 export async function authenticate(
 	env: App.WorkerEnv, ctx: ExecutionContext, input: ReturnType<typeof handshake>,
-	mode: 'upgrade' | 'report' | 'refresh'
+	mode: 'upgrade' | 'report' | 'refresh', origin: string
 ) {
 	const { uuid, signed, tag } = input;
 	const credentialKey = 'probe:v1:credential:' + uuid;
 	const rateKey = 'probe:v1:rate:' + uuid;
 	const settings = categoryCache('probe');
-	const keys = mode === 'upgrade' ? [credentialKey] : [credentialKey, rateKey];
-	if (settings && mode === 'report') keys.push(settings.key);
-	const cached = mode === 'refresh' ? null : await env.CACHE.get(keys, 'text').catch(() => null);
-	const encoded = cached?.get(credentialKey);
+	const edge = edgeCache(origin);
+	const [encoded, deadline, raw] = await Promise.all([
+		mode !== 'refresh' ? edge.get(credentialKey) : null,
+		mode === 'report' ? edge.get(rateKey) : null,
+		mode === 'report' && settings ? edge.get(settings.key) : null
+	]);
 	const verify = async (row: SealedCredential) => {
 		const key = await openCredential(uuid, row, v => masterKey(env, v));
 		if (!await crypto.subtle.verify('HMAC', key.hmac, tag, signed)) return null;
@@ -35,8 +38,8 @@ export async function authenticate(
 			// 损坏或过期的密文不能导致设备被锁定。
 		}
 	}
-	const cache = (name: string, value: string, expirationTtl: number) => {
-		ctx.waitUntil(env.CACHE.put(name, value, { expirationTtl }).catch(() => {}));
+	const cache = (name: string, value: string, ttl: number) => {
+		ctx.waitUntil(edge.put(name, value, ttl));
 	};
 	// 握手不经过报告提交，单独检查撤销、禁用和重新登记。报告在 D1 裁决时检查。
 	if (key && mode === 'upgrade') {
@@ -52,12 +55,11 @@ export async function authenticate(
 		if (!key) throw new Rejected(1008);
 		cache(credentialKey, JSON.stringify(row), 900);
 	}
-	const deadline = cached?.get(rateKey) ?? '';
 	return {
 		...key,
-		limitedUntilMs: /^[1-9]\d{0,15}$/.test(deadline) ? Number(deadline) : 0,
+		limitedUntilMs: deadline && /^[1-9]\d{0,15}$/.test(deadline) ? Number(deadline) : 0,
 		settings: settings ? {
-			raw: cached?.get(settings.key) ?? null,
+			raw,
 			store: (raw: string) => cache(settings.key, raw, settings.ttl)
 		} : undefined,
 		onFull: (untilMs: number) => cache(rateKey, String(untilMs), 65)

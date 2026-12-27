@@ -12,7 +12,7 @@ function reject(status: number) {
 }
 
 function listen(
-	socket: CF.WebSocket, uuid: string, session: ReportSession, env: App.WorkerEnv, ctx: CF.ExecutionContext
+	socket: CF.WebSocket, uuid: string, session: ReportSession, origin: string, env: App.WorkerEnv, ctx: CF.ExecutionContext
 ) {
 	let pending = false;
 	socket.binaryType = 'arraybuffer';
@@ -24,7 +24,7 @@ function listen(
 		if (!(data instanceof ArrayBuffer)) return socket.close(1003);
 		pending = true;
 		try {
-			const result = await receiveReport(env, ctx, data, receivedMs, { uuid, session });
+			const result = await receiveReport(env, ctx, data, receivedMs, { uuid, session, origin });
 			if (socket.readyState !== 1) return;
 			if (result instanceof Uint8Array) socket.send(result);
 			else if (result === 'unauthorized') socket.close(1008);
@@ -53,7 +53,8 @@ export async function upgrade(request: CF.Request, env: App.WorkerEnv, ctx: CF.E
 	}
 	try {
 		const input = handshake(headers, receivedMs);
-		const key = await authenticate(env, ctx, input, 'upgrade');
+		const origin = new URL(request.url).origin;
+		const key = await authenticate(env, ctx, input, 'upgrade', origin);
 		const session: ReportSession = {};
 		const rtt = request.cf?.clientTcpRtt;
 		if (typeof rtt === 'number' && Number.isFinite(rtt) && rtt >= 0) {
@@ -63,7 +64,7 @@ export async function upgrade(request: CF.Request, env: App.WorkerEnv, ctx: CF.E
 			};
 		}
 		const pair = new WebSocketPair();
-		listen(pair[1], input.uuid, session, env, ctx);
+		listen(pair[1], input.uuid, session, origin, env, ctx);
 		return new Response(null, { status: 101, webSocket: pair[0] });
 	} catch (error) {
 		return reject(error instanceof Rejected ? 401 : 503);

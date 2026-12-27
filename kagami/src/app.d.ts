@@ -1,11 +1,10 @@
-import type { D1Database, KVNamespace, Fetcher } from '@cloudflare/workers-types';
+import type { D1Database, Fetcher } from '@cloudflare/workers-types';
 import type { ApiClient } from './lib/server/api/router.ts';
 
 declare global {
 	namespace App {
 		interface WorkerEnv {
 			DB: D1Database;
-			CACHE: KVNamespace;
 			ASSETS: Fetcher;
 			PROBE_PATH?: string;
 			PSK_MASTER_KEY_V1?: string;

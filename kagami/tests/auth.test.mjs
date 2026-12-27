@@ -15,7 +15,7 @@ const b64 = bytes => bytes.toString('base64').replace(/=+$/, '');
 function phc(i = 10000, length = 32, salt = Buffer.alloc(16), params = 'i=' + i + ',l=' + length) {
 	return ['$pbkdf2-sha256', params, b64(salt), b64(pbkdf2Sync(user.password, salt, i, length, 'sha256'))].join('$');
 }
-let proxy, db, env, cache;
+let proxy, db, env;
 before(async () => {
 	proxy = await getPlatformProxy({ persist: false, remoteBindings: false });
 	db = proxy.env.DB;
@@ -24,14 +24,8 @@ before(async () => {
 after(async () => proxy?.dispose());
 beforeEach(async () => {
 	await db.prepare("DELETE FROM board_settings WHERE category IN ('auth_limit','auth_session')").run();
-	cache = new Map();
 	env = {
-		DB: db, ADMIN_USERNAME: user.username, ADMIN_PASSWORD_PHC: phc(), ADMIN_JWT_SECRET: root.toString('base64'),
-		CACHE: {
-			async get(key) { return cache.get(key) ?? null; },
-			async put(key, value) { cache.set(key, value); },
-			async delete(key) { cache.delete(key); }
-		}
+		DB: db, ADMIN_USERNAME: user.username, ADMIN_PASSWORD_PHC: phc(), ADMIN_JWT_SECRET: root.toString('base64')
 	};
 });
 function request(action, body, headers = {}) {
@@ -133,20 +127,19 @@ test('独立 HKDF 和 HS256 向量、重启、模式隔离和凭证变更', asyn
 	await data(await call('refresh', { refresh_token: access_token }), 401);
 	const me = request('me', undefined, auth(access_token));
 	await data(await apiRequest(me, env));
-	env = { ...env, DB: {} };
+	env = { ...env };
 	assert.equal(Object.keys(await data(await apiClient(me, env).me())).length, 4);
 	assert.equal(await data(await apiClient(request('me'), env).me(), 401), 'AUTH_REQUIRED');
 	env.ADMIN_PASSWORD_PHC = phc(10001);
 	await data(await apiRequest(me, env), 401);
 	env.ADMIN_PASSWORD_PHC = phc();
-	cache.clear();
+	env.DB = {};
 	await data(await apiRequest(me, env), 503);
 	env.DB = db;
-	env.CACHE = undefined;
 	await data(await apiRequest(me, env));
 });
 
-test('并发刷新只提交一次，旧摘要不能注销新会话，残留缓存不能刷新', async () => {
+test('并发刷新只提交一次，旧摘要不能注销新会话，注销后旧令牌立即失效', async () => {
 	const result = await data(await call('login', bearer));
 	const old = { refresh_token: result.refresh_token };
 	const responses = await Promise.all([call('refresh', old), call('refresh', old)]);
@@ -156,15 +149,13 @@ test('并发刷新只提交一次，旧摘要不能注销新会话，残留缓�
 	await data(await call('refresh', old), 401);
 	await data(await call('logout', old));
 	await data(await call('me', undefined, auth(result.access_token)));
-	env.CACHE.delete = async () => { throw new Error(); };
 	for (let i = 0; i < 2; i++) await data(await call('logout', {}, auth(next.access_token)));
-	await data(await call('me', undefined, auth(next.access_token)));
+	await data(await call('me', undefined, auth(result.access_token)), 401);
 	await data(await call('refresh', { refresh_token: next.refresh_token }), 401);
-	cache.clear();
 	await data(await call('me', undefined, auth(next.access_token)), 401);
 });
 
-test('跨日和七天固定截止，过期或伪造 JWT 不读取 KV', async t => {
+test('跨日和七天固定截止，过期或伪造 JWT 不读取 D1', async t => {
 	const start = (Math.floor(Date.now() / 86400000) + 2) * 86400 - 5;
 	t.mock.timers.enable({ apis: ['Date'], now: start * 1000 });
 	const simple = await data(await call('login', { ...bearer, remember: false }));
@@ -173,11 +164,12 @@ test('跨日和七天固定截止，过期或伪造 JWT 不读取 KV', async t =
 	t.mock.timers.setTime((start + 3599) * 1000);
 	await data(await call('me', undefined, auth(simple.access_token)));
 	let reads = 0;
-	env.CACHE.get = async () => { reads++; return null; };
+	env.DB = { prepare() { reads++; throw Error(); } };
 	t.mock.timers.setTime((start + 3600) * 1000);
 	assert.equal(await data(await call('me', undefined, auth(simple.access_token)), 401), 'ACCESS_EXPIRED');
 	await data(await call('me', undefined, auth(long.access_token + 'x')), 401);
 	assert.equal(reads, 0);
+	env.DB = db;
 	t.mock.timers.setTime((start + 604799) * 1000);
 	const last = await data(await call('refresh', { refresh_token: long.refresh_token }));
 	assert.equal(last.access_expires_at, start + 604800);

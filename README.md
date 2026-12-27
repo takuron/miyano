@@ -5,7 +5,7 @@ miyano 是一套服务器探针与监控面板。探针已实现启动信息缓�
 | 项目 | 角色 | 技术栈 |
 |---|---|---|
 | [MiyaNoSuzu](suzu/) | Agent，负责采集和上报设备快照 | Rust 2024、Cargo |
-| [MiyaNoKagami](kagami/README.md) | Board，负责接收快照和展示状态 | SvelteKit、TypeScript、Cloudflare Workers、D1、KV |
+| [MiyaNoKagami](kagami/README.md) | Board，负责接收快照和展示状态 | SvelteKit、TypeScript、Cloudflare Workers、D1、Cache API |
 
 双方按 [miyano 通信协议 v1（草案）](protocol/README.md) 交互。
 
@@ -13,7 +13,7 @@ miyano 是一套服务器探针与监控面板。探针已实现启动信息缓�
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/takuron/miyano/tree/main/kagami)
 
-按钮从公开的 `main` 分支复制 `kagami/`，在你的 Cloudflare 账户中部署面板并配置 D1 和 KV。接收探针数据还需单独配置入口、主密钥、迁移和设备。探针需要在被监控设备上单独运行。
+按钮从公开的 `main` 分支复制 `kagami/`，在你的 Cloudflare 账户中部署面板并配置 D1。接收探针数据还需单独配置入口、主密钥、迁移和设备。探针需要在被监控设备上单独运行。
 
 ## 运行 MiyaNoSuzu
 
@@ -67,6 +67,6 @@ pnpm test
 pnpm dev
 ```
 
-在 `kagami/` 中执行 `pnpm preview` 可用本地 Workers 运行时预览，执行 `pnpm run deploy:check` 可预演部署。Vite 只预览页面，认证 API 使用本地 HTTPS Worker 和本地 D1、KV，无需 Cloudflare 账户。详见[开发与部署说明](kagami/README.md)。
+在 `kagami/` 中执行 `pnpm preview` 可用本地 Workers 运行时预览，执行 `pnpm run deploy:check` 可预演部署。Vite 只预览页面，认证 API 使用本地 HTTPS Worker 和本地 D1 和 Cache API，无需 Cloudflare 账户。详见[开发与部署说明](kagami/README.md)。
 
 也可用面板自带的[本地上报调试流程](kagami/README.md#本地上报调试)验证 WSS 握手、HTTPS 首报、跨通道重传、签名 ACK 和数据写入。

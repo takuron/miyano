@@ -50,8 +50,7 @@ async function login(mode) {
 	const hash = pbkdf2Sync('test', salt, 10000, 32, 'sha256');
 	Object.assign(env, {
 		ADMIN_USERNAME: 'admin', ADMIN_JWT_SECRET: Buffer.alloc(32, 10).toString('base64'),
-		ADMIN_PASSWORD_PHC: '$pbkdf2-sha256$i=10000,l=32$' + b64(salt) + '$' + b64(hash),
-		CACHE: { async get() { return null; }, async put() {}, async delete() {} }
+		ADMIN_PASSWORD_PHC: '$pbkdf2-sha256$i=10000,l=32$' + b64(salt) + '$' + b64(hash)
 	});
 	const res = await apiRequest(new Request(origin + '/api/v1/auth/login', {
 		method: 'POST', headers: { origin, 'Content-Type': 'application/json' },

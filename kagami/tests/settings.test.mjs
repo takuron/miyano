@@ -1,3 +1,4 @@
+import { memoryCache } from './edge-cache.mjs';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { getPlatformProxy } from 'wrangler';
@@ -14,62 +15,49 @@ before(async () => {
 });
 after(async () => proxy?.dispose());
 
-function memoryCache() {
-	const entries = new Map();
-	const calls = [];
-	return {
-		entries, calls,
-		async get(key) { calls.push(['get', key]); return entries.get(key) ?? null; },
-		async put(key, value, options) {
-			calls.push(['put', key, options.expirationTtl]);
-			entries.set(key, value);
-		},
-		async delete(key) { calls.push(['delete', key]); entries.delete(key); }
-	};
-}
-
 const probeKey = 'settings:v2:probe';
 const key = 'offline_timeout_s';
 
 test('联合主键隔离同名设置，整类与单键共享缓存，强制读取绕过旧值', async () => {
-	const CACHE = memoryCache();
-	const env = { DB: db, CACHE };
+	const local = memoryCache();
+	const env = { DB: db, cache: local.cache };
 	await db.prepare("INSERT INTO board_settings(category,key,value,updated_at) VALUES ('other',?,'42',0)")
 		.bind(key).run();
-	CACHE.entries.set('probe:v1:settings', '旧版');
+	local.entries.set('probe:v1:settings', '旧版');
 	assert.deepEqual(await readSetting(env, 'probe', key), { value: 900, revision: 0 });
-	assert.deepEqual(CACHE.calls.splice(0), [['get', probeKey]]);
+	assert.deepEqual(local.calls.splice(0), [['get', probeKey]]);
 	const initial = await readCategory(env, 'probe');
 	assert.equal(initial.revisions[key], 0);
-	assert.deepEqual(CACHE.calls.splice(0), [['get', probeKey], ['put', probeKey, 3600]]);
-	assert.deepEqual(JSON.parse(CACHE.entries.get(probeKey)), { category: 'probe', rows: [] });
-	const stale = CACHE.entries.get(probeKey);
+	assert.deepEqual(local.calls.splice(0), [['get', probeKey], ['put', probeKey, 3600]]);
+	assert.deepEqual(JSON.parse(local.entries.get(probeKey)), { category: 'probe', rows: [] });
+	const stale = local.entries.get(probeKey);
 	assert.ok(await saveSetting(env, 'probe', key, 300, 0));
-	assert.deepEqual(CACHE.calls.splice(0), [['delete', probeKey]]);
+	assert.deepEqual(local.calls.splice(0), [['delete', probeKey]]);
 	assert.equal(await saveSetting(env, 'probe', key, 100, 0), false);
-	assert.deepEqual(CACHE.calls, []);
+	assert.deepEqual(local.calls, []);
 
 	// 旧节点仍可命中旧缓存，管理端的两种强制读取都不能依赖它。
-	CACHE.entries.set(probeKey, stale);
-	const cachedOnly = { CACHE, DB: { prepare() { assert.fail('命中 KV 时不应查询 D1'); } } };
+	local.entries.set(probeKey, stale);
+	const cachedOnly = { cache: local.cache, DB: { prepare() { assert.fail('命中缓存时不应查询 D1'); } } };
 	assert.deepEqual(await readCategory(cachedOnly, 'probe'), initial);
 	assert.equal((await readSetting(cachedOnly, 'probe', key)).value, 900);
 	assert.equal((await readCategoryFresh(db, 'probe')).values[key], 300);
 	assert.deepEqual(await readSettingFresh(db, 'probe', key), { value: 300, revision: 1 });
-	assert.equal(CACHE.entries.get(probeKey), stale);
+	assert.equal(local.entries.get(probeKey), stale);
 	assert.ok(await resetSetting(env, 'probe', key, 1));
 	assert.deepEqual(await readSetting(env, 'probe', key), { value: 900, revision: 2 });
 	assert.equal(await db.prepare("SELECT value FROM board_settings WHERE category='other' AND key=?")
 		.bind(key).first('value'), '42');
-	assert.equal(CACHE.entries.get('probe:v1:settings'), '旧版');
+	assert.equal(local.entries.get('probe:v1:settings'), '旧版');
 });
 
 test('单键未命中只读目标行，损坏的 D1 同类记录仅阻止整类读取', async () => {
-	const env = { DB: db, CACHE: memoryCache() };
+	const local = memoryCache();
+	const env = { DB: db, cache: local.cache };
 	await db.prepare("INSERT INTO board_settings(category,key,value,updated_at) VALUES ('probe','history_fields','42',0)").run();
 	try {
 		assert.equal((await readSetting(env, 'probe', key)).value, 900);
-		assert.equal(env.CACHE.entries.size, 0);
+		assert.equal(local.entries.size, 0);
 		await assert.rejects(readCategory(env, 'probe'), TypeError);
 		await assert.rejects(readSettingFresh(db, 'probe', 'history_fields'), TypeError);
 	} finally {
@@ -77,9 +65,9 @@ test('单键未命中只读目标行，损坏的 D1 同类记录仅阻止整类�
 	}
 });
 
-test('动态类别支持任意单键和整类直读，固定配置写入仍受保护，KV 异常回源', async () => {
-	const CACHE = memoryCache();
-	const env = { DB: db, CACHE };
+test('动态类别支持任意单键和整类直读，固定配置写入仍受保护，缓存异常回源', async () => {
+	const local = memoryCache();
+	const env = { DB: db, cache: local.cache };
 	for (const category of ['custom', 'auth_session', 'auth_limit', '__proto__']) {
 		const arbitrary = '__proto__';
 		assert.equal(await readSetting(env, category, arbitrary), null);
@@ -94,22 +82,23 @@ test('动态类别支持任意单键和整类直读，固定配置写入仍受�
 	}
 	await assert.rejects(readSetting(env, 'probe', 'probe.summary_fields'), TypeError);
 	await assert.rejects(saveSetting(env, 'probe', key, 0, 0), RangeError);
-	assert.deepEqual(CACHE.calls, []);
-	CACHE.entries.set(probeKey, JSON.stringify({ category: 'other', rows: [{ key, value: '1', revision: 1 }] }));
+	assert.deepEqual(local.calls, []);
+	local.entries.set(probeKey, JSON.stringify({ category: 'other', rows: [{ key, value: '1', revision: 1 }] }));
 	assert.equal((await readCategory(env, 'probe')).values[key], 900);
-	const fail = async () => { throw Error('KV unavailable'); };
-	const offline = { DB: db, CACHE: { get: fail, put: fail, delete: fail } };
+	const fail = async () => { throw Error('Cache unavailable'); };
+	local.api.match = local.api.put = local.api.delete = fail;
+	const offline = env;
 	const { revision } = await readSetting(offline, 'probe', key);
 	assert.ok(await resetSetting(offline, 'probe', key, revision));
 	assert.equal((await readCategory(offline, 'probe')).revisions[key], revision + 1);
 });
 
-test('会话缓存只保留允许字段，完整会话与限流窗口强制直读 D1', async () => {
+test('会话直读且只返回允许字段，完整会话与限流窗口强制直读 D1', async () => {
 	const { readSessionFresh, readSessionView, readLoginLimitFresh } =
 		await import('../src/lib/server/storage/auth-state.ts');
 	const sid = crypto.randomUUID();
-	const CACHE = memoryCache();
-	const env = { DB: db, CACHE };
+	const local = memoryCache();
+	const env = { DB: db, cache: local.cache };
 	const now = Math.floor(Date.now() / 1000);
 	const summary = {
 		version: 1, credential_version: 'test', mode: 'cookie', remember: true, expires_at: now + 600
@@ -118,16 +107,12 @@ test('会话缓存只保留允许字段，完整会话与限流窗口强制直�
 	const insert = db.prepare('INSERT INTO board_settings(category,key,value,updated_at) VALUES (?,?,?,0)');
 	await insert.bind('auth_session', sid, JSON.stringify(row)).run();
 	assert.equal(await readSessionView(env, sid, 'old'), null);
-	assert.equal(CACHE.entries.size, 0);
+	assert.equal(local.entries.size, 0);
 	assert.deepEqual(await readSessionView(env, sid, 'test'), summary);
-	const cacheKey = 'auth:v1:test:' + sid;
-	assert.deepEqual(CACHE.calls.at(-1), ['put', cacheKey, 60]);
-	assert.deepEqual(JSON.parse(CACHE.entries.get(cacheKey)), { sid, ...summary });
+	assert.deepEqual(local.calls, []);
 	assert.deepEqual(await readSessionFresh(db, sid), { value: row, revision: 1 });
 	await db.prepare("DELETE FROM board_settings WHERE category='auth_session' AND key=?").bind(sid).run();
-	assert.deepEqual(await readSessionView(env, sid, 'test'), summary);
 	assert.equal(await readSessionFresh(db, sid), null);
-	CACHE.entries.set(cacheKey, JSON.stringify({ ...summary, sid, expires_at: now }));
 	assert.equal(await readSessionView(env, sid, 'test'), null);
 	const limit = { window_start: now, attempts: 1 };
 	await insert.bind('auth_limit', 'global', JSON.stringify(limit)).run();
@@ -138,8 +123,8 @@ test('会话缓存只保留允许字段，完整会话与限流窗口强制直�
 test('按元素缓存只保留满额解禁时间，失效和缺失时直读，不能用缓存计数', async t => {
 	t.mock.timers.enable({ apis: ['Date'], now: 1800000000000 });
 	const { readLoginBlockedUntil, readLoginLimitFresh } = await import('../src/lib/server/storage/auth-state.ts');
-	const CACHE = memoryCache();
-	const env = { DB: db, CACHE };
+	const local = memoryCache();
+	const env = { DB: db, cache: local.cache };
 	const source = 'ip.' + 'B'.repeat(43);
 	const cacheKey = 'auth:v1:limit:' + source;
 	const start = Math.floor(Date.now() / 60000) * 60;
@@ -148,17 +133,17 @@ test('按元素缓存只保留满额解禁时间，失效和缺失时直读，�
 	assert.equal(await readLoginBlockedUntil(env, source), null);
 	await write(4);
 	assert.equal(await readLoginBlockedUntil(env, source), null);
-	assert.equal(CACHE.entries.size, 0);
+	assert.equal(local.entries.size, 0);
 	await write(5);
 	assert.equal(await readLoginBlockedUntil(env, source), start + 60);
-	assert.equal(CACHE.entries.get(cacheKey), String(start + 60));
-	assert.deepEqual(CACHE.calls.at(-1), ['put', cacheKey, 65]);
-	const noDB = { DB: { prepare() { assert.fail('封禁提示命中时不应回源'); } }, CACHE };
+	assert.equal(local.entries.get(cacheKey), String(start + 60));
+	assert.deepEqual(local.calls.at(-1), ['put', cacheKey, 65]);
+	const noDB = { DB: { prepare() { assert.fail('封禁提示命中时不应回源'); } }, cache: local.cache };
 	assert.equal(await readLoginBlockedUntil(noDB, source), start + 60);
 	await write(1);
 	assert.equal((await readLoginLimitFresh(db, source)).value.attempts, 1);
 	for (const invalid of [String(start), String(start + 120), 'broken']) {
-		CACHE.entries.set(cacheKey, invalid);
+		local.entries.set(cacheKey, invalid);
 		assert.equal(await readLoginBlockedUntil(env, source), null);
 	}
 	await assert.rejects(readLoginBlockedUntil(env, 'bad'), TypeError);
@@ -167,8 +152,8 @@ test('按元素缓存只保留满额解禁时间，失效和缺失时直读，�
 test('修改默认策略即可切换普通单项缓存、整类缓存和无缓存', async () => {
 	const { settingsCachePolicy } = await import('../src/lib/server/storage/settings.ts');
 	const category = 'example';
-	const CACHE = memoryCache();
-	const env = { DB: db, CACHE };
+	const local = memoryCache();
+	const env = { DB: db, cache: local.cache };
 	const insert = db.prepare("INSERT INTO board_settings(category,key,value,updated_at) VALUES (?,?,'1',0)");
 	await insert.bind(category, 'test').run();
 	try {
@@ -184,11 +169,26 @@ test('修改默认策略即可切换普通单项缓存、整类缓存和无缓�
 		assert.equal((await readSetting(env, category, 'test')).value, 2);
 		assert.equal((await readCategoryFresh(db, category)).values.test, 3);
 		settingsCachePolicy[category] = { mode: 'none' };
-		CACHE.calls.length = 0;
+		local.calls.length = 0;
 		assert.equal((await readSetting(env, category, 'test')).value, 3);
 		assert.equal((await readCategory(env, category)).values.test, 3);
-		assert.deepEqual(CACHE.calls, []);
+		assert.deepEqual(local.calls, []);
 	} finally {
 		delete settingsCachePolicy[category];
 	}
+});
+
+test('同一命名空间按来源隔离，缓存不可用时仍能读取 D1', async () => {
+	const { edgeCache } = await import('../src/lib/server/storage/edge-cache.ts');
+	const { cache, entries } = memoryCache();
+	const other = edgeCache('https://other.test');
+	await cache.put(probeKey, 'a', 60);
+	await other.put(probeKey, 'b', 60);
+	await other.delete(probeKey);
+	assert.equal(await cache.get(probeKey), 'a');
+	assert.equal(await other.get(probeKey), null);
+	assert.equal(entries.size, 1);
+	globalThis.caches.open = async () => { throw Error('disabled'); };
+	const offline = { DB: db, cache: edgeCache('https://board.test') };
+	assert.deepEqual(await readCategory(offline, 'probe'), await readCategoryFresh(db, 'probe'));
 });

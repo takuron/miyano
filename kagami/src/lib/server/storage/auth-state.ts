@@ -1,7 +1,7 @@
+import type { StorageContext as Bindings } from './edge-cache.ts';
 import type { D1Database } from '@cloudflare/workers-types';
 import { readCachedEntry, readSettingFresh } from './settings.ts';
 
-type Bindings = Pick<App.WorkerEnv, 'DB' | 'CACHE'>;
 type SessionView = {
 	version: 1;
 	credential_version: string;
@@ -28,7 +28,7 @@ function view(value: SessionView): SessionView {
 		(mode !== 'cookie' && mode !== 'bearer') || typeof remember !== 'boolean' || !unsigned(expires_at)) {
 		throw new TypeError('无效的会话配置');
 	}
-	// 只构造允许进入 KV 的字段，禁止展开 D1 原始行。
+	// 只构造允许返回的会话字段，禁止展开 D1 原始行。
 	return { version, credential_version, mode, remember, expires_at };
 }
 
@@ -46,23 +46,14 @@ export async function readSessionFresh(db: D1Database, sid: string) {
 }
 
 /**
- * 按缓存策略读取已验签会话的白名单字段。不存在、凭证版本不符或已到期时返回 null。
+ * 从 D1 读取已验签会话的白名单字段。不存在、凭证版本不符或已到期时返回 null。
  * @param credentialVersion 当前服务端凭证版本。调用方仍须核对令牌用途和传递模式。
  */
 export async function readSessionView(env: Bindings, sid: string, credentialVersion: string) {
-	checkId(sid);
-	const key = 'auth:v1:' + credentialVersion + ':' + sid;
-	const active = (v: SessionView) =>
-		v.credential_version === credentialVersion && v.expires_at > Math.floor(Date.now() / 1000);
-	const result = await readCachedEntry(env, 'auth_session', key, value => {
-		const cached = value as SessionView & { sid: string };
-		const summary = view(cached);
-		return cached.sid === sid && active(summary) ? { sid, ...summary } : null;
-	}, async () => {
-		const row = await readSessionFresh(env.DB, sid);
-		return row && active(row.value) ? { sid, ...view(row.value) } : null;
-	});
-	return result && view(result);
+	const row = await readSessionFresh(env.DB, sid);
+	if (!row || row.value.credential_version !== credentialVersion ||
+		row.value.expires_at <= Math.floor(Date.now() / 1000)) return null;
+	return view(row.value);
 }
 
 function checkLimitKey(key: string) {
@@ -128,29 +119,19 @@ export async function reserveLogin(env: Bindings, source: string) {
 	return null;
 }
 
-async function invalidate(env: Bindings, sid: string, version: string) {
-	try {
-		await env.CACHE.delete('auth:v1:' + version + ':' + sid);
-	} catch {
-		// D1 已提交，KV 失效延迟不改变写入结果。
-	}
-}
-
 /** 原子清理旧会话并插入新会话，最多保留五台设备。 */
 export async function createSession(env: Bindings, sid: string, session: Session) {
 	checkId(sid);
 	const db = env.DB;
-	const [removed] = await db.batch<{ key: string; version: string }>([
+	await db.batch([
 		db.prepare(`DELETE FROM board_settings WHERE category='auth_session' AND key NOT IN (
 			SELECT key FROM board_settings WHERE category='auth_session'
 			AND json_extract(value,'$.credential_version')=? AND json_extract(value,'$.expires_at')>?
-			ORDER BY json_extract(value,'$.created_at') DESC,key DESC LIMIT 4)
-			RETURNING key,json_extract(value,'$.credential_version') AS version`)
+			ORDER BY json_extract(value,'$.created_at') DESC,key DESC LIMIT 4)`)
 			.bind(session.credential_version, session.created_at),
 		db.prepare(`INSERT INTO board_settings(category,key,value,updated_at)
 			VALUES ('auth_session',?,?,unixepoch())`).bind(sid, JSON.stringify(session))
 	]);
-	await Promise.all(removed.results.map(row => invalidate(env, row.key, row.version)));
 }
 
 /** 仅轮换已校验且尚未过期的一代，冲突不重试。 */
@@ -177,5 +158,4 @@ export async function revokeSession(env: Bindings, sid: string, version: string,
 	await env.DB.prepare(`DELETE FROM board_settings WHERE category='auth_session' AND key=?1
 		AND json_extract(value,'$.credential_version')=?2 AND json_extract(value,'$.mode')=?3
 		AND (?4 IS NULL OR json_extract(value,'$.refresh_hash')=?4)`).bind(sid, version, mode, hash).run();
-	await invalidate(env, sid, version);
 }

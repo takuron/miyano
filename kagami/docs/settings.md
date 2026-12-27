@@ -6,11 +6,11 @@
 
 服务端在 [settings.ts](../src/lib/server/storage/settings.ts) 的 `settingsCachePolicy` 中按类别写死缓存粒度和 TTL。只有整类和单项两种缓存粒度。设为 `{ mode: 'none' }` 或不登记时直读 D1。新增类别无需修改表结构或编写 SQL。服务端可以读取任意类别，严禁直接将 HTTP 参数当作类别和键向页面暴露数据。
 
-| category | 键和内容 | 默认策略 | KV 写入 TTL |
+| category | 键和内容 | 默认策略 | Cache API TTL |
 |---|---|---|---|
 | `probe` | 固定键 offline_timeout_s、summary_fields、history_fields | category | 3600 秒 |
 | `display` | 固定键 permissions、whitelist、blacklist，见[展示策略](display.md) | none | 禁用 |
-| `auth_session` | 每个随机会话 UUID 一行 | entry，仅缓存有效性投影 | 60 秒 |
+| `auth_session` | 每个随机会话 UUID 一行 | none，直接核对 D1 | 禁用 |
 | `auth_limit` | 全局或来源摘要的限流窗口 | entry，仅缓存已满额的绝对解禁时间 | 65 秒 |
 | 其他类别 | 业务自定义 JSON | none | 禁用 |
 
@@ -18,7 +18,7 @@
 
 ## 2. 服务端接口约定
 
-`env` 提供 DB、CACHE，`db` 只传 D1 绑定。无跨类别全表读取入口。probe 和 display 使用已登记的键和类型，其他类别的值按 unknown 返回，由业务模块校验。通用读取能力只提供给受信任的后端代码，通用写入和重置仅支持这两类固定配置。
+`env` 提供 `DB` 和可选的 `cache: edgeCache(new URL(request.url).origin)`，省略缓存时只访问 D1，`db` 只传 D1 绑定。无跨类别全表读取入口。probe 和 display 使用已登记的键和类型，其他类别的值按 unknown 返回，由业务模块校验。通用读取能力只提供给受信任的后端代码，通用写入和重置仅支持这两类固定配置。
 
 | 操作 | 行为 |
 |---|---|
@@ -29,23 +29,25 @@
 | `resetSetting(env, category, key, revision)` | 固定配置写回默认值并递增版本，避免删除后版本重复。动态状态按业务条件删除 |
 
 - 缺失固定键使用代码默认值和版本 0，缺失动态键表示不存在。D1 非法记录报错，不能当作默认值。插入只允许预期版本 0 且行不存在，成功后版本为 1。更新必须同时匹配 category、key、revision，并递增版本，updated_at 取 D1 当前 Unix 秒。
-- 使用 `readCategoryFresh(db, category)` 或 `readSettingFresh(db, category, key)` 直接读 D1，两者都不读取或回填 KV。上报提交使用 `readProbeSettings` 复用合并预读，冲突时忽略预读值并回填最新结果。
-- 普通 entry 缓存单个 value 和 revision。认证类别设置 `projectionOnly: true`，只缓存业务允许的部分结果。读取这些类别的完整记录时直接查 D1，避免把解禁时间误当成计数器，或把刷新摘要写入 KV。
+- 使用 `readCategoryFresh(db, category)` 或 `readSettingFresh(db, category, key)` 直接读 D1，两者都不读取或回填缓存。上报提交使用 `readProbeSettings` 复用并行预读，冲突时忽略预读值并回填最新结果。
+- 普通 entry 缓存单个 value 和 revision。登录限流类别设置 `projectionOnly: true`，只缓存业务允许的部分结果。读取这些类别的完整记录时直接查 D1，避免把解禁时间误当成计数器，或把刷新摘要写入 Cache API。
 - 单项缓存共用 `readCachedEntry`，未命中、失效或损坏时调用直读函数。空结果不缓存。业务可以主动调用 Fresh 函数获取最新数据，无需切换类别策略。
 
 ## 3. 缓存策略
 
+[后端缓存](../src/lib/server/storage/edge-cache.ts)使用独立命名空间 `kagami-backend-v1`。删除只影响当前来源和数据中心。其他节点可能保留旧配置直至过期或淘汰。管理读取使用 Fresh 接口，上报提交按 D1 版本检查。
+
 | 策略 | 类别读取 | 单键读取 | 写入成功后 |
 |---|---|---|---|
-| none | 限定类别查 D1 | 限定类别和键查 D1 | 不操作 KV |
-| category | 先读整类 KV，未命中从 D1 取整类并回填 | 优先从整类 KV 提取，未命中只查 D1 单键，不用局部值覆盖整类 | 删除该类别 KV |
-| entry | 直接查该类别的 D1 行 | 优先读单项 KV，未命中查单行并按白名单回填 | 删除或更新对应单项 |
+| none | 限定类别查 D1 | 限定类别和键查 D1 | 不操作 Cache API |
+| category | 先读整类缓存，未命中从 D1 取整类并回填 | 优先从整类缓存 提取，未命中只查 D1 单键，不用局部值覆盖整类 | 删除本地类别缓存 |
+| entry | 直接查该类别的 D1 行 | 优先读单项缓存，未命中查单行并按白名单回填 | 删除或更新对应单项 |
 
-整类缓存使用 `settings:v2:<category>`，与旧 `probe:v1:settings` 隔离。会话缓存键、模式绑定与失效语义见[统一会话验证](authentication.md#4-统一会话验证)。不因一次 KV 失败中止已确认的 D1 提交。缓存损坏时回源，禁止将缓存故障解释为缺省配置或授权成功。
+整类缓存使用 `settings:v2:<category>`，与旧 `probe:v1:settings` 隔离。模式绑定与会话失效语义见[统一会话验证](authentication.md#4-统一会话验证)。不因一次 Cache API 失败中止已确认的 D1 提交。缓存损坏时回源，禁止将缓存故障解释为缺省配置或授权成功。
 
 ### 探针接收兼容性
 
-- [协议认证](../src/lib/server/protocol/auth.ts)继续合并读取凭证密文、限流提示和 probe 类别缓存，仅替换配置键和解析格式。握手仍只预读设备凭证。
+- [协议认证](../src/lib/server/protocol/auth.ts)并行读取凭证密文、限流提示和 probe 类别缓存。握手仍只预读设备凭证。
 - [报告提交](../src/lib/server/storage/reports.ts)只有在需要写入新快照时才读取 probe 类别。所有配置版本子查询同时限定 `category='probe'` 和类别内的键。缺行版本仍为 0。
 - 保留提交时对 summary_fields、history_fields 的原子版本检查，冲突后跳过缓存重读并重算。修改摘要字段仍须同步清空旧摘要、递增设备版本。认证状态更新不得使 probe 缓存失效。
 - 同步修改配置调用点、测试夹具和类型，禁止将新表行直接交给旧版解码器。Agent 线上字段、签名与 ACK 均不变。
@@ -56,8 +58,8 @@
 
 | 读取函数 | 返回值 |
 |---|---|
-| `readSessionView(env, sid, credentialVersion)` | 会话版本、凭证版本、模式、remember 与截止时间。缓存绑定 sid，过期或版本不符时回源，D1 无有效记录时返回 null |
-| `readSessionFresh(db, sid)` | 完整会话与 revision，不读写 KV。调用方核对期限、凭证版本及刷新材料 |
+| `readSessionView(env, sid, credentialVersion)` | 会话版本、凭证版本、模式、remember 与截止时间。按 sid 直读 D1，过期、版本不符或不存在时返回 null |
+| `readSessionFresh(db, sid)` | 完整会话与 revision，不读写 Cache API。调用方核对期限、凭证版本及刷新材料 |
 | `readLoginBlockedUntil(env, key)` | 查询当前分钟的绝对解禁时间（UTC Unix 秒），无有效封禁提示返回 null |
 | `readLoginLimitFresh(db, key)` | D1 限流窗口、计数与 revision。缺行返回 null |
 
@@ -78,13 +80,13 @@
 
 `auth_limit` 的 key 为 `global` 或 `ip.<来源摘要>`，value 包含窗口起点 window_start 和计数 attempts。窗口切换时复用同一键。禁止保存原始 IP。
 
-`readLoginBlockedUntil` 按元素查询 `auth:v1:limit:<key>`。仅接受当前 UTC 分钟末尾的下一整分钟起点。未命中、格式错误、过期、过远或 KV 故障时调用 `readLoginLimitFresh`，后者复用 `readSettingFresh`。当前窗口全局达到 30 次或单来源达到 5 次时，只缓存 `window_start + 60`，不缓存计数和放行结果。65 秒 TTL 只负责清理，不能延长封禁。手动重置计数时应同步删除对应提示，延迟传播可能造成短暂误拒。
+`readLoginBlockedUntil` 按元素查询 `auth:v1:limit:<key>`。仅接受当前 UTC 分钟末尾的下一整分钟起点。未命中、格式错误、过期、过远或 Cache API 故障时调用 `readLoginLimitFresh`，后者复用 `readSettingFresh`。当前窗口全局达到 30 次或单来源达到 5 次时，只缓存 `window_start + 60`，不缓存计数和放行结果。65 秒 TTL 只负责清理，不能延长封禁。手动重置计数后，其他数据中心的旧提示可能在当前分钟内造成误拒。
 
-登录同时检查全局和当前来源。命中有效封禁可提前返回 429。未命中仍须在验证密码前用 D1 原子申请额度，不能用读取结果直接放行或在应用层读后加一。D1 出错时停止验证。`reserveLogin` 通过同一个 D1 批次检查并递增两项额度，每批最多回收 8 条旧来源记录。`createSession` 原子淘汰旧会话，`rotateSession` 条件更新当前代，`revokeSession` 删除匹配会话并尝试清除 KV。
+登录同时检查全局和当前来源。命中有效封禁可提前返回 429。未命中仍须在验证密码前用 D1 原子申请额度，不能用读取结果直接放行或在应用层读后加一。D1 出错时停止验证。`reserveLogin` 通过同一个 D1 批次检查并递增两项额度，每批最多回收 8 条旧来源记录。`createSession` 原子淘汰旧会话，`rotateSession` 条件更新当前代，`revokeSession` 删除匹配会话。
 
 ## 5. 验收
 
 1. 用相同 key 在两个类别写入测试记录，验证整类、单键、版本条件更新与缓存删除互不影响。检查无整表读取，未知类别和损坏值被拒绝。
-2. 验证三种策略的 KV 命中、缺失、损坏、不可用、强制回源、写入冲突和默认值恢复。单键未命中不得覆盖整类缓存。
+2. 验证三种策略的 Cache API 命中、缺失、损坏、不可用、强制回源、写入冲突和默认值恢复。单键未命中不得覆盖整类缓存。
 3. 验证认证数据不进入 probe 缓存或配置导出。另验两个会话并发刷新互不覆盖，同一会话同一代只有一次成功。
 4. 运行现有存储和跨通道回归，增加旧缓存、摘要重建、历史配置冲突重算和独立调试库重建用例。

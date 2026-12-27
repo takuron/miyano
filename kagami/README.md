@@ -58,7 +58,7 @@ openssl rand -base64 32
 
 ## 本地上报调试
 
-使用 Node.js 24 或 26、pnpm 12 和支持 `-addext` 的 OpenSSL。在 `kagami/` 运行以下命令。此流程只绑定本机回环地址，使用 `.local-debug/state/` 的 D1 和 KV。它与普通 `pnpm dev`、`pnpm preview` 的数据库相互隔离。
+使用 Node.js 24 或 26、pnpm 12 和支持 `-addext` 的 OpenSSL。在 `kagami/` 运行以下命令。此流程只绑定本机回环地址，使用 `.local-debug/state/` 的 D1。它与普通 `pnpm dev`、`pnpm preview` 的数据库相互隔离。
 
 ```sh
 pnpm debug:init
@@ -84,7 +84,7 @@ pnpm debug:serve
 
 `probe_devices` 保存设备登记信息、是否接收上报、展示资料、权限和巡查设置。登记时同步创建空快照和凭证。新设备默认启用接收、私有展示、继承全局策略。公开前须设置展示名称。禁用保留数据，注销主行会级联清除快照、历史和凭证。公开过滤已启用，管理界面尚未实现。
 
-[初始建表](migrations/0001_board.sql)已为每台机器增加期望汇报秒数 `expected_report_interval_s`（默认 300）和离线周期数 `offline_after_periods`（默认 3）。按[查询时的状态计算规则](docs/query-api.md#展示状态与巡查)，满两个周期降级，满指定总周期数离线。自动巡查尚未启用。已有旧开发库按[本地重建步骤](docs/database.md#82-分类配置与本地重建)清理本地 D1 和 KV 后执行 `pnpm db:migrate`，隔离调试库执行 `pnpm debug:seed`。新建库直接应用现有迁移即可。
+[初始建表](migrations/0001_board.sql)已为每台机器增加期望汇报秒数 `expected_report_interval_s`（默认 300）和离线周期数 `offline_after_periods`（默认 3）。按[查询时的状态计算规则](docs/query-api.md#展示状态与巡查)，满两个周期降级，满指定总周期数离线。自动巡查尚未启用。已有旧开发库按[本地重建步骤](docs/database.md#82-分类配置与本地重建)清理本地 D1 后执行 `pnpm db:migrate`，隔离调试库执行 `pnpm debug:seed`。新建库直接应用现有迁移即可。
 
 ## 分钟历史
 
@@ -94,12 +94,15 @@ pnpm debug:serve
 
 ## 存储与绑定
 
-Vite 开发页面不注入后端绑定。Wrangler 预览直接运行 Worker，使用 `.wrangler/state/` 下的本地 D1 和 KV，重启后数据保留。线上数据与本地数据独立。旧版 Pages 配置曾使用占位 ID，切换后 Wrangler 可能为本地绑定使用新的存储空间。
+**从 KV 版本升级。** 保留现有 D1 绑定和 Secrets，从自有 Wrangler 配置移除 `CACHE` 对应的 `kv_namespaces` 项。无需搬运缓存、重建数据库、重新登录或修改 Agent。确认旧版本不再接收请求并且无需回滚后，再考虑清理旧命名空间。移除绑定不会删除其中的数据。
+
+[后端缓存](src/lib/server/storage/edge-cache.ts)使用 Workers Cache API，按请求来源和数据中心隔离，无需资源绑定。设备凭证只缓存密文封装，探针配置和满额提示可丢弃。缓存不可用时回源 D1。管理员会话每次验签后都查 D1，注销后后续鉴权不再依赖旧缓存。曲线使用单独的命名缓存。详见[接收成本与一致性](docs/ingestion.md)。
+
+Vite 开发页面不注入后端绑定。Wrangler 预览直接运行 Worker，使用 `.wrangler/state/` 下的本地 D1，重启后数据保留。线上数据与本地数据独立。旧版 Pages 配置曾使用占位 ID，切换后 Wrangler 可能为本地绑定使用新的存储空间。
 
 | 绑定 | 用途 |
 |---|---|
 | `DB` | D1，保存最新快照、历史点、加密凭证、配置、管理员会话和限流记录 |
-| `CACHE` | KV，缓存设备凭证密文、解禁时间、会话有效性和非敏感全局设置 |
 | `PROBE_PATH` | Worker Secret，带前导斜杠的随机父路径。每段仅用英文字母、数字、下划线或短横线。初始化使用 24 个随机字节的无填充 Base64URL |
 | `PSK_MASTER_KEY_V1` | Worker Secret，版本 1 的 AES-256-GCM 主密钥，32 个随机字节的标准 Base64 |
 | `ADMIN_USERNAME` | 管理员用户名 |
@@ -141,16 +144,18 @@ POST 将本次有效观测放入第五个参数的 `postEdge`，省略连接会�
 
 ### 分类配置读写
 
-仅在后端调用。任意类别可整类或按键读取，默认按[类别策略](docs/settings.md)使用 KV，未登记类别直读 D1。强制读取只传 D1 绑定。认证状态仅按元素缓存会话有效性字段或满额解禁时间，完整行和限流计数始终直接查 D1。固定配置支持 `probe` 和 `display`，后者直读 D1。写入时同时限定类别、键和版本，首次插入传版本 0。保存成功后失效对应缓存，返回 false 时需重新读取版本。恢复缺省值使用 `resetSetting(env, category, key, revision)`。
+仅在后端调用。任意类别可整类或按键读取，默认按[类别策略](docs/settings.md)使用 Cache API，省略缓存或未登记类别时直读 D1。强制读取只传 D1 绑定。认证状态仅缓存满额解禁时间，完整行和限流计数始终直接查 D1。固定配置支持 `probe` 和 `display`，后者直读 D1。写入时同时限定类别、键和版本，首次插入传版本 0。保存成功后尝试删除本地缓存，返回 false 时需重新读取版本。恢复缺省值使用 `resetSetting(env, category, key, revision)`。
 
 ```ts
 import { readCategory, readSetting, readCategoryFresh, readSettingFresh, saveSetting } from '$lib/server/storage';
+import { edgeCache } from '$lib/server/storage/edge-cache';
 
-const probe = await readCategory(env, 'probe');
-const timeout = await readSetting(env, 'probe', 'offline_timeout_s');
+const context = { DB: env.DB, cache: edgeCache(new URL(request.url).origin) };
+const probe = await readCategory(context, 'probe');
+const timeout = await readSetting(context, 'probe', 'offline_timeout_s');
 const latest = await readCategoryFresh(env.DB, 'probe');
 const current = await readSettingFresh(env.DB, 'probe', 'offline_timeout_s');
-const saved = await saveSetting(env, 'probe', 'offline_timeout_s', 600, current.revision);
+const saved = await saveSetting(context, 'probe', 'offline_timeout_s', 600, current.revision);
 ```
 
 见[分类配置测试](tests/settings.test.mjs)和[上报存储测试](tests/storage.test.mjs)。
@@ -185,8 +190,8 @@ Kagami 只接受与配置精确匹配的路径，按 Worker 收到的 URL 核对
 
 创建绑定与建表分开执行。构建、预览和 `pnpm db:migrate` 均不会迁移远程库。上线写入前需另行确认目标库并应用[全部业务迁移](migrations/)。
 
-配置保留 `DB` 和 `CACHE` 的绑定名，省略资源 ID，使用 [Wrangler 自动创建资源](https://developers.cloudflare.com/workers/wrangler/configuration/#automatic-provisioning)。通过命令行部署时 Wrangler 可将资源 ID 写回配置文件。通过 Git 部署后应在控制台核对绑定。不要将个人账户的资源 ID 合入公共模板。
+配置保留 `DB` 绑定名，省略资源 ID，使用 [Wrangler 自动创建资源](https://developers.cloudflare.com/workers/wrangler/configuration/#automatic-provisioning)。通过命令行部署时 Wrangler 可将资源 ID 写回配置文件。通过 Git 部署后应在控制台核对绑定。不要将个人账户的资源 ID 合入公共模板。
 
-已有资源可在自己的部署副本中指定 `d1_databases[0].database_name`、`d1_databases[0].database_id` 和 `kv_namespaces[0].id`。绑定名保持不变，服务端无需修改。若要隔离线上测试和生产数据，给测试环境单独配置资源。
+已有资源可在自己的部署副本中指定 `d1_databases[0].database_name` 和 `d1_databases[0].database_id`。绑定名保持不变，服务端无需修改。若要隔离线上测试和生产数据，给测试环境单独配置资源。
 
 框架与构建环境参考 [Cloudflare SvelteKit 指南](https://developers.cloudflare.com/workers/framework-guides/web-apps/sveltekit/)和 [Workers Builds 版本配置](https://developers.cloudflare.com/workers/ci-cd/builds/build-image/)。

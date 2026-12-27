@@ -51,6 +51,7 @@ export async function postReport(request: CF.Request, env: App.WorkerEnv, ctx: C
 	if (typeof packet === 'number') return reject(packet);
 	const rtt = request.cf?.clientTcpRtt;
 	const result = await receiveReport(env, ctx, packet, receivedMs, {
+		origin: new URL(request.url).origin,
 		postEdge: typeof rtt === 'number' && Number.isFinite(rtt) && rtt >= 0
 			? { at, rtt, source: 'post' } : undefined
 	});

@@ -33,7 +33,7 @@
 | [kagami/src/lib/server/protocol/](kagami/src/lib/server/protocol/) | 上报认证、解析、限流与配置缓存、签名确认 | [路由](kagami/src/lib/server/protocol/router.ts)、[POST](kagami/src/lib/server/protocol/http.ts)、[共用处理](kagami/src/lib/server/protocol/report.ts)、[WSS 连接与握手观测](kagami/src/lib/server/protocol/socket.ts)、[数据包](kagami/src/lib/server/protocol/packet.ts)、[认证缓存](kagami/src/lib/server/protocol/auth.ts)、[测试向量](kagami/tests/protocol.test.mjs) |
 | [kagami/scripts/](kagami/scripts/) | 离线密码生成与本地隔离调试 | [密码工具](kagami/scripts/admin-password.mjs)、 [初始化和登记](kagami/scripts/debug.mjs)、[客户端](kagami/scripts/client.mjs)、[样例写入](kagami/scripts/send.mjs)、[WSS 与 HTTPS 联调](kagami/scripts/check-transport.mjs) |
 | [kagami/src/lib/server/ingest/](kagami/src/lib/server/ingest/) | 校验已验签报告的业务字段，构造快照与历史点 | [字段目录](kagami/src/lib/server/ingest/catalog.ts)、[值转换](kagami/src/lib/server/ingest/fields.ts)、[快照](kagami/src/lib/server/ingest/snapshot.ts)、[区间累计](kagami/src/lib/server/ingest/traffic.ts) |
-| [kagami/src/lib/server/storage/](kagami/src/lib/server/storage/) | 服务端 D1 操作、连接内计算状态与配置版本核对 | [入口](kagami/src/lib/server/storage/index.ts)、[设备主表登记、启停和凭证](kagami/src/lib/server/storage/devices.ts)、[公开字段策略](kagami/src/lib/server/storage/display.ts)、[设备与历史读取](kagami/src/lib/server/storage/queries.ts)、[时间对齐与采样](kagami/src/lib/server/storage/trends.ts)、[趋势与状态点图缓存](kagami/src/lib/server/storage/series-cache.ts)、[报告裁决与接入观测合并写入](kagami/src/lib/server/storage/reports.ts)、[分类配置与 KV 策略](kagami/src/lib/server/storage/settings.ts)、[认证状态读写与限流](kagami/src/lib/server/storage/auth-state.ts) |
+| [kagami/src/lib/server/storage/](kagami/src/lib/server/storage/) | 服务端 D1 操作、连接内计算状态与配置版本核对 | [入口](kagami/src/lib/server/storage/index.ts)、[设备主表登记、启停和凭证](kagami/src/lib/server/storage/devices.ts)、[公开字段策略](kagami/src/lib/server/storage/display.ts)、[设备与历史读取](kagami/src/lib/server/storage/queries.ts)、[时间对齐与采样](kagami/src/lib/server/storage/trends.ts)、[后端 Cache API](kagami/src/lib/server/storage/edge-cache.ts)、[趋势与状态点图缓存](kagami/src/lib/server/storage/series-cache.ts)、[报告裁决与接入观测合并写入](kagami/src/lib/server/storage/reports.ts)、[分类配置与缓存策略](kagami/src/lib/server/storage/settings.ts)、[认证状态读写与限流](kagami/src/lib/server/storage/auth-state.ts) |
 | [kagami/migrations/](kagami/migrations/)、[kagami/tests/](kagami/tests/) | 数据库迁移和隔离测试 | [五张业务表与分钟历史](kagami/migrations/0001_board.sql)、[测试迁移加载](kagami/tests/migrate.mjs)、[本地 D1 测试](kagami/tests/storage.test.mjs)、[分类配置测试](kagami/tests/settings.test.mjs)、[跨通道测试](kagami/tests/http.test.mjs) |
 | [kagami/static/](kagami/static/) | 按原路径公开的静态资源 | [robots.txt](kagami/static/robots.txt)，此处禁止存放私有配置 |
 | [protocol/](protocol/) | Agent 与 Board 共用的通信契约 | [协议总览与联调顺序](protocol/README.md) |
@@ -135,7 +135,7 @@ export function formatUsage(percent?: number): string {
 - 在组件的 `<script lang="ts">` 顶部用一句中文说明职责。沿用 Svelte 5 的带类型 `$props()` 和属性事件语法。为可复用组件的参数说明用途和默认值。沿用已有样式，交互控件提供可访问名称和键盘操作。
 - 遵守 [SSR 访问边界](kagami/docs/api.md#11-ssr-访问边界)。页面、布局、组件、load、action、页面端点和 SSR Hook 只能通过请求专属的内部 API 客户端访问后端数据。内部函数与 HTTP API 共用完整分派、校验、鉴权、限流和字段过滤。缺接口先补 API，严禁内部免鉴权或直接调用业务、认证、存储模块。
 - 禁止 SSR 绕过 API 客户端直接或间接访问 D1、KV、其他缓存、Secrets、环境绑定及任何后端数据源。后端绑定留在 Worker 后端，变更时同步 [App.Platform 类型](kagami/src/app.d.ts) 与 Wrangler 配置。仅向页面提供允许展示的 API 数据。
-- 使用 D1 处理需要一致性的数据，KV 用作可重建的缓存。跨实例去重和限流不能只依赖进程内状态或 KV。数据库结构变化应附迁移和本地验证步骤。
+- 使用 D1 处理需要一致性的数据，Cache API 用作可重建的本地缓存。跨实例去重和限流不能只依赖进程内状态或缓存。数据库结构变化应附迁移和本地验证步骤。
 - 保持 `kagami/` 可独立安装、构建和部署。部署按钮只复制该子目录，因此构建和运行不能读取 `../protocol/`、`../suzu/` 或仓库根目录下的工具。公共模板保留自动创建资源的配置，不写入个人账户的资源 ID。
 
 ## 4. 协议与隐私
@@ -155,7 +155,7 @@ export function formatUsage(percent?: number): string {
 | Rust | `suzu/` | `cargo fmt --check`、`cargo clippy --all-targets`、`cargo test` |
 | 面板代码 | `kagami/` | 首次安装执行 `pnpm install --frozen-lockfile`，修改后执行 `pnpm check` 和 `pnpm build`。界面变化在 `pnpm dev` 下检查交互和布局 |
 | 面板数据收集与存储 | `kagami/` | `pnpm test` 使用临时 D1。收包入口变更时按[本地调试说明](kagami/README.md#本地上报调试)启动 TLS 服务，运行 `pnpm debug:check`。修改迁移时另用 `pnpm db:migrate --persist-to <临时目录>` 验证本地建表 |
-| Workers、绑定或部署 | `kagami/` | `pnpm run deploy:check` 会执行构建和部署预演。用 `pnpm preview` 验证受影响的路由、资源或本地 D1/KV。涉及部署按钮时单独检出该目录验证 |
+| Workers、绑定或部署 | `kagami/` | `pnpm run deploy:check` 会执行构建和部署预演。用 `pnpm preview` 验证受影响的路由、资源或本地 D1 和 Cache API。涉及部署按钮时单独检出该目录验证 |
 | 通信协议 | 仓库根目录及受影响的子项目 | 对照传输规范第 9 节和封装规范第 5 节及业务规则第 5、8 节。按改动复算签名、长度，检查有效包、拒绝路径、重传和边界值 |
 | 文档或工具 | 仓库根目录 | 检查链接、文件路径与命令。日志脚本在临时副本中测试追加、异常输入和子目录调用，避免写入测试日志 |
 

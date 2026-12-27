@@ -1,3 +1,4 @@
+import { memoryCache } from './edge-cache.mjs';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -10,7 +11,6 @@ import { registerDevice, rotateCredential } from '../src/lib/server/storage/inde
 
 let proxy, db;
 const master = { version: 1, bytes: randomBytes(32) };
-const ctx = { waitUntil() {} };
 const media = 'application/octet-stream';
 const now = () => Math.floor(Date.now() / 1000);
 const json = (reported_at, data = []) => JSON.stringify({ version: 1, reported_at, status: 8, data });
@@ -26,13 +26,9 @@ async function setup() {
 	const uuid = randomUUID();
 	const psk = randomBytes(32);
 	await registerDevice(db, uuid, psk, master);
-	const cache = new Map();
+	const { entries: cache, ctx, flush } = memoryCache('https://localhost');
 	const env = {
-		DB: db, PROBE_PATH: '/test/' + randomUUID(), PSK_MASTER_KEY_V1: master.bytes.toString('base64'),
-		CACHE: {
-			async get(keys) { return new Map(keys.map(k => [k, cache.get(k) ?? null])); },
-			async put(k, v) { cache.set(k, v); }
-		}
+		DB: db, PROBE_PATH: '/test/' + randomUUID(), PSK_MASTER_KEY_V1: master.bytes.toString('base64')
 	};
 	const url = 'https://localhost' + env.PROBE_PATH + '/report';
 	function post(body, { headers, target = url, method = 'POST', rtt } = {}) {
@@ -43,11 +39,13 @@ async function setup() {
 		return probeRequest(req, env, ctx);
 	}
 	const session = {};
-	function wss(bytes) {
-		return receiveReport(env, ctx, Uint8Array.from(bytes).buffer, Date.now(), { uuid, session });
+	async function wss(bytes) {
+		const result = await receiveReport(env, ctx, Uint8Array.from(bytes).buffer, Date.now(), { uuid, session, origin: new URL(url).origin });
+		await flush();
+		return result;
 	}
 	const latest = () => db.prepare('SELECT * FROM probe_latest WHERE device_uuid=?').bind(uuid).first();
-	return { ...client(uuid, psk), uuid, post, wss, session, latest, url, env, cache };
+	return { ...client(uuid, psk), uuid, post, wss, session, latest, url, env, cache, ctx };
 }
 
 async function rejected(response, code, reason = null) {
@@ -136,7 +134,7 @@ test('首次分块 POST 无需握手，可收满 65536 字节，只有 stored �
 	assert.equal(after.revision, row.revision + 2);
 });
 
-test('同包跨通道并发只累计一次，WSS 触发满额后 POST 使用同一 KV 直接拒绝', async () => {
+test('同包跨通道并发只累计一次，WSS 触发满额后 POST 使用同一数据中心缓存 直接拒绝', async () => {
 	const { wss, post, packet, latest, ack, env, uuid, cache } = await setup();
 	const s = now() - 120;
 	const bytes = packet(json(s, [
@@ -207,7 +205,7 @@ test('慢 POST 用收齐时间验签，存储时保留请求期间更新的握�
 });
 
 test('精确匹配 Worker 可见的原始路径，拒绝转义、点段、空查询和大小写别名', async () => {
-	const { env, url } = await setup();
+	const { env, url, ctx } = await setup();
 	// 直接传入原文，避免 Node Request 构造时已折叠点段和反斜杠。
 	const base = url.slice(0, -6);
 	for (const suffix of [
@@ -220,7 +218,7 @@ test('精确匹配 Worker 可见的原始路径，拒绝转义、点段、空查
 });
 
 test('非法父路径关闭探针入口，告警不回显配置，普通页面仍可访问', async t => {
-	const { env, url } = await setup();
+	const { env, url, ctx } = await setup();
 	const warn = t.mock.method(console, 'warn', () => {});
 	for (const suffix of ['.v1', '~', '/%2e', '//bad', '/x%2Fy']) {
 		const config = { ...env, PROBE_PATH: env.PROBE_PATH + suffix };

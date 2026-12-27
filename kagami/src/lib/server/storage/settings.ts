@@ -1,3 +1,4 @@
+import type { StorageContext as Bindings } from './edge-cache.ts';
 import type { D1Database } from '@cloudflare/workers-types';
 import { validateDisplay, type DisplayPolicy } from './display.ts';
 import { curves, catalog } from '../ingest/catalog.ts';
@@ -15,11 +16,10 @@ type CachePolicy = { mode: 'none' } | { mode: 'category'; ttl: number }
 /** 服务端统一选择缓存粒度，未列出的类别默认直读 D1。 */
 export const settingsCachePolicy: Readonly<Record<string, CachePolicy>> = {
 	probe: { mode: 'category', ttl: 3600 },
-	auth_session: { mode: 'entry', ttl: 60, projectionOnly: true },
+	auth_session: { mode: 'none' },
 	auth_limit: { mode: 'entry', ttl: 65, projectionOnly: true }
 };
 
-type Bindings = Pick<App.WorkerEnv, 'DB' | 'CACHE'>;
 type Row = { key: string; value: string; revision: number };
 type Entry = { value: unknown; revision: number };
 type Group = { values: Record<string, unknown>; revisions: Record<string, number> };
@@ -71,13 +71,13 @@ function validate(category: string, key: string, value: unknown) {
 	}
 }
 
-/** 返回允许整类缓存的键与秒数，关闭缓存时返回 null，供协议层合并读取。 */
+/** 返回允许整类缓存的键与秒数，关闭缓存时返回 null，供协议层并行读取。 */
 export function categoryCache(category: string) {
 	const cache = policy(category);
 	return cache.mode === 'category' ? { key: 'settings:v2:' + category, ttl: cache.ttl } : null;
 }
 
-/** 本次上报已合并读取的 probe 缓存和后台回填函数。 */
+/** 本次上报已并行读取的 probe 缓存和后台回填函数。 */
 export interface SettingsCache {
 	raw: string | null;
 	store: (raw: string) => void;
@@ -149,15 +149,15 @@ export function readCategory(env: Bindings, category: 'display'): Promise<Displa
 export function readCategory(env: Bindings, category: 'probe'): Promise<ProbeGroup>;
 /** 精确读取一个类别，非整类缓存类别直接查 D1。 */
 export function readCategory(env: Bindings, category: string): Promise<Group>;
-export async function readCategory({ DB, CACHE }: Bindings, category: string) {
+export async function readCategory({ DB, cache: edge }: Bindings, category: string) {
 	const cache = categoryCache(category);
 	if (!cache) return readCategoryFresh(DB, category);
-	const hit = cachedCategory(category, await CACHE.get(cache.key).catch(() => null));
+	const hit = cachedCategory(category, await edge?.get(cache.key) ?? null);
 	return hit ?? loadCategory(DB, category, raw =>
-		CACHE.put(cache.key, raw, { expirationTtl: cache.ttl }).catch(() => {}));
+		edge?.put(cache.key, raw, cache.ttl));
 }
 
-/** 复用报告预读结果，禁止为同一报告再次请求 KV。冲突重试仅允许回填。 */
+/** 复用报告预读结果，禁止为同一报告再次请求缓存。冲突重试仅允许回填。 */
 export async function readProbeSettings(db: D1Database, cache?: SettingsCache) {
 	if (!cache || !categoryCache('probe')) return readCategoryFresh(db, 'probe');
 	return (cachedCategory('probe', cache.raw) ?? await loadCategory(db, 'probe', raw => cache.store(raw))) as ProbeGroup;
@@ -187,13 +187,13 @@ export function readSetting<C extends keyof FixedSettings, K extends keyof Fixed
 	Promise<{ value: FixedSettings[C][K]; revision: number }>;
 /** 读取完整配置。受限的认证投影不能代替完整记录，缺行返回 null。 */
 export function readSetting(env: Bindings, category: string, key: string): Promise<Entry | null>;
-export async function readSetting({ DB, CACHE }: Bindings, category: string, key: string) {
+export async function readSetting({ DB, cache: edge }: Bindings, category: string, key: string) {
 	checkKey(category, key);
 	const rule = policy(category);
-	// 认证类别只能通过专用视图缓存，读取其完整行必须走 D1。
+	// 认证完整行必须直读 D1，只有限流提示可单独缓存。
 	if (rule.mode === 'entry' && !rule.projectionOnly) {
 		const cacheKey = entryKey(category, key);
-		return readCachedEntry({ DB, CACHE }, category, cacheKey, raw => {
+		return readCachedEntry({ DB, cache: edge }, category, cacheKey, raw => {
 			const row = raw as Entry;
 			validate(category, key, row.value);
 			return row.value !== undefined && Number.isSafeInteger(row.revision) && row.revision > 0 ? row : null;
@@ -201,21 +201,21 @@ export async function readSetting({ DB, CACHE }: Bindings, category: string, key
 	}
 	const cache = categoryCache(category);
 	if (cache) {
-		const hit = cachedCategory(category, await CACHE.get(cache.key).catch(() => null));
+		const hit = cachedCategory(category, await edge?.get(cache.key) ?? null);
 		if (hit && Object.hasOwn(hit.values, key)) return { value: hit.values[key], revision: hit.revisions[key] };
 	}
 	return readSettingFresh(DB, category, key);
 }
 
-/** 复用按元素缓存。只缓存业务允许的投影，未命中调用直读函数，空值不写入 KV。 */
+/** 复用按元素缓存。只缓存业务允许的投影，未命中调用直读函数，空值不写入缓存。 */
 export async function readCachedEntry<T>(
 	env: Bindings, category: string, cacheKey: string,
 	parse: (value: unknown) => T | null, fresh: () => Promise<T | null>
 ) {
 	const cache = policy(category);
-	if (cache.mode !== 'entry') return fresh();
+	if (!env.cache || cache.mode !== 'entry') return fresh();
 	try {
-		const raw = await env.CACHE.get(cacheKey);
+		const raw = await env.cache.get(cacheKey);
 		if (raw) {
 			const hit = parse(JSON.parse(raw));
 			if (hit !== null) return hit;
@@ -226,7 +226,7 @@ export async function readCachedEntry<T>(
 	const value = await fresh();
 	if (value !== null) {
 		try {
-			await env.CACHE.put(cacheKey, JSON.stringify(value), { expirationTtl: cache.ttl });
+			await env.cache.put(cacheKey, JSON.stringify(value), cache.ttl);
 		} catch {
 			// 可选缓存不可用时仍返回 D1 的结果。
 		}
@@ -236,10 +236,10 @@ export async function readCachedEntry<T>(
 
 /**
  * 按类别和键保存固定配置。创建传版本 0，修改传上次读取的版本。
- * @returns 成功时失效对应的类别缓存并返回 true，版本冲突返回 false。
+ * @returns 成功时尝试清除本地缓存并返回 true，版本冲突返回 false。
  */
 export async function saveSetting<C extends keyof FixedSettings, K extends keyof FixedSettings[C] & string>(
-	{ DB: db, CACHE }: Bindings, category: C, key: K, value: FixedSettings[C][K], revision: number
+	{ DB: db, cache: edge }: Bindings, category: C, key: K, value: FixedSettings[C][K], revision: number
 ) {
 	if (!fixedDefaults(category)) throw new TypeError('未知固定配置类别');
 	validate(category, key, value);
@@ -258,7 +258,7 @@ export async function saveSetting<C extends keyof FixedSettings, K extends keyof
 	const rule = policy(category);
 	if (rule.mode !== 'none') {
 		const cacheKey = rule.mode === 'category' ? 'settings:v2:' + category : entryKey(category, key);
-		await CACHE.delete(cacheKey).catch(() => {});
+		await edge?.delete(cacheKey);
 	}
 	return true;
 }

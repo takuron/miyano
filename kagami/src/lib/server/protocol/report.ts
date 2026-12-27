@@ -13,18 +13,18 @@ type Channel =
  * @returns 已签名的 ACK 字节或可由通道映射的失败原因
  */
 export async function receiveReport(
-	env: App.WorkerEnv, ctx: ExecutionContext, data: ArrayBuffer, receivedMs: number, channel: Channel
+	env: App.WorkerEnv, ctx: ExecutionContext, data: ArrayBuffer, receivedMs: number, channel: Channel & { origin: string }
 ) {
 	try {
 		const packet = envelope(data, channel.uuid, receivedMs);
-		let auth = await authenticate(env, ctx, packet, 'report');
+		let auth = await authenticate(env, ctx, packet, 'report', channel.origin);
 		const report = decodeReport(packet);
 		const submit = () => commitReport(env.DB, packet.uuid, auth.revision, report,
 			{ ...auth, postEdge: channel.postEdge }, channel.session);
 		let decision = await submit();
 		// 凭证可能仅重新封装。首次身份不匹配时未占配额，允许回源重验同一个包。
 		if (decision === 'unauthorized') {
-			auth = await authenticate(env, ctx, packet, 'refresh');
+			auth = await authenticate(env, ctx, packet, 'refresh', channel.origin);
 			decision = await submit();
 		}
 		if (decision !== 'stored' && decision !== 'ignored') return decision;

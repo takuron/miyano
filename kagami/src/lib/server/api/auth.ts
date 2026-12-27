@@ -1,3 +1,4 @@
+import { edgeCache } from '../storage/edge-cache.ts';
 import type * as CF from '@cloudflare/workers-types';
 import {
 	createSession, readSessionFresh, readSessionView, reserveLogin, revokeSession, rotateSession, type Session
@@ -40,12 +41,12 @@ function signed(auth: Credentials, session: Session, tokens: Awaited<ReturnType<
 	return response;
 }
 
-async function login(env: App.WorkerEnv, mode: Mode, ip: string, body: Body) {
+async function login(env: App.WorkerEnv, mode: Mode, ip: string, body: Body, origin: string) {
 	const { username, password, remember = false } = body;
 	if (Object.keys(body).some(key => !['username', 'password', 'remember', 'mode'].includes(key)) ||
 		!validText(username, 128) || !validText(password, 1024) || typeof remember !== 'boolean') throw invalid();
 	const auth = await credentials(env);
-	const until = await stored(reserveLogin(env, 'ip.' + await auth.source(ip)));
+	const until = await stored(reserveLogin({ DB: env.DB, cache: edgeCache(origin) }, 'ip.' + await auth.source(ip)));
 	if (until) throw new ApiError(429, 'RATE_LIMITED', {
 		'Retry-After': String(Math.max(1, Math.ceil(until - Date.now() / 1000)))
 	});
@@ -170,7 +171,7 @@ export async function authenticateRequest(request: CF.Request, env: App.WorkerEn
 	const { headers, cookies, mode, header, inBody, access } = requestMode(request, action, body);
 	if (action === 'login') {
 		// 缺少边缘地址的本地请求共享一个额度，忽略客户端转发头。
-		return login(env, mode, headers.get('CF-Connecting-IP') || 'unknown', body);
+		return login(env, mode, headers.get('CF-Connecting-IP') || 'unknown', body, new URL(request.url).origin);
 	}
 	if (Object.keys(body).some(key => key !== 'refresh_token') ||
 		(inBody && (typeof body.refresh_token !== 'string' || !body.refresh_token)) ||
