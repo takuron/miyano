@@ -1,6 +1,6 @@
 # MiyaNoKagami 分类配置与临时状态
 
-[配置表与本地重建](database.md#82-分类配置与本地重建)及 [probe 读写](../src/lib/server/storage/settings.ts)已实现。[认证状态模块](../src/lib/server/storage/auth-state.ts)提供[管理员认证](authentication.md)专用的会话读写与限流裁决。
+[配置表与本地重建](database.md#82-分类配置与本地重建)及 [probe 和 display 读写](../src/lib/server/storage/settings.ts)已实现。[认证状态模块](../src/lib/server/storage/auth-state.ts)提供[管理员认证](authentication.md)专用的会话读写与限流裁决。
 
 ## 1. 类别注册表
 
@@ -9,6 +9,7 @@
 | category | 键和内容 | 默认策略 | KV 写入 TTL |
 |---|---|---|---|
 | `probe` | 固定键 offline_timeout_s、summary_fields、history_fields | category | 3600 秒 |
+| `display` | 固定键 permissions、whitelist、blacklist，见[展示策略](display.md) | none | 禁用 |
 | `auth_session` | 每个随机会话 UUID 一行 | entry，仅缓存有效性投影 | 60 秒 |
 | `auth_limit` | 全局或来源摘要的限流窗口 | entry，仅缓存已满额的绝对解禁时间 | 65 秒 |
 | 其他类别 | 业务自定义 JSON | none | 禁用 |
@@ -17,13 +18,14 @@
 
 ## 2. 服务端接口约定
 
-`env` 提供 DB、CACHE，`db` 只传 D1 绑定。无跨类别全表读取入口。probe 使用已登记的键和类型，其他类别的值按 unknown 返回，由业务模块校验。通用读取能力只提供给受信任的后端代码，写入和重置目前仅支持固定 probe 配置。
+`env` 提供 DB、CACHE，`db` 只传 D1 绑定。无跨类别全表读取入口。probe 和 display 使用已登记的键和类型，其他类别的值按 unknown 返回，由业务模块校验。通用读取能力只提供给受信任的后端代码，通用写入和重置仅支持这两类固定配置。
 
 | 操作 | 行为 |
 |---|---|
 | `readCategory(env, category)` | 按指定类别返回 values 和 revisions，未登记类别也可读，无记录时返回空映射 |
 | `readSetting(env, category, key)` | 返回单键 value 和 revision，遵循类别缓存策略。需要完整状态的认证操作直接读 D1 |
 | `saveSetting(env, category, key, value, revision)` | 校验后按版本条件插入或更新，返回成功或冲突 |
+| `saveDisplayPolicy(db, { values, revisions })` | 同时检查三个版本，原子保存全局策略，冲突返回 false |
 | `resetSetting(env, category, key, revision)` | 固定配置写回默认值并递增版本，避免删除后版本重复。动态状态按业务条件删除 |
 
 - 缺失固定键使用代码默认值和版本 0，缺失动态键表示不存在。D1 非法记录报错，不能当作默认值。插入只允许预期版本 0 且行不存在，成功后版本为 1。更新必须同时匹配 category、key、revision，并递增版本，updated_at 取 D1 当前 Unix 秒。

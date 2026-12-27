@@ -12,7 +12,7 @@ export type Groups = Partial<Record<typeof categories[number], Fields>>;
 
 type Format = 'count' | 'measure' | 'percent' | 'load' | 'bool01' | 'plainText' | 'privateIP' | 'board';
 
-/** 首版支持的字段与存储分类，按字段总表修订 8 维护。 */
+/** 首版支持的字段与存储分类，按字段总表修订 9 维护。 */
 export const catalog: Record<string, [keyof Groups, Format]> = {
 	'response_ms': ['latency', 'measure'],
 	'edge.rtt_ms': ['latency', 'board'],

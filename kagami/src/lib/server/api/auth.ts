@@ -129,8 +129,7 @@ function parseCookies(header: string) {
 	return result;
 }
 
-/** 核对同源和凭证传递方式，按固定接口执行会话操作。 */
-export async function authenticateRequest(request: CF.Request, env: App.WorkerEnv, action: string, body: Body) {
+function requestMode(request: CF.Request, action: string, body: Body) {
 	const headers = request.headers;
 	const origin = headers.get('Origin');
 	const cookies = parseCookies(headers.get('Cookie') ?? '');
@@ -144,6 +143,31 @@ export async function authenticateRequest(request: CF.Request, env: App.WorkerEn
 		throw new ApiError(403, 'ORIGIN_FORBIDDEN');
 	}
 	if ((mode === 'bearer' && cookies.size) || (mode === 'cookie' && header)) throw invalid();
+	const access = header ? /^Bearer +([^\s,]+)$/i.exec(authorization)?.[1] : cookies.get(accessName);
+	return { headers, cookies, mode: mode as Mode, header, inBody, access };
+}
+
+async function checkAccess(env: App.WorkerEnv, auth: Credentials, access: string, mode: Mode) {
+	const { sid, exp } = await verify(auth, access, 'access');
+	const session = await stored(readSessionView(env, sid, auth.version));
+	if (exp <= now()) throw new ApiError(401, 'ACCESS_EXPIRED');
+	if (!session || session.expires_at < exp) throw revoked();
+	if (session.mode !== mode) throw invalid();
+	return info(auth, session, exp);
+}
+
+/** 查询只有完全未传 Access 时才走公开权限，禁止把无效凭证降级为匿名。 */
+export async function queryScope(request: CF.Request, env: App.WorkerEnv) {
+	const { mode, header, cookies, access } = requestMode(request, 'query', {});
+	if (!header && !cookies.has(accessName)) return 'public';
+	if (!access) throw new ApiError(401, 'INVALID_TOKEN');
+	await checkAccess(env, await credentials(env), access, mode);
+	return 'admin';
+}
+
+/** 核对同源和凭证传递方式，按固定接口执行会话操作。 */
+export async function authenticateRequest(request: CF.Request, env: App.WorkerEnv, action: string, body: Body) {
+	const { headers, cookies, mode, header, inBody, access } = requestMode(request, action, body);
 	if (action === 'login') {
 		// 缺少边缘地址的本地请求共享一个额度，忽略客户端转发头。
 		return login(env, mode, headers.get('CF-Connecting-IP') || 'unknown', body);
@@ -153,7 +177,6 @@ export async function authenticateRequest(request: CF.Request, env: App.WorkerEn
 		(header && (inBody || action === 'refresh'))) throw invalid();
 
 	const auth = await credentials(env);
-	const access = header ? /^Bearer +([^\s,]+)$/i.exec(authorization)?.[1] : cookies.get(accessName);
 	const refreshToken = inBody ? body.refresh_token as string : cookies.get(refreshName);
 	if (header && !access) throw new ApiError(401, 'INVALID_TOKEN');
 	if (action === 'logout') return logout(env, auth, mode, access, refreshToken);
@@ -162,10 +185,5 @@ export async function authenticateRequest(request: CF.Request, env: App.WorkerEn
 		return refresh(env, auth, mode, refreshToken);
 	}
 	if (!access) throw new ApiError(401, 'AUTH_REQUIRED');
-	const { sid, exp } = await verify(auth, access, 'access');
-	const session = await stored(readSessionView(env, sid, auth.version));
-	if (exp <= now()) throw new ApiError(401, 'ACCESS_EXPIRED');
-	if (!session || session.expires_at < exp) throw revoked();
-	if (session.mode !== mode) throw invalid();
-	return success(info(auth, session, exp));
+	return success(await checkAccess(env, auth, access, mode));
 }

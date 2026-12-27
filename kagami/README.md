@@ -1,8 +1,24 @@
 # MiyaNoKagami
 
-MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。SvelteKit 在 Cloudflare Workers 上处理服务端渲染和动态请求，Workers Static Assets 提供静态文件。当前后端支持 WSS 和 HTTPS POST 上报，两种通道共用逐包验签、限流、D1 写入和签名 ACK。定时对外请求和前端查询尚未接入。[机器展示与公开权限](docs/display.md)和[数据查询 API](docs/query-api.md)为设计草案，包含可选管理员 JWT 的全量和分页列表、详情、字段权限、最近历史、趋势与状态点图查询示例。
+MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。SvelteKit 在 Cloudflare Workers 上处理服务端渲染和动态请求，Workers Static Assets 提供静态文件。当前后端支持 WSS 和 HTTPS POST 上报，两种通道共用逐包验签、限流、D1 写入和签名 ACK。已实现[机器公开权限](docs/display.md)和[数据查询 API](docs/query-api.md)，支持可选管理员 JWT 的全量和分页列表、详情、字段权限、最近历史、趋势与状态点图查询。
 
 [后端设计草案](docs/ingestion.md)说明周期上报接收、定时 HTTP 请求、数据分析与轮换，以及验收计划。设备快照、历史流量差分、加密凭证和全局配置的字段与建表 SQL 见 [D1 数据库字段规范](docs/database.md)。
+
+## 查询设备
+
+认证和查询只使用 HTTPS 下的 `/api/v1/*` 路径。没有管理员凭证时可读取允许公开的内容。传入有效管理员 Access Cookie 或 Bearer 后按请求字段返回完整结果，无效凭证返回错误。新设备默认私有，因此空列表也可能是正常结果。使用 [展示配置的服务端方法](docs/display.md#配置示例)设置公开范围，无需新建表。
+
+```sh
+curl 'https://board.example/api/v1/devices?page=1&page_size=20&style=0'
+curl 'https://board.example/api/v1/devices/00000000-0000-4000-8000-000000000001/fields'
+curl 'https://board.example/api/v1/devices/00000000-0000-4000-8000-000000000001/trends?range=24h&points=288&fields=cpu.used_pct.trend'
+```
+
+[数值趋势](docs/query-api.md#71-参考时间与取样)改为从每个完整区间随机选取最多三份不同报告，按字段取中位数。查询参数和响应结构不变，曲线数值可能与之前靠近中点的观测不同。最近历史仍取真实报告，状态点图仍保留区间内最严重的设备声明。
+
+趋势和状态点图在服务端把显式或默认的 `end` 向下对齐到 UTC 网格，返回对齐后的起止时间及各区间中点。例如请求 24 小时 288 点时，12:04:59 和 12:00:01 的截止时间都会对齐到 12:00:00。前端按返回的时间轴绘制即可。两种查询通过 [Workers Cache API](docs/query-api.md#72-区间缓存) 在同一数据中心复用曲线，每次请求仍实时鉴权。无需新绑定或数据库迁移。
+
+可用 [本地 HTTPS Worker](#本地上报调试) 替换示例主机，以 `pnpm test` 验证临时 D1 上的权限与采样行为。没有新增定时巡查或管理页面。
 
 ## 管理员认证 API
 
@@ -66,9 +82,9 @@ pnpm debug:serve
 
 ## 设备主表与巡查周期
 
-`probe_devices` 保存设备登记信息、是否接收上报、展示资料、权限和巡查设置。登记时同步创建空快照和凭证。新设备默认启用接收、私有展示、继承全局策略。公开前须设置展示名称。禁用保留数据，注销主行会级联清除快照、历史和凭证。展示查询和配置界面仍在设计中。
+`probe_devices` 保存设备登记信息、是否接收上报、展示资料、权限和巡查设置。登记时同步创建空快照和凭证。新设备默认启用接收、私有展示、继承全局策略。公开前须设置展示名称。禁用保留数据，注销主行会级联清除快照、历史和凭证。公开过滤已启用，管理界面尚未实现。
 
-[初始建表](migrations/0001_board.sql)已为每台机器增加期望汇报秒数 `expected_report_interval_s`（默认 300）和离线周期数 `offline_after_periods`（默认 3）。按[查询草案](docs/query-api.md#展示状态与巡查)，满两个周期降级，满指定总周期数离线。自动巡查尚未启用。已有旧开发库按[本地重建步骤](docs/database.md#82-分类配置与本地重建)清理本地 D1 和 KV 后执行 `pnpm db:migrate`，隔离调试库执行 `pnpm debug:seed`。新建库直接应用现有迁移即可。
+[初始建表](migrations/0001_board.sql)已为每台机器增加期望汇报秒数 `expected_report_interval_s`（默认 300）和离线周期数 `offline_after_periods`（默认 3）。按[查询时的状态计算规则](docs/query-api.md#展示状态与巡查)，满两个周期降级，满指定总周期数离线。自动巡查尚未启用。已有旧开发库按[本地重建步骤](docs/database.md#82-分类配置与本地重建)清理本地 D1 和 KV 后执行 `pnpm db:migrate`，隔离调试库执行 `pnpm debug:seed`。新建库直接应用现有迁移即可。
 
 ## 分钟历史
 
@@ -125,7 +141,7 @@ POST 将本次有效观测放入第五个参数的 `postEdge`，省略连接会�
 
 ### 分类配置读写
 
-仅在后端调用。任意类别可整类或按键读取，默认按[类别策略](docs/settings.md)使用 KV，未登记类别直读 D1。强制读取只传 D1 绑定。认证状态仅按元素缓存会话有效性字段或满额解禁时间，完整行和限流计数始终直接查 D1。固定配置目前仅允许写入 probe。写入时同时限定类别、键和版本，首次插入传版本 0。保存成功后失效对应缓存，返回 false 时需重新读取版本。恢复缺省值使用 `resetSetting(env, category, key, revision)`。
+仅在后端调用。任意类别可整类或按键读取，默认按[类别策略](docs/settings.md)使用 KV，未登记类别直读 D1。强制读取只传 D1 绑定。认证状态仅按元素缓存会话有效性字段或满额解禁时间，完整行和限流计数始终直接查 D1。固定配置支持 `probe` 和 `display`，后者直读 D1。写入时同时限定类别、键和版本，首次插入传版本 0。保存成功后失效对应缓存，返回 false 时需重新读取版本。恢复缺省值使用 `resetSetting(env, category, key, revision)`。
 
 ```ts
 import { readCategory, readSetting, readCategoryFresh, readSettingFresh, saveSetting } from '$lib/server/storage';

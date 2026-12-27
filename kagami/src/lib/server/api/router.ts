@@ -1,9 +1,13 @@
 import type * as CF from '@cloudflare/workers-types';
 import { authenticateRequest } from './auth.ts';
+import { matchQuery, query } from './query.ts';
 import { ApiError } from './errors.ts';
 
 declare const Response: typeof CF.Response;
-const prefix = '/api/v1/auth/';
+declare const Request: typeof CF.Request;
+const version = '/api/v1/';
+const prefix = version + 'auth/';
+const devices = version + 'devices';
 const routes = new Map([['login', 'POST'], ['refresh', 'POST'], ['me', 'GET'], ['logout', 'POST']]);
 
 async function readBody(request: CF.Request) {
@@ -57,21 +61,27 @@ async function readBody(request: CF.Request) {
 }
 
 async function dispatch(request: CF.Request, env: App.WorkerEnv, path: string) {
+	const devicePath = path === devices || path.startsWith(devices + '/');
+	const cache = devicePath ? 'private, no-store' : 'no-store';
 	try {
 		const url = new URL(request.url);
 		const action = path.slice(prefix.length);
-		const method = routes.get(action);
-		if (!path.startsWith(prefix) || !method) throw new ApiError(404, 'NOT_FOUND');
+		const route = devicePath ? matchQuery(path.slice(devices.length)) : null;
+		const method = route ? 'GET' : path.startsWith(prefix) && routes.get(action);
+		if (!method) throw new ApiError(404, 'NOT_FOUND');
 		if (method !== request.method) throw new ApiError(405, 'METHOD_NOT_ALLOWED', { Allow: method });
-		if (url.protocol !== 'https:' || request.url.includes('?') || request.url.includes('#') ||
+		if (url.protocol !== 'https:' || (!route && request.url.includes('?')) || request.url.includes('#') ||
 			request.url.includes('\\') || url.username || url.password || request.headers.has('Upgrade')) {
 			throw new ApiError(400, 'INVALID_REQUEST');
 		}
-		return await authenticateRequest(request, env, action, await readBody(request));
+		const body = await readBody(request);
+		if (!route) return await authenticateRequest(request, env, action, body);
+		const data = await query(request, env, route, url.searchParams);
+		return Response.json({ ok: true, data }, { headers: { 'Cache-Control': cache } });
 	} catch (error) {
 		const e = error instanceof ApiError ? error : new ApiError(500, 'INTERNAL_ERROR');
 		return Response.json({ ok: false, error: { code: e.code, message: e.message } }, {
-			status: e.status, headers: { 'Cache-Control': 'no-store', ...e.headers }
+			status: e.status, headers: { 'Cache-Control': cache, ...e.headers }
 		});
 	}
 }
@@ -84,9 +94,45 @@ export function apiRequest(request: CF.Request, env: App.WorkerEnv) {
 	return dispatch(request, env, raw === path ? path : '/api');
 }
 
+type Selector = { fields?: string; category?: string };
+type WindowParams = { range: '24h' | '1d' | '7d' | '30d'; points: number; end?: number };
+
+function queryClient(request: CF.Request, env: App.WorkerEnv) {
+	const page = new URL(request.url);
+	const management = page.pathname === '/admin' || page.pathname.startsWith('/admin/');
+	function get(uuid: string | null, suffix: string, params: object) {
+		const url = new URL(devices, page);
+		// 不允许参数改变路由层级，格式错误由 HTTP 和内部客户端的同一校验处理。
+		if (uuid !== null) url.pathname += '/' + (/^[0-9a-f-]+$/.test(uuid) ? uuid : 'invalid') + suffix;
+		for (const [key, value] of Object.entries(params)) {
+			if (value !== undefined) url.searchParams.append(key, String(value));
+		}
+		// 固定目标和来源。公开渲染不向数据接口转发管理员凭证。
+		const child = new Request(url.href, { method: 'GET', headers: request.headers });
+		// 页面提交的实体头不属于内部 GET。
+		child.headers.delete('Content-Length');
+		child.headers.delete('Transfer-Encoding');
+		if (!management) {
+			child.headers.delete('Cookie');
+			child.headers.delete('Authorization');
+		}
+		return dispatch(child, env, url.pathname);
+	}
+	return {
+		devices: (params: { all?: boolean; page?: number; page_size?: number; style?: number } = {}) =>
+			get(null, '', params),
+		device: (uuid: string, params: Selector = {}) => get(uuid, '', params),
+		fields: (uuid: string) => get(uuid, '/fields', {}),
+		history: (uuid: string, params: Selector & { at: number }) => get(uuid, '/history', params),
+		trends: (uuid: string, params: WindowParams & Selector) => get(uuid, '/trends', params),
+		statusDots: (uuid: string, params: WindowParams) => get(uuid, '/status-dots', params)
+	};
+}
+
 /** 绑定原始请求，不允许页面覆盖方法、来源、凭证或请求体。POST 只在对应的页面提交中调用。 */
 export function apiClient(request: CF.Request, env: App.WorkerEnv) {
 	return Object.freeze({
+		...queryClient(request, env),
 		login: () => dispatch(request, env, prefix + 'login'),
 		me: () => dispatch(request, env, prefix + 'me'),
 		refresh: () => dispatch(request, env, prefix + 'refresh'),
@@ -94,5 +140,5 @@ export function apiClient(request: CF.Request, env: App.WorkerEnv) {
 	});
 }
 
-/** 仅供本次渲染使用的管理 API 客户端。 */
+/** 仅供本次渲染使用的认证与设备查询客户端。 */
 export type ApiClient = ReturnType<typeof apiClient>;

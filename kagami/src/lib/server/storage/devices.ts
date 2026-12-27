@@ -1,4 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types';
+import { validateDisplay, type DisplayPolicy } from './display.ts';
 
 /** 由服务端从独立密钥存储载入的 AES-256 主密钥，仅在调用期间使用。 */
 export interface MasterKey {
@@ -121,4 +122,20 @@ export async function setDeviceEnabled(db: D1Database, uuid: string, enabled: bo
 export async function deleteDevice(db: D1Database, uuid: string) {
 	const result = await db.prepare('DELETE FROM probe_devices WHERE device_uuid = ?').bind(uuid).run();
 	return result.meta.changes > 0;
+}
+
+/** 一次更新单机公开策略，设备不存在或版本冲突时返回 false。公开前必须指定名称。 */
+export async function saveDeviceDisplay(db: D1Database, uuid: string, revision: number,
+	input: DisplayPolicy & { name: string | null; visibility: number }) {
+	const { name, visibility, permissions, whitelist, blacklist } = input;
+	if (!Number.isSafeInteger(revision) || revision < 1 || ![0, 1, 2].includes(visibility) ||
+		(name === null ? visibility !== 0 : typeof name !== 'string' || !name.trim())) {
+		throw new TypeError('无效的设备展示信息');
+	}
+	for (const key of ['permissions', 'whitelist', 'blacklist'] as const) validateDisplay(key, input[key], true);
+	const result = await db.prepare(`UPDATE probe_devices SET name=?, visibility=?, permissions=?,
+		whitelist=?, blacklist=?, revision=revision+1, updated_at=unixepoch()
+		WHERE device_uuid=? AND revision=?`).bind(name?.trim() ?? null, visibility, permissions,
+		JSON.stringify(whitelist), JSON.stringify(blacklist), uuid, revision).run();
+	return result.meta.changes === 1;
 }

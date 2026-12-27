@@ -1,4 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types';
+import { validateDisplay, type DisplayPolicy } from './display.ts';
 import { curves, catalog } from '../ingest/catalog.ts';
 
 /** 探针类别的固定配置。超时按秒计，字段列表使用协议完整字段名。 */
@@ -28,6 +29,14 @@ const defaults: Settings = {
 	offline_timeout_s: 900, summary_fields: [], history_fields: Object.keys(curves)
 };
 
+const displayDefaults: DisplayPolicy = { permissions: 2, whitelist: [], blacklist: [] };
+type FixedSettings = { probe: Settings; display: DisplayPolicy };
+type DisplayGroup = { values: DisplayPolicy; revisions: Record<keyof DisplayPolicy, number> };
+
+function fixedDefaults(category: string): Record<string, unknown> | undefined {
+	return category === 'probe' ? defaults : category === 'display' ? displayDefaults : undefined;
+}
+
 function checkCategory(category: string) {
 	if (typeof category !== 'string' || !category) throw new TypeError('无效的配置类别');
 }
@@ -38,7 +47,8 @@ function policy(category: string): CachePolicy {
 }
 
 function checkKey(category: string, key: string) {
-	if (typeof key !== 'string' || !key || (category === 'probe' && !Object.hasOwn(defaults, key))) {
+	const fixed = fixedDefaults(category);
+	if (typeof key !== 'string' || !key || (fixed && !Object.hasOwn(fixed, key))) {
 		throw new TypeError('无效的配置键');
 	}
 }
@@ -46,6 +56,7 @@ function checkKey(category: string, key: string) {
 function validate(category: string, key: string, value: unknown) {
 	checkKey(category, key);
 	if (value === null) throw new TypeError('配置值不能为 null');
+	if (category === 'display') return validateDisplay(key, value);
 	if (category !== 'probe') return;
 	if (key === 'offline_timeout_s') {
 		if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
@@ -83,7 +94,7 @@ function decodeRow(category: string, row: Row): Entry {
 
 function decode(category: string, rows: Row[]): Group {
 	if (!Array.isArray(rows)) throw new TypeError('无效的配置记录');
-	const values = new Map<string, unknown>(category === 'probe' ? Object.entries(structuredClone(defaults)) : []);
+	const values = new Map<string, unknown>(Object.entries(structuredClone(fixedDefaults(category) ?? {})));
 	const revisions = new Map<string, number>(Array.from(values.keys(), key => [key, 0]));
 	for (const row of rows) {
 		const { key } = row;
@@ -116,7 +127,14 @@ async function loadCategory(
 	return settings;
 }
 
-/** 直接从 D1 读取一个类别，不读写 KV。只有 probe 补默认值。 */
+/** 解析与设备权限同批读取的展示策略，缺省键使用固定默认值。 */
+export function decodeDisplay(rows: Row[]) {
+	return decode('display', rows) as DisplayGroup;
+}
+
+/** 展示权限直接读 D1，禁止使用最终一致的缓存。 */
+export function readCategoryFresh(db: D1Database, category: 'display'): Promise<DisplayGroup>;
+/** 直接从 D1 读取探针配置，缺省键补默认值。 */
 export function readCategoryFresh(db: D1Database, category: 'probe'): Promise<ProbeGroup>;
 /** 动态类别按原始 JSON 值返回，业务模块自行校验。 */
 export function readCategoryFresh(db: D1Database, category: string): Promise<Group>;
@@ -125,6 +143,8 @@ export async function readCategoryFresh(db: D1Database, category: string) {
 	return loadCategory(db, category);
 }
 
+/** 读取不缓存的展示配置。 */
+export function readCategory(env: Bindings, category: 'display'): Promise<DisplayGroup>;
 /** 按默认策略读取探针配置。 */
 export function readCategory(env: Bindings, category: 'probe'): Promise<ProbeGroup>;
 /** 精确读取一个类别，非整类缓存类别直接查 D1。 */
@@ -143,9 +163,9 @@ export async function readProbeSettings(db: D1Database, cache?: SettingsCache) {
 	return (cachedCategory('probe', cache.raw) ?? await loadCategory(db, 'probe', raw => cache.store(raw))) as ProbeGroup;
 }
 
-/** 强制读 D1 的探针单键，缺行返回默认值与版本 0。 */
-export function readSettingFresh<K extends keyof Settings>(db: D1Database, category: 'probe', key: K):
-	Promise<{ value: Settings[K]; revision: number }>;
+/** 强制读 D1 的固定配置单键，缺行返回默认值与版本 0。 */
+export function readSettingFresh<C extends keyof FixedSettings, K extends keyof FixedSettings[C] & string>(db: D1Database, category: C, key: K):
+	Promise<{ value: FixedSettings[C][K]; revision: number }>;
 /** 直接读任意类别的单行，未配置默认值时缺行返回 null。 */
 export function readSettingFresh(db: D1Database, category: string, key: string): Promise<Entry | null>;
 export async function readSettingFresh(db: D1Database, category: string, key: string) {
@@ -154,7 +174,8 @@ export async function readSettingFresh(db: D1Database, category: string, key: st
 	const row = await db.prepare('SELECT key, value, revision FROM board_settings WHERE category=? AND key=?')
 		.bind(category, key).first<Row>();
 	if (row) return decodeRow(category, row);
-	return category === 'probe' ? { value: structuredClone(defaults[key as keyof Settings]), revision: 0 } : null;
+	const fixed = fixedDefaults(category);
+	return fixed ? { value: structuredClone(fixed[key]), revision: 0 } : null;
 }
 
 function entryKey(category: string, key: string) {
@@ -162,8 +183,8 @@ function entryKey(category: string, key: string) {
 }
 
 /** 单键优先复用探针类别缓存，未命中只查询该行。 */
-export function readSetting<K extends keyof Settings>(env: Bindings, category: 'probe', key: K):
-	Promise<{ value: Settings[K]; revision: number }>;
+export function readSetting<C extends keyof FixedSettings, K extends keyof FixedSettings[C] & string>(env: Bindings, category: C, key: K):
+	Promise<{ value: FixedSettings[C][K]; revision: number }>;
 /** 读取完整配置。受限的认证投影不能代替完整记录，缺行返回 null。 */
 export function readSetting(env: Bindings, category: string, key: string): Promise<Entry | null>;
 export async function readSetting({ DB, CACHE }: Bindings, category: string, key: string) {
@@ -217,10 +238,10 @@ export async function readCachedEntry<T>(
  * 按类别和键保存固定配置。创建传版本 0，修改传上次读取的版本。
  * @returns 成功时失效对应的类别缓存并返回 true，版本冲突返回 false。
  */
-export async function saveSetting<K extends keyof Settings>(
-	{ DB: db, CACHE }: Bindings, category: 'probe', key: K, value: Settings[K], revision: number
+export async function saveSetting<C extends keyof FixedSettings, K extends keyof FixedSettings[C] & string>(
+	{ DB: db, CACHE }: Bindings, category: C, key: K, value: FixedSettings[C][K], revision: number
 ) {
-	if (category !== 'probe') throw new TypeError('未知固定配置类别');
+	if (!fixedDefaults(category)) throw new TypeError('未知固定配置类别');
 	validate(category, key, value);
 	if (!Number.isSafeInteger(revision) || revision < 0) throw new RangeError('无效的配置版本');
 	const write = revision === 0
@@ -243,9 +264,31 @@ export async function saveSetting<K extends keyof Settings>(
 }
 
 /** 将固定配置写回默认值并递增版本，保留并发检查。 */
-export async function resetSetting<K extends keyof Settings>(
-	env: Bindings, category: 'probe', key: K, revision: number
+export async function resetSetting<C extends keyof FixedSettings, K extends keyof FixedSettings[C] & string>(
+	env: Bindings, category: C, key: K, revision: number
 ) {
 	checkKey(category, key);
-	return saveSetting(env, category, key, defaults[key], revision);
+	const fixed = fixedDefaults(category);
+	if (!fixed) throw new TypeError('未知固定配置类别');
+	return saveSetting(env, category, key, fixed[key] as FixedSettings[C][K], revision);
+}
+
+/** 一次替换全局展示模板与两份名单，三项版本必须同时匹配，缺行版本为 0。 */
+export async function saveDisplayPolicy(db: D1Database, { values, revisions }: DisplayGroup) {
+	const args = [];
+	for (const key of ['permissions', 'whitelist', 'blacklist'] as const) {
+		validateDisplay(key, values[key]);
+		if (!Number.isSafeInteger(revisions[key]) || revisions[key] < 0) throw new RangeError('无效的配置版本');
+		args.push(key, JSON.stringify(values[key]), revisions[key]);
+	}
+	// 先检查整个集合再写三行，防止部分冲突留下过宽的公开策略。
+	const result = await db.prepare(`WITH desired(k,v,r) AS (VALUES (?,?,?),(?,?,?),(?,?,?)),
+		valid AS MATERIALIZED (SELECT 1 WHERE NOT EXISTS (
+			SELECT 1 FROM desired LEFT JOIN board_settings ON category='display' AND key=k
+			WHERE coalesce(revision,0)<>r))
+		INSERT INTO board_settings(category,key,value,revision,updated_at)
+		SELECT 'display', k, v, r+1, unixepoch() FROM desired, valid WHERE true
+		ON CONFLICT(category,key) DO UPDATE SET value=excluded.value, revision=excluded.revision,
+			updated_at=excluded.updated_at`).bind(...args).run();
+	return result.meta.changes === 3;
 }

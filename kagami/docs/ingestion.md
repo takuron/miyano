@@ -2,7 +2,7 @@
 
 面向个人自部署、每台设备通常 300 秒上报一次的场景。首版沿用一个 SvelteKit Worker 和一个 D1 数据库。范围限于 Agent 周期上报接收、Board 定时 HTTP 请求、数据分析与轮换。HTTP 请求暂按 Board 主动拉取预先配置的外部数据设计，具体来源和格式待定。KV 缓存加密凭证、解禁时间和全局设置。Worker 可提前拒绝超额报告，只有 D1 可以批准提交。首版无需新增常驻服务、消息队列或 Durable Objects。
 
-**当前进度。** 已实现 [D1 五表建库](../migrations/)、业务字段转换、按设备裁决、流量累计和历史槽位写入。入口为服务端 [commitReport](../src/lib/server/storage/reports.ts)，调用边界见[开发说明](../README.md)。第 2 节已实现 WSS 和 HTTPS POST 接入、验签、签名 ACK 和[本地联调](../README.md#本地上报调试)。定时对外请求和独立分析任务仍属计划，尚未提供前端查询。
+**当前进度。** 已实现 [D1 五表建库](../migrations/)、业务字段转换、按设备裁决、流量累计和历史槽位写入。入口为服务端 [commitReport](../src/lib/server/storage/reports.ts)，调用边界见[开发说明](../README.md)。第 2 节已实现 WSS 和 HTTPS POST 接入、验签、签名 ACK 和[本地联调](../README.md#本地上报调试)。定时对外请求和独立分析任务仍属计划，已提供[数据查询 API](query-api.md)。
 
 协议依据为 [v1 总览](https://github.com/takuron/miyano/blob/main/protocol/README.md)、[传输规范](https://github.com/takuron/miyano/blob/main/protocol/transport.md) 第 5～9 节、[Report 封装](https://github.com/takuron/miyano/blob/main/protocol/report.md) 和[字段规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md)。下文的表名、保留期、调度周期和部署步骤均为 Board 设计选择，不改变 v1 报文。
 

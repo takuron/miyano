@@ -24,7 +24,8 @@ export function validateEdge(edge: EdgeObservation) {
 		|| !['post', 'upgrade'].includes(edge.source)) throw new RangeError('无效的接入观测');
 }
 
-function capacity(fields: Fields, prefix: string) {
+/** 根据快照容量求百分比，明确零容量时不回退到原始百分比。 */
+export function capacity(fields: Fields, prefix: string) {
 	const bytes = (part: string) => {
 		const n = fields[`${prefix}.${part}_bytes`];
 		if (n === undefined) return undefined;

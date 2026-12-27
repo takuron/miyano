@@ -1,6 +1,6 @@
 # miyano
 
-miyano 是一套服务器探针与监控面板。探针已实现启动信息缓存、周期采样和分目标签名上报。面板后端已实现 WSS 和 HTTPS POST 接收、签名 ACK 和 D1 存储。监控展示仍待实现。
+miyano 是一套服务器探针与监控面板。探针已实现启动信息缓存、周期采样和分目标签名上报。面板后端已实现 WSS 和 HTTPS POST 接收、签名 ACK 和 D1 存储。[数据查询 API](kagami/docs/query-api.md) 已支持列表、详情、权限发现、最近历史、趋势和状态点图。展示页面仍待实现。
 
 | 项目 | 角色 | 技术栈 |
 |---|---|---|
@@ -25,7 +25,7 @@ cargo run --manifest-path suzu/Cargo.toml -- --config suzu/docs/config.example.t
 
 启动时缓存静态信息，每轮尝试读取全部已实现的动态指标。即使没有配置 Board 或权限为 `none`，也会生成一份完整的[进程内快照](suzu/src/data/snapshot.rs)。各 Board 的权限只控制发送内容。
 
-**升级前请检查 `permissions = "all"`。** 该模板现在授权全部可用字段，包括主机名、私网地址和状态公告。若不希望目标收到主机名和私网地址，请设置 `blacklist = ["system.hostname", "network.private_ip"]`。若允许发送，请检查面板的公开策略。按[展示设计](kagami/docs/display.md)，L2 默认隐藏，管理员可以授权公开。
+**升级前请检查 `permissions = "all"`。** 该模板现在授权全部可用字段，包括主机名、私网地址和状态公告。若不希望目标收到主机名和私网地址，请设置 `blacklist = ["system.hostname", "network.private_ip"]`。若允许发送，请检查面板的公开策略。按[展示策略](kagami/docs/display.md)，L2 默认隐藏，管理员可以授权公开。
 
 省略 `permissions` 或设为 `"default"` 时，默认发送所有可用的 L0 字段。升级后会多发系统家族、CPU 架构、探针自检结果和 inode 使用率，并停止默认发送 Swap 总量零值。配置格式和 v1 协议不变。需要限制共享范围时，见[权限配置与升级说明](suzu/docs/config.md#3-每个-board-能看到什么)。
 
@@ -55,7 +55,7 @@ cargo run --manifest-path suzu/Cargo.toml -- --sample-debug --config suzu/docs/c
 
 ## 开发 MiyaNoKagami
 
-[HTTP API v1](kagami/docs/api.md) 已支持单管理员登录、刷新、身份查询和注销。按[管理员配置说明](kagami/README.md#管理员认证-api)设置三个独立 Secret。升级前将占用 `/api` 或其子路径的探针入口迁出，并同步 Agent。
+[HTTP API v1](kagami/docs/api.md) 已支持单管理员登录、刷新、身份查询和注销。认证和查询路径统一使用 `/api/v1/`。例如 `GET /api/v1/devices?all=true` 默认只列公开设备，传有效管理员 Access JWT 可列出全部设备。按[管理员配置说明](kagami/README.md#管理员认证-api)设置三个独立 Secret。升级前将占用 `/api` 或其子路径的探针入口迁出，并同步 Agent。
 
 使用 Node.js 24 或 26 和 pnpm 12。首次安装后启动支持热更新的开发服务器。设备主表和分钟历史已合入[初始建表](kagami/migrations/0001_board.sql)，已有旧开发库需先按[本地重建说明](kagami/docs/database.md#82-分类配置与本地重建)处理。
 
