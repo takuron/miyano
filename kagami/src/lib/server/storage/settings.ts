@@ -18,7 +18,7 @@ export const settingsCachePolicy: Readonly<Record<string, CachePolicy>> = {
 	auth_limit: { mode: 'entry', ttl: 65, projectionOnly: true }
 };
 
-type Bindings = Pick<App.Platform['env'], 'DB' | 'CACHE'>;
+type Bindings = Pick<App.WorkerEnv, 'DB' | 'CACHE'>;
 type Row = { key: string; value: string; revision: number };
 type Entry = { value: unknown; revision: number };
 type Group = { values: Record<string, unknown>; revisions: Record<string, number> };
@@ -204,7 +204,11 @@ export async function readCachedEntry<T>(
 	}
 	const value = await fresh();
 	if (value !== null) {
-		await env.CACHE.put(cacheKey, JSON.stringify(value), { expirationTtl: cache.ttl }).catch(() => {});
+		try {
+			await env.CACHE.put(cacheKey, JSON.stringify(value), { expirationTtl: cache.ttl });
+		} catch {
+			// 可选缓存不可用时仍返回 D1 的结果。
+		}
 	}
 	return value;
 }

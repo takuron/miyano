@@ -9,6 +9,7 @@
 		"preview": "wrangler dev --local",
 		"prepare": "svelte-kit sync",
 		"db:migrate": "wrangler d1 migrations apply DB --local",
+		"admin:password": "node scripts/admin-password.mjs",
 		"debug:init": "node scripts/debug.mjs init",
 		"debug:seed": "pnpm db:migrate --persist-to .local-debug/state && node scripts/debug.mjs seed",
 		"debug:clear": "node scripts/debug.mjs clear",
@@ -34,5 +35,8 @@
 		"wrangler": "^4.176.0",
 		"ws": "8.23.1"
 	},
-	"packageManager": "pnpm@12.29.0"
+	"packageManager": "pnpm@12.29.0",
+	"dependencies": {
+		"jose": "^6.3.1"
+	}
 }

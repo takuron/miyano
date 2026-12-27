@@ -55,7 +55,7 @@ cargo run --manifest-path suzu/Cargo.toml -- --sample-debug --config suzu/docs/c
 
 ## 开发 MiyaNoKagami
 
-后续管理后端按 [HTTP API v1 开发契约](kagami/docs/api.md) 实现，首批为单管理员认证，当前版本尚未提供这些接口。
+[HTTP API v1](kagami/docs/api.md) 已支持单管理员登录、刷新、身份查询和注销。按[管理员配置说明](kagami/README.md#管理员认证-api)设置三个独立 Secret。升级前将占用 `/api` 或其子路径的探针入口迁出，并同步 Agent。
 
 使用 Node.js 24 或 26 和 pnpm 12。首次安装后启动支持热更新的开发服务器。
 
@@ -67,6 +67,6 @@ pnpm test
 pnpm dev
 ```
 
-在 `kagami/` 中执行 `pnpm preview` 可用本地 Workers 运行时预览，执行 `pnpm run deploy:check` 可预演部署。两种开发模式共享本地 D1 和 KV，无需 Cloudflare 账户。详见[开发与部署说明](kagami/README.md)。
+在 `kagami/` 中执行 `pnpm preview` 可用本地 Workers 运行时预览，执行 `pnpm run deploy:check` 可预演部署。Vite 只预览页面，认证 API 使用本地 HTTPS Worker 和本地 D1、KV，无需 Cloudflare 账户。详见[开发与部署说明](kagami/README.md)。
 
 也可用面板自带的[本地上报调试流程](kagami/README.md#本地上报调试)验证 WSS 握手、HTTPS 首报、跨通道重传、签名 ACK 和数据写入。

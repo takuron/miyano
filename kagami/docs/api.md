@@ -1,6 +1,6 @@
 # MiyaNoKagami HTTP API v1
 
-**开发契约，尚未实现。** 首版交付管理员登录、续期、身份查询和注销。现有 [Worker](../src/worker.ts) 只分派探针与 SvelteKit 请求。认证实现见[管理员认证](authentication.md)，存储见[分类配置](settings.md)。
+首版已实现管理员登录、续期、身份查询和注销。现有 [Worker](../src/worker.ts) 优先分派 [API](../src/lib/server/api/router.ts)，再处理探针与 SvelteKit 请求。认证实现见[管理员认证](authentication.md)，存储见[分类配置](settings.md)。
 
 ## 1. 路由与权限
 
@@ -25,7 +25,7 @@
 4. **页面只处理展示。** Hook 可通过 me 处理导航，不能以布局检查代替每次 API 鉴权。[SvelteKit 的加载规则](https://svelte.dev/docs/kit/load#Implications-for-authentication)允许布局和页面并行，布局也可能不重新执行。API 的 401 保持 JSON，只有页面层决定跳转。GET、SSR 加载和预加载不得隐式刷新 JWT。恢复登录使用显式 POST refresh，成功后重新加载页面。
 5. **保护渲染结果。** 只允许序列化 API 已授权的展示字段。HTML、页面加载数据和水合数据均不得包含令牌、原始请求、绑定、内部客户端或存储行。管理页面及其数据响应设置 `Cache-Control: private, no-store`，禁止预渲染和公共缓存。公开页面即使收到管理员 Cookie 也不得混入私有字段。
 
-**当前差异。** [开发首页](../src/routes/+page.server.ts) 在 Vite 开发模式直接读取 D1 与 KV。实施时移除页面直读，健康检查移到后端测试或经等价 API 提供。该历史行为不构成例外。
+**当前接入。** Worker 向适配器只传入 ASSETS 和请求专属的 `platform.env.api`。其 `me()`、`login()`、`refresh()` 和 `logout()` 直接复用原请求的方法、头和请求体，返回与 HTTP 相同的 Response。POST 仅能在原始 JSON 提交中调用一次，调用前不要消费请求体。Vite 页面开发模式不提供此客户端。首页已移除绑定自检，后端由[隔离测试](../tests/auth.test.mjs)验证。
 
 **验收。** 对同一接口分别通过 HTTP 和内部函数提交匿名、有效、过期、已撤销、跨源及非法参数请求，对照相同缓存状态下的结果、错误码、可见字段与副作用。覆盖直接访问子页面、并行加载、预加载及不同请求间身份隔离。检查依赖边界和适配器传参，构造无后端绑定的页面环境验证渲染。移除 SSR 后 HTTP API 测试仍须独立通过。
 

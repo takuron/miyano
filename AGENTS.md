@@ -26,13 +26,14 @@
 | [suzu/src/report/](suzu/src/report/) | 按 Board 的权限筛选待上报字段，补充目标专属值 | [权限策略](suzu/src/report/policy.rs)、[字段组装](suzu/src/report/builder.rs)、[上位屏蔽表](suzu/src/report/suppression.rs) |
 | [kagami/](kagami/) | SvelteKit 面板与 Workers 部署单元 | [本地开发与部署](kagami/README.md)、[pnpm 脚本](kagami/package.json)、[适配器](kagami/svelte.config.js)、[Wrangler 配置](kagami/wrangler.jsonc) |
 | [kagami/docs/](kagami/docs/) | 面板架构与实施计划 | [数据接收与分析核心](kagami/docs/ingestion.md)、[D1 数据库字段规范](kagami/docs/database.md)、[管理 API 契约](kagami/docs/api.md)、[管理员认证](kagami/docs/authentication.md)、[分类配置](kagami/docs/settings.md) |
-| [kagami/src/routes/](kagami/src/routes/) | 页面、路由和请求处理 | [页面布局](kagami/src/routes/+layout.svelte)、[首页](kagami/src/routes/+page.svelte)、[待迁移的开发自检](kagami/src/routes/+page.server.ts) |
+| [kagami/src/routes/](kagami/src/routes/) | 页面、路由和请求处理 | [页面布局](kagami/src/routes/+layout.svelte)、[首页](kagami/src/routes/+page.svelte) |
 | [kagami/src/lib/](kagami/src/lib/) | 可复用的组件和逻辑 | [库入口](kagami/src/lib/index.ts)，平台绑定类型见 [app.d.ts](kagami/src/app.d.ts) |
-| [kagami/src/worker.ts](kagami/src/worker.ts) | 优先分派 WSS 和 HTTPS POST，普通页面请求交给 SvelteKit | [Worker 配置](kagami/wrangler.jsonc)、[独立适配器输出](kagami/wrangler.adapter.jsonc)、[入口类型](kagami/src/adapter.d.ts) |
+| [kagami/src/worker.ts](kagami/src/worker.ts) | 优先分派管理 API、WSS 和 HTTPS POST，普通页面请求交给 SvelteKit | [Worker 配置](kagami/wrangler.jsonc)、[独立适配器输出](kagami/wrangler.adapter.jsonc)、[入口类型](kagami/src/adapter.d.ts) |
+| [kagami/src/lib/server/api/](kagami/src/lib/server/api/) | HTTP 与 SSR 共用管理员认证 | [分派与客户端](kagami/src/lib/server/api/router.ts)、[会话操作](kagami/src/lib/server/api/auth.ts)、[密码和 JWT](kagami/src/lib/server/api/credentials.ts)、[错误](kagami/src/lib/server/api/errors.ts)、[测试](kagami/tests/auth.test.mjs) |
 | [kagami/src/lib/server/protocol/](kagami/src/lib/server/protocol/) | 上报认证、解析、限流与配置缓存、签名确认 | [路由](kagami/src/lib/server/protocol/router.ts)、[POST](kagami/src/lib/server/protocol/http.ts)、[共用处理](kagami/src/lib/server/protocol/report.ts)、[WSS 连接与握手观测](kagami/src/lib/server/protocol/socket.ts)、[数据包](kagami/src/lib/server/protocol/packet.ts)、[认证缓存](kagami/src/lib/server/protocol/auth.ts)、[测试向量](kagami/tests/protocol.test.mjs) |
-| [kagami/scripts/](kagami/scripts/) | 本地隔离调试 | [初始化和登记](kagami/scripts/debug.mjs)、[客户端](kagami/scripts/client.mjs)、[样例写入](kagami/scripts/send.mjs)、[WSS 与 HTTPS 联调](kagami/scripts/check-transport.mjs) |
+| [kagami/scripts/](kagami/scripts/) | 离线密码生成与本地隔离调试 | [密码工具](kagami/scripts/admin-password.mjs)、 [初始化和登记](kagami/scripts/debug.mjs)、[客户端](kagami/scripts/client.mjs)、[样例写入](kagami/scripts/send.mjs)、[WSS 与 HTTPS 联调](kagami/scripts/check-transport.mjs) |
 | [kagami/src/lib/server/ingest/](kagami/src/lib/server/ingest/) | 校验已验签报告的业务字段，构造快照与历史点 | [字段目录](kagami/src/lib/server/ingest/catalog.ts)、[值转换](kagami/src/lib/server/ingest/fields.ts)、[快照](kagami/src/lib/server/ingest/snapshot.ts)、[区间累计](kagami/src/lib/server/ingest/traffic.ts) |
-| [kagami/src/lib/server/storage/](kagami/src/lib/server/storage/) | 服务端 D1 操作、连接内计算状态与配置版本核对 | [入口](kagami/src/lib/server/storage/index.ts)、[设备和凭证](kagami/src/lib/server/storage/devices.ts)、[报告裁决与接入观测合并写入](kagami/src/lib/server/storage/reports.ts)、[分类配置与 KV 策略](kagami/src/lib/server/storage/settings.ts)、[认证状态查询](kagami/src/lib/server/storage/auth-state.ts) |
+| [kagami/src/lib/server/storage/](kagami/src/lib/server/storage/) | 服务端 D1 操作、连接内计算状态与配置版本核对 | [入口](kagami/src/lib/server/storage/index.ts)、[设备和凭证](kagami/src/lib/server/storage/devices.ts)、[报告裁决与接入观测合并写入](kagami/src/lib/server/storage/reports.ts)、[分类配置与 KV 策略](kagami/src/lib/server/storage/settings.ts)、[认证状态读写与限流](kagami/src/lib/server/storage/auth-state.ts) |
 | [kagami/migrations/](kagami/migrations/)、[kagami/tests/](kagami/tests/) | 数据库迁移和隔离测试 | [四张业务表](kagami/migrations/0001_board.sql)、[分钟历史迁移](kagami/migrations/0002_minute_history.sql)、[测试迁移加载](kagami/tests/migrate.mjs)、[本地 D1 测试](kagami/tests/storage.test.mjs)、[分类配置测试](kagami/tests/settings.test.mjs)、[跨通道测试](kagami/tests/http.test.mjs) |
 | [kagami/static/](kagami/static/) | 按原路径公开的静态资源 | [robots.txt](kagami/static/robots.txt)，此处禁止存放私有配置 |
 | [protocol/](protocol/) | Agent 与 Board 共用的通信契约 | [协议总览与联调顺序](protocol/README.md) |
@@ -133,7 +134,7 @@ export function formatUsage(percent?: number): string {
 
 - 在组件的 `<script lang="ts">` 顶部用一句中文说明职责。沿用 Svelte 5 的带类型 `$props()` 和属性事件语法。为可复用组件的参数说明用途和默认值。沿用已有样式，交互控件提供可访问名称和键盘操作。
 - 遵守 [SSR 访问边界](kagami/docs/api.md#11-ssr-访问边界)。页面、布局、组件、load、action、页面端点和 SSR Hook 只能通过请求专属的内部 API 客户端访问后端数据。内部函数与 HTTP API 共用完整分派、校验、鉴权、限流和字段过滤。缺接口先补 API，严禁内部免鉴权或直接调用业务、认证、存储模块。
-- 禁止 SSR 绕过 API 客户端直接或间接访问 D1、KV、其他缓存、Secrets、环境绑定及任何后端数据源。后端绑定留在 Worker 后端，变更时同步 [App.Platform 类型](kagami/src/app.d.ts) 与 Wrangler 配置。仅向页面提供允许展示的 API 数据。现有开发首页的绑定自检待迁移，不作为新代码范例。
+- 禁止 SSR 绕过 API 客户端直接或间接访问 D1、KV、其他缓存、Secrets、环境绑定及任何后端数据源。后端绑定留在 Worker 后端，变更时同步 [App.Platform 类型](kagami/src/app.d.ts) 与 Wrangler 配置。仅向页面提供允许展示的 API 数据。
 - 使用 D1 处理需要一致性的数据，KV 用作可重建的缓存。跨实例去重和限流不能只依赖进程内状态或 KV。数据库结构变化应附迁移和本地验证步骤。
 - 保持 `kagami/` 可独立安装、构建和部署。部署按钮只复制该子目录，因此构建和运行不能读取 `../protocol/`、`../suzu/` 或仓库根目录下的工具。公共模板保留自动创建资源的配置，不写入个人账户的资源 ID。
 

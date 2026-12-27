@@ -3,7 +3,7 @@ import { readEnvelope, openCredential, type SealedCredential } from '../storage/
 import { categoryCache } from '../storage/settings.ts';
 import { Rejected, type handshake } from './packet.ts';
 
-function masterKey(env: App.Platform['env'], version: number) {
+function masterKey(env: App.WorkerEnv, version: number) {
 	const key = env.PSK_MASTER_KEY_V1;
 	if (version !== 1 || !key || !/^[A-Za-z0-9+/]{43}=$/.test(key)) throw new Error('主密钥不可用');
 	return Uint8Array.from(atob(key), c => c.charCodeAt(0));
@@ -11,7 +11,7 @@ function masterKey(env: App.Platform['env'], version: number) {
 
 /** 验签时按 UUID 复用加密凭证。缓存失效、解封失败或签名不匹配时重查 D1。 */
 export async function authenticate(
-	env: App.Platform['env'], ctx: ExecutionContext, input: ReturnType<typeof handshake>,
+	env: App.WorkerEnv, ctx: ExecutionContext, input: ReturnType<typeof handshake>,
 	mode: 'upgrade' | 'report' | 'refresh'
 ) {
 	const { uuid, signed, tag } = input;

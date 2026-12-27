@@ -21,7 +21,7 @@ function initialize() {
 		writeFileSync('.dev.vars', '\n' + missing.join('\n') + '\n', { flag: 'a', mode: 0o600 });
 	}
 	const { PROBE_PATH: path } = parseEnv(readFileSync('.dev.vars', 'utf8'));
-	if (!/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\/?$/.test(path)) throw Error('Invalid local PROBE_PATH');
+	if (/^\/api(?:\/|$)/.test(path) || !/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\/?$/.test(path)) throw Error('Invalid local PROBE_PATH');
 	const base_url = 'https://127.0.0.1:8787' + path.replace(/\/?$/, '/');
 	if (!existsSync(agentFile)) {
 		write(agentFile, JSON.stringify({ base_url, device_uuid: randomUUID(), psk_base64: key() }, null, 2) + '\n');

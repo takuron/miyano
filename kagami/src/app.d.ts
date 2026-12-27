@@ -1,14 +1,20 @@
-import type { D1Database, KVNamespace } from '@cloudflare/workers-types';
+import type { D1Database, KVNamespace, Fetcher } from '@cloudflare/workers-types';
+import type { ApiClient } from './lib/server/api/router.ts';
 
 declare global {
 	namespace App {
+		interface WorkerEnv {
+			DB: D1Database;
+			CACHE: KVNamespace;
+			ASSETS: Fetcher;
+			PROBE_PATH?: string;
+			PSK_MASTER_KEY_V1?: string;
+			ADMIN_USERNAME?: string;
+			ADMIN_PASSWORD_PHC?: string;
+			ADMIN_JWT_SECRET?: string;
+		}
 		interface Platform {
-			env: {
-				DB: D1Database;
-				CACHE: KVNamespace;
-				PROBE_PATH?: string;
-				PSK_MASTER_KEY_V1?: string;
-			};
+			env: { ASSETS: Fetcher; api: ApiClient };
 		}
 	}
 }

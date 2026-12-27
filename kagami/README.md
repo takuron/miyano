@@ -4,11 +4,24 @@ MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。S
 
 [后端设计草案](docs/ingestion.md)说明周期上报接收、定时 HTTP 请求、数据分析与轮换，以及验收计划。设备快照、历史流量差分、加密凭证和全局配置的字段与建表 SQL 见 [D1 数据库字段规范](docs/database.md)。
 
-## 管理 API 开发契约
+## 管理员认证 API
 
-[HTTP API v1](docs/api.md) 定义独立于 SSR 的登录、刷新、当前身份与注销接口。[管理员认证](docs/authentication.md) 说明一小时登录、固定七天免登录、JWT 派生与紧急撤销。管理员 API 尚未实现，无需配置管理员 Secret。[分类配置](docs/settings.md)已启用，旧本地开发库必须按[重建说明](docs/database.md#82-分类配置与本地重建)重新建库。
+[HTTP API v1](docs/api.md) 定义独立于 SSR 的登录、刷新、当前身份与注销接口。[管理员认证](docs/authentication.md) 说明一小时登录、固定七天免登录、JWT 派生与紧急撤销。支持 Cookie 和 Bearer 两种模式，登录页面尚未实现。缺少管理员配置时认证返回 503，探针独立工作。[分类配置](docs/settings.md)已启用，旧本地开发库必须按[重建说明](docs/database.md#82-分类配置与本地重建)重新建库。
 
-计划支持管理员自设密码，按 PHC 记录中的参数验证 PBKDF2-HMAC-SHA256。默认生成 10,000 次迭代以兼顾免费套餐 CPU 预算。**强烈建议付费用户或未来 Workers 配额提高后的部署者提高迭代次数**，详见[迭代次数与升级](docs/authentication.md#迭代次数与升级)。
+管理员自设密码，按 PHC 记录中的参数验证 PBKDF2-HMAC-SHA256。默认生成 10,000 次迭代以兼顾免费套餐 CPU 预算。**强烈建议付费用户或未来 Workers 配额提高后的部署者提高迭代次数**，详见[迭代次数与升级](docs/authentication.md#迭代次数与升级)。
+
+**升级前检查 `PROBE_PATH`。** Worker 保留 `/api` 及其子路径。若旧探针入口占用该路径，先迁移入口并同步 Agent。已有分类版 `board_settings` 的数据库无需新增迁移。
+
+在本机安全终端执行下列命令，密码由工具交互读取且不回显。将输出分别保存为完整的 `ADMIN_PASSWORD_PHC` 和独立的 `ADMIN_JWT_SECRET`。不要把输出写入构建日志或提交到仓库。
+
+```sh
+pnpm admin:password
+openssl rand -base64 32
+```
+
+在 Workers Secrets 中同时设置这两项和 `ADMIN_USERNAME`（1～128 个 UTF-8 字节），应用已有 D1 迁移。可用 `pnpm admin:password 50000` 指定更高的迭代次数，先验证目标运行时的支持和 CPU 预算。替换任意一项后须重新登录。
+
+本地只用测试凭证，写入被忽略的 `.dev.vars`，PHC 用单引号包裹以保留美元符号。执行 `pnpm db:migrate` 和 `pnpm preview --local-protocol https`，或使用下方隔离的 TLS 调试环境。按[请求示例](docs/api.md#21-登录)向 `POST /api/v1/auth/login` 提交 JSON。同源浏览器使用默认 Cookie 模式，独立客户端可指定 `"mode":"bearer"`。调用 `GET /api/v1/auth/me` 验证身份。仅勾选免登录时可用 `POST /api/v1/auth/refresh` 轮换凭证，退出时调用 `POST /api/v1/auth/logout`。Cookie 模式的两个 POST 都发送 `{}` 和同源 Origin。
 
 ## 本地开发
 
@@ -18,7 +31,7 @@ MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。S
 |---|---|
 | `pnpm db:migrate` | 向本地 DB 应用待执行的 [D1 迁移](migrations/)，新建开发库时先运行一次 |
 | `pnpm test` | 复算[协议向量](tests/protocol.test.mjs)，使用 Wrangler 的临时 D1 运行[存储测试](tests/storage.test.mjs)和[跨通道测试](tests/http.test.mjs)，不读取开发库或远程绑定 |
-| `pnpm dev` | Vite 热更新，默认地址为 http://localhost:5173 。开发首页会检查 D1 查询和 KV 读取 |
+| `pnpm dev` | Vite 热更新，默认地址为 http://localhost:5173 。仅提供页面预览 |
 | `pnpm check` | 检查 TypeScript 和 Svelte 组件 |
 | `pnpm build` | 通过 Cloudflare 适配器生成 Worker 入口和静态文件 |
 | `pnpm preview` | 执行 `wrangler dev --local`，自动构建并在本地 Workers 运行时预览，默认地址为 http://localhost:8787 |
@@ -59,17 +72,20 @@ pnpm debug:serve
 
 ## 存储与绑定
 
-Vite 通过 [SvelteKit 适配器](svelte.config.js) 获取本地绑定，Wrangler 预览直接运行 Worker。两者共享 `.wrangler/state/` 下的本地 D1 和 KV，重启后数据保留。线上数据与本地数据独立。旧版 Pages 配置曾使用占位 ID，切换后 Wrangler 可能为本地绑定使用新的存储空间。
+Vite 开发页面不注入后端绑定。Wrangler 预览直接运行 Worker，使用 `.wrangler/state/` 下的本地 D1 和 KV，重启后数据保留。线上数据与本地数据独立。旧版 Pages 配置曾使用占位 ID，切换后 Wrangler 可能为本地绑定使用新的存储空间。
 
 | 绑定 | 用途 |
 |---|---|
-| `DB` | D1，保存最新快照、历史点、加密凭证和全局配置 |
-| `CACHE` | KV，缓存设备凭证密文、解禁时间和非敏感全局设置 |
+| `DB` | D1，保存最新快照、历史点、加密凭证、配置、管理员会话和限流记录 |
+| `CACHE` | KV，缓存设备凭证密文、解禁时间、会话有效性和非敏感全局设置 |
 | `PROBE_PATH` | Worker Secret，带前导斜杠的随机父路径。每段仅用英文字母、数字、下划线或短横线。初始化使用 24 个随机字节的无填充 Base64URL |
 | `PSK_MASTER_KEY_V1` | Worker Secret，版本 1 的 AES-256-GCM 主密钥，32 个随机字节的标准 Base64 |
+| `ADMIN_USERNAME` | 管理员用户名 |
+| `ADMIN_PASSWORD_PHC` | 管理员 PBKDF2-HMAC-SHA256 密码记录 |
+| `ADMIN_JWT_SECRET` | 独立随机的 32 字节 JWT 根密钥，标准 Base64 |
 | `ASSETS` | Workers 静态资源绑定，由适配器处理 |
 
-[平台绑定](src/app.d.ts)由 Worker 后端使用。遵守 [SSR 访问边界](docs/api.md#11-ssr-访问边界)，页面只能通过与 HTTP API 等价的内部函数获取数据，禁止直接访问任何后端数据源。[开发首页](src/routes/+page.server.ts)仅在 Vite 开发时直读绑定，后续需迁移该自检。开发密钥可放在 Git 忽略的 `.dev.vars` 中。
+[平台绑定](src/app.d.ts)由 Worker 后端使用。遵守 [SSR 访问边界](docs/api.md#11-ssr-访问边界)，页面只能通过与 HTTP API 等价的内部函数获取数据，禁止直接访问任何后端数据源。开发密钥可放在 Git 忽略的 `.dev.vars` 中。
 
 ### 后端收集与存储
 
@@ -125,7 +141,7 @@ const saved = await saveSetting(env, 'probe', 'offline_timeout_s', 600, current.
 
 错误响应不带 ACK。HTTP 429 带 `Retry-After: 60`，`X-Probe-Error` 分别用 `interval` 和 `rate` 表示过密与超额。两种通道按 UUID 共用滚动 60 秒内的三个名额。详细处理见[接收顺序](docs/ingestion.md#2-接收顺序)。
 
-在自己的部署环境通过 [Workers Secrets](https://developers.cloudflare.com/workers/configuration/secrets/) 独立配置上表两个 Secret，应用业务迁移并登记设备。未配置路径时不开放接收入口。路径格式非法时同样关闭入口，每个 Worker 实例首次发现时发出不含路径的告警。主密钥缺失或解密失败时拒绝请求。部署和构建不会加载调试脚本或预置测试设备。代理和访问日志应排除探针路径及认证头。
+在自己的部署环境通过 [Workers Secrets](https://developers.cloudflare.com/workers/configuration/secrets/) 独立配置 `PROBE_PATH` 和 `PSK_MASTER_KEY_V1`，应用业务迁移并登记设备。未配置路径时不开放接收入口。路径格式非法时同样关闭入口，每个 Worker 实例首次发现时发出不含路径的告警。主密钥缺失或解密失败时拒绝请求。部署和构建不会加载调试脚本或预置测试设备。代理和访问日志应排除探针路径及认证头。
 
 Kagami 只接受与配置精确匹配的路径，按 Worker 收到的 URL 核对原文，不解码百分号转义。若上游已将点段（含编码点段）或反斜杠规范化，Worker 无法恢复原始请求行。需要按原始字节拒绝这些别名时，请在能读取原始请求目标的入口层、规范化之前拦截。
 

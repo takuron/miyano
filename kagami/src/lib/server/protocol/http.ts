@@ -39,7 +39,7 @@ async function readPacket(request: CF.Request) {
 }
 
 /** 接收单个 HTTPS Report，身份完全取自包内。只有已提交的结果才返回二进制 ACK。 */
-export async function postReport(request: CF.Request, env: App.Platform['env'], ctx: CF.ExecutionContext) {
+export async function postReport(request: CF.Request, env: App.WorkerEnv, ctx: CF.ExecutionContext) {
 	const at = Date.now();
 	if (request.method !== 'POST') return reject(405, { Allow: 'POST' });
 	if (request.headers.has('Upgrade')) return reject(400);

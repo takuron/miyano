@@ -13,7 +13,7 @@ type Channel =
  * @returns 已签名的 ACK 字节或可由通道映射的失败原因
  */
 export async function receiveReport(
-	env: App.Platform['env'], ctx: ExecutionContext, data: ArrayBuffer, receivedMs: number, channel: Channel
+	env: App.WorkerEnv, ctx: ExecutionContext, data: ArrayBuffer, receivedMs: number, channel: Channel
 ) {
 	try {
 		const packet = envelope(data, channel.uuid, receivedMs);

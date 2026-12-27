@@ -1,10 +1,10 @@
 # MiyaNoKagami 管理员认证
 
-**开发设计，尚未实现。** 参见 [HTTP API v1](api.md) 和[配置存储](settings.md)。面板只有一个管理员，不提供注册、用户管理、在线改密、找回密码或独立 API Key。多台设备可各自登录。
+[认证处理](../src/lib/server/api/auth.ts)与[凭证校验](../src/lib/server/api/credentials.ts)已实现。 参见 [HTTP API v1](api.md) 和[配置存储](settings.md)。面板只有一个管理员，不提供注册、用户管理、在线改密、找回密码或独立 API Key。多台设备可各自登录。
 
 ## 1. 部署凭证
 
-通过 [Workers Secrets](https://developers.cloudflare.com/workers/configuration/secrets/) 注入，开发时仅使用被 Git 忽略的本机测试值。未来实现时同步绑定类型、Wrangler 说明和部署文档。缺失或无效时关闭管理员认证并返回 503，不影响探针上报，不创建默认账号。
+通过 [Workers Secrets](https://developers.cloudflare.com/workers/configuration/secrets/) 注入，开发时仅使用被 Git 忽略的本机测试值。本地执行 `pnpm admin:password`，详见[配置步骤](../README.md#管理员认证-api)。缺失或无效时关闭管理员认证并返回 503，不影响探针上报，不创建默认账号。
 
 | Secret | 内容 |
 |---|---|
@@ -27,7 +27,7 @@ $pbkdf2-sha256$i=10000,l=32$<salt>$<digest>
 - **兼容外部生成器。** 按参数名解析 `pbkdf2-sha256`，不依赖参数顺序、固定前缀样例或本地生成工具。盐与摘要使用无填充标准 Base64。按记录中的正整数 `i` 验证，10,000 仅是生成默认值，不作为验证下限、上限或缺参回退值。可选的 `l` 以字节计，须与解码后的摘要长度一致，省略时从摘要推断。可接受运行时支持的其他盐和摘要长度。
 - **拒绝错误配置。** 只从部署 Secret 读取参数。算法不符、缺少迭代次数、重复或未知参数、非法编码、空盐或摘要、整数溢出及运行时不支持的参数均按配置错误处理，返回 503，不截断、不降级。不同库的专用字符串格式需先转换为上述 PHC 约定。
 - **登录校验。** 使用 [Workers 原生 Web Crypto](https://developers.cloudflare.com/workers/runtime-apis/web-crypto/) 的 PBKDF2 和 SHA-256，对管理员输入的原始 UTF-8 字节派生摘要，调用 deriveBits 时将字节数换算为位数。常量时间比较等长摘要，用户名错误时保持相同运算路径。JWT 验证与刷新不执行密码派生。
-- 先检查来源、请求体和字段，再查[全局和单来源的单项封禁缓存](settings.md#4-动态状态)。命中时可直接返回 429，Retry-After 取到解禁时刻的剩余秒数并向上取整。无有效封禁提示仍须通过 D1 原子申请额度，最后才验证密码。首版建议按 UTC 分钟固定窗口限制单来源 5 次、全局 30 次，先检查全局额度再分配来源记录。来源取可信边缘提供的客户端地址，用独立用途密钥计算摘要，禁止信任客户端自行填写的转发头。超额返回 429，过期窗口可回收。
+- 先检查来源、请求体和字段，再查[全局和单来源的单项封禁缓存](settings.md#4-动态状态)。命中时可直接返回 429，Retry-After 取到解禁时刻的剩余秒数并向上取整。无有效封禁提示仍须通过 D1 原子申请额度，最后才验证密码。首版按 UTC 分钟固定窗口限制单来源 5 次、全局 30 次，先检查全局额度再分配来源记录。来源取可信边缘提供的客户端地址，用独立用途密钥计算摘要，禁止信任客户端自行填写的转发头。超额返回 429，过期窗口可回收。
 
 ### 迭代次数与升级
 
@@ -42,9 +42,15 @@ $pbkdf2-sha256$i=10000,l=32$<salt>$<digest>
 使用成熟 JOSE 实现，固定 HS256，拒绝其他算法。根密钥长期保存在 Secret，**每天自动变化的是签名工作密钥**。不保存周期密钥，不需要定时任务、D1 密钥行或 Worker 启动钩子。
 
 1. 以解码后的根密钥为输入，按 [HKDF-SHA256](https://www.rfc-editor.org/rfc/rfc5869.html) 用不同用途标签分离凭证版本、来源限流、Access 和 Refresh 密钥。凭证版本用独立密钥对用户名与完整 PHC 的无歧义编码做 HMAC-SHA256。绑定根密钥和凭证，避免把密码摘要直接用作签名密钥。
-2. 周期为 `floor(iat / 86400)`。签名派生上下文绑定服务名、版本、凭证版本、用途和周期。所有实例采用相同编码，输出 32 字节。实现时冻结上下文编码并附跨实例测试向量。可在实例内按完整上下文缓存不可导出的 CryptoKey。
+2. 周期为 `floor(iat / 86400)`。签名派生上下文绑定服务名、版本、凭证版本、用途和周期。所有实例采用相同编码，输出 32 字节。编码见下文和[独立测试向量](../tests/auth.test.mjs)。可在实例内按完整上下文缓存不可导出的 CryptoKey。
 3. Header 的 `kid` 为规范十进制周期，`typ` 分别为 `at+jwt` 和 `rt+jwt`。固定 `iss=miyanokagami`、`sub=admin`，`aud` 分别为 `miyanokagami-api` 和 `miyanokagami-refresh`。两种令牌均包含随机 UUID 会话标识 `sid`、每次签发独立随机的 `jti`、整数秒 `iat` 和 `exp`，Refresh 另含轮换代数 `generation`。不放设备数据和密码材料。
 4. 由接口决定可接受用途，先限制长度和候选周期，再验签、核对类型、受众、签发者、身份、字段类型、签发时间、有效期和周期匹配。Access 只候选当日及前一日，Refresh 候选当日及前七日。拒绝未来签发、超长寿命和 `now >= exp`。禁止依据任意外部地址取钥。参见 [JWT 分类验证建议](https://www.rfc-editor.org/rfc/rfc8725.html#section-3.12)。
+
+派生使用空盐。HKDF 的 info 为下列数组经 JSON.stringify 紧凑编码后的 UTF-8 字节，所有元素都是字符串。
+
+- `["miyanokagami","v1","credential"]` 用于对 `[username,完整PHC]` 的同样编码做 HMAC。
+- `["miyanokagami","v1","source"]` 用于对边缘 CF-Connecting-IP 的 UTF-8 字节做 HMAC。缺失时共用 unknown 桶。两个摘要均为无填充 Base64URL。
+- `["miyanokagami","v1",用途,凭证版本,kid]` 用于签名，用途为 `access` 或 `refresh`。令牌上限为 2048 个 ASCII 字符。
 
 SSR 内部调用遵循 [API 访问边界](api.md#11-ssr-访问边界)，通过与外部请求相同的令牌和会话验证。页面不得自行解码 JWT 决定权限或读取会话缓存。
 
@@ -59,7 +65,7 @@ SSR 内部调用遵循 [API 访问边界](api.md#11-ssr-访问边界)，通过�
 
 浏览器 Cookie 名为 `__Host-kagami-access` 和 `__Host-kagami-refresh`，均设置 Secure、HttpOnly、SameSite=Strict、Path=/，不设 Domain。持久化时 Max-Age 只取剩余秒数。浏览器恢复会话不能绕过服务端截止时间。所有 Cookie 模式 POST（包括登录）强制同源 Origin，拒绝缺失或跨源。独立 Bearer 客户端可无 Origin，有 Origin 时同样检查同源。默认不开放跨域凭证访问。
 
-**登录。** 创建随机 sid，写入 [auth_session](settings.md) 后才返回 JWT。绑定凭证版本和模式，普通会话不存刷新字段。首版建议最多五个有效会话，新增时原子淘汰最早会话并尝试删除其缓存。清理已过期会话。
+**登录。** 创建随机 sid，写入 [auth_session](settings.md) 后才返回 JWT。绑定凭证版本和模式，普通会话不存刷新字段。首版最多五个有效会话，新增时原子淘汰最早会话并尝试删除其缓存。清理已过期会话。
 
 **刷新。** 检查 Refresh JWT 后直接读 D1，检查会话、模式、凭证版本、绝对截止、代数与原始 JWT 的 SHA-256 摘要。生成一对新 JWT，使用旧 revision、代数、摘要和未到期条件原子更新同一行，代数递增。只有成功提交者能返回新凭证。失败不覆盖新状态，禁止无条件重试。旧令牌不能再刷新。遵循 [Refresh Token 轮换原则](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14)。
 

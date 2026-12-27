@@ -11,10 +11,12 @@
 	},
 	"assets": {
 		"directory": ".svelte-kit/cloudflare",
-		"binding": "ASSETS"
+		"binding": "ASSETS",
+		"run_worker_first": ["/api", "/api/*"]
 	},
 
 	// 由 Workers Secrets 或本地 .dev.vars 注入 PROBE_PATH 和 PSK_MASTER_KEY_V1。
+	// 管理认证独立注入 ADMIN_USERNAME、ADMIN_PASSWORD_PHC 和 ADMIN_JWT_SECRET。
 	// 公共模板保留自动创建资源，不在 vars 中设置密钥或路径。
 	"d1_databases": [{ "binding": "DB" }],
 	"kv_namespaces": [{ "binding": "CACHE" }]

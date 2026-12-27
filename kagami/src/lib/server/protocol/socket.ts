@@ -12,7 +12,7 @@ function reject(status: number) {
 }
 
 function listen(
-	socket: CF.WebSocket, uuid: string, session: ReportSession, env: App.Platform['env'], ctx: CF.ExecutionContext
+	socket: CF.WebSocket, uuid: string, session: ReportSession, env: App.WorkerEnv, ctx: CF.ExecutionContext
 ) {
 	let pending = false;
 	socket.binaryType = 'arraybuffer';
@@ -41,7 +41,7 @@ function listen(
 }
 
 /** 校验握手和设备凭证，为每条通过认证的连接独立创建会话。 */
-export async function upgrade(request: CF.Request, env: App.Platform['env'], ctx: CF.ExecutionContext) {
+export async function upgrade(request: CF.Request, env: App.WorkerEnv, ctx: CF.ExecutionContext) {
 	const receivedMs = Date.now();
 	const headers = request.headers;
 	if (request.method !== 'GET') return reject(405);
