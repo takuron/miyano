@@ -1,3 +1,4 @@
+import { categories } from '../ingest/catalog.ts';
 import type { D1Database } from '@cloudflare/workers-types';
 
 type Value = number | string | null;
@@ -50,7 +51,8 @@ function pickSlot(pivot: string, exclude: string) {
 	// 环形表在槽位 0 处断开。每个连续范围都用主键定位，秒级边界同时排除过期槽位。
 	const seek = (lo: string, hi: string) => `(SELECT slot FROM probe_history
 		WHERE device_uuid=?1 AND slot BETWEEN ${lo} AND ${hi} ${exclude}
-			AND reported_at>=lo AND reported_at<hi ORDER BY slot LIMIT 1)`;
+			AND reported_at>=lo AND reported_at<hi
+			AND (${categories.map(key => key + ' IS NOT NULL').join(' OR ')}) ORDER BY slot LIMIT 1)`;
 	const range = (first: string, last: string) => {
 		const wrap = `${first}/${slots} < ${last}/${slots}`;
 		const end = `CASE WHEN ${wrap} THEN ${slots - 1} ELSE ${last}%${slots} END`;
@@ -79,7 +81,7 @@ const sampled = `WITH bounds AS (
 async function readRows(db: D1Database, grid: Grid, from: number, to: number, values: string[]) {
 	const { uuid, start, end, points } = grid;
 	const select = `SELECT reported_at,${values.join(',')}`;
-	// 状态取全区间最严重声明。数值区间不超过三分钟时最多三份报告，也可直接按槽位读取。
+	// 状态取全区间最严重状态。数值区间不超过三分钟时最多三份报告，也可直接按槽位读取。
 	if (values[0] === 'status' || end - start <= 180 * points) {
 		const first = minute(from) % slots;
 		const last = minute(to - 1) % slots;
@@ -107,7 +109,7 @@ function median(values: (number | string)[]): Value {
 }
 
 /**
- * 数值曲线共用每个区间随机选出的至多三份报告，状态点图保留最严重的设备声明。
+ * 数值曲线共用每个区间随机选出的至多三份报告，状态点图保留最严重的历史状态。
  * @param from 留存窗口内的起始 Unix 秒，含该秒
  * @param to 留存窗口内的结束 Unix 秒，不含该秒
  * @param values 只允许由历史字段目录生成的已授权 SQL 表达式

@@ -9,7 +9,7 @@ import {
 
 let proxy, db;
 before(async () => {
-	proxy = await getPlatformProxy({ persist: false, remoteBindings: false });
+	proxy = await getPlatformProxy({ configPath: 'wrangler.storage.jsonc', persist: false, remoteBindings: false });
 	db = proxy.env.DB;
 	await migrate(db);
 });
@@ -191,4 +191,27 @@ test('同一命名空间按来源隔离，缓存不可用时仍能读取 D1', as
 	globalThis.caches.open = async () => { throw Error('disabled'); };
 	const offline = { DB: db, cache: edgeCache('https://board.test') };
 	assert.deepEqual(await readCategory(offline, 'probe'), await readCategoryFresh(db, 'probe'));
+});
+
+test('调度周期为正整数秒，仅成功提交后提醒，重置为 60 秒', async () => {
+	let calls = 0;
+	const env = {
+		DB: db, SCHEDULER: {
+			getByName() {
+				return { async fetch() { calls++; return Response.json({ ok: true }); } };
+			}
+		}
+	};
+	const args = ['scheduler', 'tick_s'];
+	assert.deepEqual(await readSettingFresh(db, ...args), { value: 60, revision: 0 });
+	for (const bad of [0, 1.5, -1, '30', Number.MAX_SAFE_INTEGER]) {
+		await assert.rejects(saveSetting(env, ...args, bad, 0), RangeError);
+	}
+	assert.equal(await saveSetting(env, ...args, 30, 0), true);
+	assert.equal(await saveSetting(env, ...args, 5, 0), false);
+	assert.equal(calls, 1);
+	assert.deepEqual(await readSettingFresh(db, ...args), { value: 30, revision: 1 });
+	assert.equal(await resetSetting(env, ...args, 1), true);
+	assert.equal(calls, 2);
+	assert.deepEqual(await readSettingFresh(db, ...args), { value: 60, revision: 2 });
 });

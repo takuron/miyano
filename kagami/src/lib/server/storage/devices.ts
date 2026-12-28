@@ -110,9 +110,13 @@ function conditions(device: ManagedDevice) {
 
 /** 原子保存已合并的配置，返回本次提交的版本与时间，冲突返回 null。 */
 export function updateDeviceConfig(db: D1Database, device: ManagedDevice, config: DeviceConfig) {
-	return db.prepare(`UPDATE probe_devices SET ${columns.map(key => key + '=?').join(',')},
+	return db.prepare(`UPDATE probe_devices SET
+		inspection_from_ms=CASE WHEN enabled<>? OR expected_report_interval_s<>? OR offline_after_periods<>?
+			THEN CAST(round(unixepoch('subsec')*1000) AS INTEGER) ELSE inspection_from_ms END,
+		${columns.map(key => key + '=?').join(',')},
 		revision=revision+1,updated_at=unixepoch() WHERE ${guard}
-		RETURNING device_uuid,revision,updated_at`).bind(...values(config), ...conditions(device)).first<Version>();
+		RETURNING device_uuid,revision,updated_at`).bind(Number(config.enabled), config.expected_report_interval_s, config.offline_after_periods,
+			...values(config), ...conditions(device)).first<Version>();
 }
 
 /** 仅当设备配置和凭证均未变化时级联注销，冲突返回 false。 */
@@ -221,8 +225,10 @@ async function replaceCredential(db: D1Database, uuid: string, revision: number,
 
 /** 启停设备并递增设备配置版本，设备不存在时返回 false。 */
 export async function setDeviceEnabled(db: D1Database, uuid: string, enabled: boolean) {
-	const result = await db.prepare(`UPDATE probe_devices SET enabled = ?, revision = revision + 1, updated_at = unixepoch()
-		WHERE device_uuid = ?`).bind(Number(enabled), uuid).run();
+	const result = await db.prepare(`UPDATE probe_devices SET
+		inspection_from_ms=CASE WHEN enabled<>? THEN CAST(round(unixepoch('subsec')*1000) AS INTEGER)
+			ELSE inspection_from_ms END, enabled = ?, revision = revision + 1, updated_at = unixepoch()
+		WHERE device_uuid = ?`).bind(Number(enabled), Number(enabled), uuid).run();
 	return result.meta.changes === 1;
 }
 

@@ -1,6 +1,6 @@
 # MiyaNoKagami · D1 数据库字段规范 v1
 
-本文定义 [Board 接收与分析核心](ingestion.md) 的五张表。第 9 节给出[迁移目录](../migrations/)和本地验证步骤。现阶段已实现服务端收集与存储，已支持[设备与历史读取](query-api.md)，展示界面和端点差分为后续设计。账号、探针入口和独立 HTTP 请求任务不在本规范内。
+本文定义 [Board 接收与分析核心](ingestion.md) 的六张表。第 9 节给出[迁移目录](../migrations/)和本地验证步骤。现阶段已实现服务端收集与存储，已支持[设备与历史读取](query-api.md)，展示界面和端点差分为后续设计。账号、探针入口和独立 HTTP 请求任务不在本规范内。
 
 依据 [Report v1](https://github.com/takuron/miyano/blob/main/protocol/report.md)、[传输规范第 6 节](https://github.com/takuron/miyano/blob/main/protocol/transport.md)、[字段规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md) 和[字段总表修订 9](https://github.com/takuron/miyano/blob/main/protocol/field-registry.json)。线上格式不变。数据库的类型转换、摘要和历史短键仅在 Board 内使用。
 
@@ -13,10 +13,11 @@
 | `probe_devices` | `device_uuid` | 设备主表，保存启停、展示资料、公开权限、巡查周期和配置版本 |
 | `probe_latest` | `device_uuid` | 每台设备一行，保存接收状态、最新快照、摘要和实时流量累计 |
 | `probe_history` | `(device_uuid, slot)` | 每台最多 43,200 行。每份窗口内的 stored 报告保留选定指标及可统计方向的累计字节数 |
+| `probe_inspections` | `(device_uuid, received_ms)` | 活动缺报区间和恢复后尚待处理的积压，每个区间一行 |
 | `probe_credentials` | `device_uuid` | 每台已配置设备一行，独立保存加密的 PSK 和轮换信息 |
 | `board_settings` | `(category, key)` | 每个类别内的配置项一行，无设备外键 |
 
-快照、历史和凭证各自通过 `device_uuid` 引用设备主表。登记时在同一事务创建主行、空快照和凭证。缺凭证或禁用的设备拒绝认证。禁用保留数据，注销删除主行并级联清除快照、历史和凭证。全局设置独立保留。
+快照、历史、巡查区间和凭证各自通过 `device_uuid` 引用设备主表。登记时在同一事务创建主行、空快照和凭证。缺凭证或禁用的设备拒绝认证。禁用保留数据，注销删除主行并级联清除快照、历史、巡查区间和凭证。全局设置独立保留。
 
 `probe_latest` 与 `probe_history` 使用相同的 **16 个业务分类列和 1 个扩展列**。分类决定数据放在哪里，字段注册表决定每项数据的含义和公开等级。新增同类指标只需在对应 JSON 对象中增加键，列结构保持稳定。
 
@@ -72,13 +73,15 @@
 | 字段 | D1 类型与默认 | 含义与写入条件 |
 |---|---|---|
 | `device_uuid` | TEXT 主键，必填 | 规范小写 UUID，按 8-4-4-4-12 分组，登记后不可变 |
+| `inspection_from_ms` | INTEGER 必填，默认 0 | 最早允许补点的 UTC 毫秒。迁移原有设备、切换启停或修改巡查规则时重设 |
+| `history_revision` | INTEGER 必填，默认 0 | 按设备在补点进度推进时递增，独立于管理配置版本，用于使历史序列缓存失效 |
 | `enabled` | INTEGER 必填，默认 1 | 1 允许认证，0 停止接收。独立于整机声明状态 |
 | `expected_report_interval_s` | INTEGER 必填，默认 300 | 期望汇报周期 P，单位为秒，至少 60，建议与本机向该 Board 的汇报周期一致 |
 | `offline_after_periods` | INTEGER 必填，默认 3 | 离线定义周期数 X，至少 3，P × X × 1000 不得超出安全整数 |
 
 其余设备列见[设备主表完整字段](display.md)。名称、分组、标签、地区、服务商、排序、可见性、模板、名单和预留资产信息都保存在主表。配置版本 `revision` 从 1 开始，更新时递增并设置 `updated_at`。快照版本和凭证版本各自独立。
 
-**查询时状态。** 期望汇报周期和离线周期数按设备独立配置。接收报告不改写配置，不据此改变限流或 Agent 调度。[查询接口](query-api.md#展示状态与巡查)从最后一次已存报告的 `received_ms` 起，满 2P 秒标记降级，满 XP 秒标记离线。X 指自上次接收起的总周期数。未汇报时保持未知。当前无后台巡查任务，不改写原始声明和历史。后续[定时巡查设计](inspection.md)拟扩展历史状态含义，最新快照仍只按有效报告刷新。
+**查询时状态。** 期望汇报周期和离线周期数按设备独立配置。接收报告不改写配置，不据此改变限流或 Agent 调度。[查询接口](query-api.md#展示状态与巡查)从最后一次已存报告的 `received_ms` 起，满 2P 秒标记降级，满 XP 秒标记离线。X 指自上次接收起的总周期数。未汇报时保持未知。[定时巡查](inspection.md)只补历史状态。最新快照和设备声明仍只按有效报告刷新。
 
 **最新快照表 `probe_latest`**
 
@@ -91,7 +94,7 @@
 | `edge_at_ms` | INTEGER 可空 | 当前 `latency` 中 `edge.rtt_ms` 的观测时间，Unix 毫秒 |
 | `edge_source` | TEXT 可空 | `post` 表示 HTTPS 请求，`upgrade` 表示 WSS 握手，与观测时间及读数同步存在或缺省 |
 
-可选指标 `agent.sampled_at` 仅在最新表的 `agent` 分类中按完整键保存，表示本机采样完成的 Unix 秒。允许缺失或重复，不参与排序、历史分段、限流或 ACK 匹配。两张表都使用 `reported_at` 表示汇报时间。
+可选指标 `agent.sampled_at` 仅在最新表的 `agent` 分类中按完整键保存，表示本机采样完成的 Unix 秒。允许缺失或重复，不参与排序、历史分段、限流或 ACK 匹配。真实报告在两张表中都以 `reported_at` 表示汇报时间。历史补点使用同一列保存计划时间。
 
 首次上报前，`status`、`reported_at`、`received_ms` 同时为空。首次存储后三者同时有值。握手观测暂存于连接内，单独建连不会写入接入观测或更新设备版本。包头 `signed_at` 仅供逐包认证，重签不能改变已存报告的时间。
 
@@ -233,14 +236,14 @@ WSS 与 POST 跨实例共用三个名额。D1 执行原子条件更新时取一�
 
 ## 5. 历史记录表 `probe_history`
 
-**一行保留一台设备的一份成功保存的报告。** 同一报告的各项指标共用一行，只有状态也占用该段。历史不复制 `summary`、完整设备档案、主机名、内网地址、公告、凭证或接收配额。
+**每台设备每分钟最多保留一个历史点。** 同一报告的各项指标共用一行，只有状态也占用该段。历史不复制 `summary`、完整设备档案、主机名、内网地址、公告、凭证或接收配额。
 
 | 字段 | D1 类型与默认 | 含义与约束 |
 |---|---|---|
 | `device_uuid` | TEXT 必填 | 复合主键第一列，外键引用 `probe_devices.device_uuid`，删除时级联 |
 | `slot` | INTEGER 必填 | 复合主键第二列，设备内的循环槽位 0～43,199 |
-| `reported_at` | INTEGER 必填 | 报告的实际汇报时间，正整数 Unix 秒。用于时间范围过滤、排序和防止旧周期覆盖 |
-| `status` | INTEGER 必填 | 该报告的设备声明，0 离线、4 降级、8 正常 |
+| `reported_at` | INTEGER 必填 | 报告的实际汇报时间或向上取整到秒的补点时间，正整数 Unix 秒。用于时间范围过滤、排序和防止旧周期覆盖 |
+| `status` | INTEGER 必填 | Board 认定的历史状态，报告保留设备声明，缺报时可补 4 降级或 0 离线 |
 | 第 2 节的 17 个分类 | TEXT 可空 | 第 5.2 节允许的历史短键对象。无有效值的分类写 NULL，复用时整列替换 |
 
 ### 5.1 时间范围与保留规则
@@ -252,13 +255,13 @@ WSS 与 POST 跨实例共用三个名额。D1 执行原子条件更新时取一�
 | 每台设备每天 | 最多 1,440 个历史点 |
 | 每台设备历史窗口 | 当前段及之前 43,199 段，约 30 天 |
 | 槽位复用 | 新周期进入同一槽位后，整行覆盖先前周期的历史点 |
-| 数据中断 | 未收到有效报告的时间段留空，图表呈现断点，禁止填充假零值 |
+| 数据中断 | 仅按[宽限期规则](inspection.md#补点规则方案-a)补写状态，所有指标列保持 NULL |
 
 令 `bucket = floor(reported_at / 60)`，每段为左闭右开区间。`slot = bucket % 43200`，与设备 UUID 共同定位历史行。不同设备相同槽位互不影响。
 
 **写入。** 允许数据库在执行历史写入时按自身 UTC 时钟裁决。令 B 为此时的分钟分段，仅当 `bucket ≥ B−43199` 时才写入历史。通过传输校验的报告可因设备时钟快 5 秒而提前跨段，仍可保存该报告。过期报告仍按协议裁决当前快照，跳过历史写入。
 
-**槽位冲突。** 新 bucket 必须严格大于旧 bucket 才能替换整行。同段保持首份。清除设备时启用外键并按设备清除全部槽位。
+**槽位冲突。** 新 bucket 可整行替换旧 bucket。同分钟已有历史时补点跳过，后到的有效新报告可替换同分钟补点。报告仍须先通过时间顺序和最小 60 秒间隔检查。清除设备时启用外键并按设备清除全部槽位。
 
 **读取。** 窗口末段 C 取 Board 当前 UTC 分段与该设备最新已存汇报分段的较大值。仅返回 [C−43199, C] 的段，按 `reported_at` 排序。
 
@@ -384,17 +387,27 @@ const rxBytes = a.d != null && b.d != null && a.ds != null && a.ds === b.ds
 
 仅接受已知键及匹配的值。缺行使用缺省值，显式空数组可覆盖默认列表。上述配置均不接受 JSON null。首次创建发生冲突时重读，更新时比较 revision。恢复默认可将值写回缺省值并递增版本。配置损坏时停止使用异常值。摘要字段选择变化时清空或重建相关摘要。协议时间窗、最小汇报间隔、历史槽位布局、密钥和完整探针入口不放入此表。
 
-**待实现的后台配置。** [定时巡查](inspection.md)在 `board_settings` 沿用相同的联合主键，类别 `scheduler`、键 `tick_s` 表示基础唤醒周期 T，正整数秒，缺省 60。无需为该键改表。声明与执行计划保存在 DO Storage，健康样本仅在 DO 内存中保留。
+**后台配置。** [定时巡查](inspection.md)在 `board_settings` 沿用相同的联合主键，类别 `scheduler`、键 `tick_s` 表示基础唤醒周期 T，正整数秒，缺省 60。无需为该键改表。声明与执行计划保存在 DO Storage，健康样本仅在 DO 内存中保留。
 
 ### 8.2 分类配置与本地重建
 
 [初始建表 SQL](../migrations/0001_board.sql) 使用联合主键，支持按 category 读取整类及按 (category, key) 定位单行。例如旧键 `probe.summary_fields` 拆成类别 `probe` 和键 `summary_fields`。值结构、缓存与版本策略见[分类配置](settings.md)。
 
-**旧开发库需要重建。** 重跑已登记的初始迁移不会修改旧表。设备主表、分类配置和分钟历史直接定义在初始建表中，没有额外升级脚本。停服并确认数据可丢弃后，仅删除 kagami 下 `.wrangler/state/v3/`、`.local-debug/state/v3/` 以及旧版 `.local-debug/state/` 内的 d1 和 kv 子目录。此操作会清空本地设备、历史和配置。保留 `.dev.vars`、调试客户端配置和证书。普通库执行 `pnpm db:migrate`，隔离库按[本地调试流程](../README.md#本地上报调试)执行 `pnpm debug:seed`。`pnpm debug:clear` 只注销调试设备。
+已使用当前 0001 结构的五表库直接追加 0002。**仅早于该结构的旧开发库需要重建。** 重跑已登记的初始迁移不会修改旧表。设备主表、分类配置和分钟历史直接定义在初始建表中，没有额外升级脚本。停服并确认数据可丢弃后，仅删除 kagami 下 `.wrangler/state/v3/`、`.local-debug/state/v3/` 以及旧版 `.local-debug/state/` 内的 d1 和 kv 子目录。此操作会清空本地设备、历史和配置。保留 `.dev.vars`、调试客户端配置和证书。普通库执行 `pnpm db:migrate`，隔离库按[本地调试流程](../README.md#本地上报调试)执行 `pnpm debug:seed`。`pnpm debug:clear` 只注销调试设备。
 
 ## 9. 建表与验证
 
 [0001_board.sql](../migrations/0001_board.sql) 一次创建五张表，直接采用分钟槽位。五表使用 STRICT 和 WITHOUT ROWID，在数据库中约束 UUID 格式、分类 JSON 类型、累计列与 JSON 一致性、历史槽位和累计短键配对。字段来源、值转换与业务关系由 [ingest](../src/lib/server/ingest/) 校验。
+
+[0002_inspection.sql](../migrations/0002_inspection.sql) 为主表增加巡查起点和历史修订号，新增 `probe_inspections`。设备注销时通过外键级联清除。表中时间为 UTC 毫秒，周期为毫秒。
+
+| 字段 | 作用 |
+|---|---|
+| `device_uuid`、`received_ms` | 设备和最后一次成功接收时刻，共同定位区间 |
+| `from_ms`、`period_ms`、`offline_after` | 区间的规则起点、周期和离线周期数。规则失效后丢弃旧进度 |
+| `status`、`closed_ms` | 区间状态 4 或 0，活动时截止时间为 NULL，恢复后冻结为新报告接收时刻 |
+| `next_k` | 下一待处理期号，从 1 开始，已处理至 `next_k - 1` |
+| `batch_id`、`batch_start` | 本批随机令牌和首期号。进度、历史和修订在同一 D1 批次提交 |
 
 在 `kagami/` 执行 `pnpm db:migrate` 应用本地迁移，重复运行只处理尚未应用的版本。需要隔离时使用 `pnpm db:migrate --persist-to <临时目录>`。运行 `pnpm test` 会在独立的临时 D1 重新建表并验证写入、回滚和轮换，不依赖已迁移的开发库。
 

@@ -141,7 +141,7 @@ export async function queryDevice(db: D1Database, input: DeviceQuery) {
 	} else if (kind !== 'fields') projection += ',l.reported_at';
 	if (kind === 'trends' || kind === 'status-dots') {
 		// 复用登记时的随机标识，防止删除后用同一 UUID 重新登记时命中旧曲线。
-		projection += ',(SELECT hex(nonce) FROM probe_credentials c WHERE c.device_uuid=d.device_uuid) AS generation';
+		projection += ",(SELECT hex(nonce)||':'||d.history_revision FROM probe_credentials c WHERE c.device_uuid=d.device_uuid) AS generation";
 	}
 
 	// 权限发现无需关联快照。管理员不读展示名单，公开查询用同一 D1 批次取得两层配置。

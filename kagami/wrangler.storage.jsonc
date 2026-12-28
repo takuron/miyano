@@ -1,0 +1,6 @@
+{
+	// 离线脚本和 D1 单元测试只加载数据库。getPlatformProxy 不执行本项目的 DO 类。
+	"name": "miyanokagami",
+	"compatibility_date": "2026-12-01",
+	"d1_databases": [{ "binding": "DB" }]
+}

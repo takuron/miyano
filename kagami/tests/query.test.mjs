@@ -1,3 +1,4 @@
+import { inspectDevices } from '../src/lib/server/storage/inspection.ts';
 import assert from 'node:assert/strict';
 import { before, after, beforeEach, test } from 'node:test';
 import { pbkdf2Sync } from 'node:crypto';
@@ -18,7 +19,7 @@ const day = 86400;
 let proxy, db, env;
 
 before(async () => {
-	proxy = await getPlatformProxy({ persist: false, remoteBindings: false });
+	proxy = await getPlatformProxy({ configPath: 'wrangler.storage.jsonc', persist: false, remoteBindings: false });
 	db = proxy.env.DB;
 	await migrate(db);
 });
@@ -485,4 +486,22 @@ test('滚动一格后重叠区间不重新随机，非整除点数的参考时�
 	assert.deepEqual(right.series[cpu].slice(0, -1), left.series[cpu].slice(1));
 	assert.deepEqual(await get(uneven + (right.end + 1)), right);
 	assert.equal(counts.history, 4);
+});
+
+test('补点单独失效状态缓存，历史查询按权限选点，纯状态行不占数值采样名额', async t => {
+	await device(id, { whitelist: [cpu, status] });
+	const base = now - 1800;
+	await commitReport(db, id, 1, { reported_at: base, received_ms: base * 1000, status: 8, data: [{ k: 'cpu.used_pct', v: '42' }] });
+	const counts = trackCache(t);
+	const dots = path + '/status-dots?range=24h&points=1440&end=' + now;
+	const values = async () => (await get(dots)).series[status].filter(v => v !== null);
+	assert.deepEqual(await values(), [8]);
+	await inspectDevices(db, now * 1000);
+	assert.deepEqual(await values(), [8, 4, 4, 0, 0, 0]);
+	assert.equal(counts.puts, 2);
+	const history = path + '/history?at=' + (base + 300) + '&fields=';
+	assert.equal((await get(history + cpu)).reported_at, base);
+	assert.equal((await get(history + status)).reported_at, base + 300);
+	const trend = await get(path + '/trends?range=24h&points=288&end=' + now + '&fields=' + cpu);
+	assert.deepEqual(trend.series[cpu].filter(v => v !== null), [42]);
 });

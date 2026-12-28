@@ -2,12 +2,13 @@ import type { D1Database } from '@cloudflare/workers-types';
 import { categories, type Groups } from '../ingest/catalog.ts';
 import { buildSnapshot, prepareSnapshot, validateEdge, type EdgeObservation, type Snapshot } from '../ingest/snapshot.ts';
 import type { TrafficRow } from '../ingest/traffic.ts';
+import { closeInspection } from './inspection.ts';
 import { readProbeSettings, type SettingsCache } from './settings.ts';
 
 const slots = 30 * 24 * 60;
 const windowMs = 60000;
 const guardMs = 1000;
-const stateColumns = `revision, reported_at, traffic_state, tx_total_bytes, rx_total_bytes,
+const stateColumns = `revision, reported_at, received_ms, traffic_state, tx_total_bytes, rx_total_bytes,
 	edge_at_ms, edge_source, json_extract(latency, '$."edge.rtt_ms"') AS rtt`;
 
 /** 只有 stored 和 ignored 可供传输层签发成功 ACK。 */
@@ -16,6 +17,7 @@ export type Decision = 'stored' | 'ignored' | 'interval' | 'rate' | 'unauthorize
 interface State extends TrafficRow {
 	revision: number;
 	reported_at: number | null;
+	received_ms: number | null;
 	edge_at_ms: number | null;
 	edge_source: 'upgrade' | 'post' | null;
 	rtt: number | null;
@@ -38,14 +40,14 @@ function encode(groups: Groups) {
 }
 
 function insertHistory(db: D1Database, uuid: string, token: string, revision: number, groups: Groups) {
-	// 使用数据库刚写入的时刻和状态。版本冲突时 SELECT 为空，故不会留下孤立历史。
+	// 两个新报告至少相隔 60 秒，同一分钟的旧点只能是补点。提交标记不匹配时不写历史。
 	return db.prepare(`INSERT INTO probe_history(device_uuid,slot,reported_at,status,${categories.join(',')})
 		SELECT device_uuid,(reported_at/60)%${slots},reported_at,status,${categories.map(() => '?').join(',')}
 		FROM probe_latest WHERE device_uuid=? AND revision=? AND write_token=?
 			AND reported_at/60 > unixepoch()/60 - ${slots}
 		ON CONFLICT(device_uuid,slot) DO UPDATE SET reported_at=excluded.reported_at,
 			status=excluded.status,${categories.map((name) => `${name}=excluded.${name}`).join(',')}
-		WHERE excluded.reported_at/60 > probe_history.reported_at/60`)
+		WHERE excluded.reported_at/60 >= probe_history.reported_at/60`)
 		.bind(...encode(groups), uuid, revision, token);
 }
 
@@ -148,6 +150,10 @@ export async function commitReport(
 				AND coalesce((SELECT revision FROM board_settings WHERE category='probe' AND key='history_fields'),0)=?`;
 			guardValues.push(settings.revisions.summary_fields, settings.revisions.history_fields);
 			statements.push(insertHistory(db, uuid, token, state.revision + 1, history));
+			// 保存上一段缺报的截止时间。收包不补点，也不因 ignored 或版本冲突结束巡查。
+			if (state.received_ms !== null) {
+				statements.push(closeInspection(db, uuid, token, state.revision + 1, state.received_ms));
+			}
 		}
 
 		// 在同一 SQL 语句中取一次毫秒时钟，按旧值移动三个名额。

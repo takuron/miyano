@@ -1,6 +1,6 @@
 # MiyaNoKagami 分类配置与临时状态
 
-[配置表与本地重建](database.md#82-分类配置与本地重建)及 [probe 和 display 读写](../src/lib/server/storage/settings.ts)已实现。[认证状态模块](../src/lib/server/storage/auth-state.ts)提供[管理员认证](authentication.md)专用的会话读写与限流裁决。
+[配置表与本地重建](database.md#82-分类配置与本地重建)及 [probe、display 和 scheduler 读写](../src/lib/server/storage/settings.ts)已实现。[认证状态模块](../src/lib/server/storage/auth-state.ts)提供[管理员认证](authentication.md)专用的会话读写与限流裁决。
 
 ## 1. 类别注册表
 
@@ -9,6 +9,7 @@
 | category | 键和内容 | 默认策略 | Cache API TTL |
 |---|---|---|---|
 | `probe` | 固定键 offline_timeout_s、summary_fields、history_fields | category | 3600 秒 |
+| `scheduler` | 固定键 tick_s | none | 禁用 |
 | `display` | 固定键 permissions、whitelist、blacklist，见[展示策略](display.md) | none | 禁用 |
 | `auth_session` | 每个随机会话 UUID 一行 | none，直接核对 D1 | 禁用 |
 | `auth_limit` | 全局或来源摘要的限流窗口 | entry，仅缓存已满额的绝对解禁时间 | 65 秒 |
@@ -16,19 +17,19 @@
 
 前缀移入 category 后，探针三个键的值、校验与缺省语义沿用[现有配置规范](database.md#81-首批配置)。两个 auth 类别仅可由认证模块访问，禁止通过通用配置 API、页面数据、导出或日志暴露。JWT 周期密钥不落库。
 
-### 后台任务配置（设计稿）
+### 后台任务配置
 
-[定时巡查](inspection.md)拟增加固定类别 `scheduler`，键 `tick_s`，使用 `none` 策略。对应 `board_settings` 的逻辑配置如下，`value` 为 JSON 数字，单位秒。
+[定时巡查](inspection.md)使用固定类别 `scheduler`，键 `tick_s`，使用 `none` 策略。对应 `board_settings` 的逻辑配置如下，`value` 为 JSON 数字，单位秒。
 
 ```json
 { "category": "scheduler", "key": "tick_s", "value": 60 }
 ```
 
-缺行取 60、版本 0。仅接受正安全整数，校验换算到毫秒及任务期限不会溢出。沿用版本条件写入和重置规则。提交后通知 DO 直接复核新版本并重排，4 小时校验补偿漏通知。T 不改变设备上报周期、离线判定和 Cron 健康检查频率。实现时须扩展固定配置类型、默认值、校验和测试，当前通用写入接口尚不支持此键。
+缺行取 60、版本 0。仅接受正安全整数，校验换算到毫秒及任务期限不会溢出。沿用版本条件写入和重置规则。提交后通知 DO 直接复核新版本并重排，4 小时校验补偿漏通知。T 不改变设备上报周期、离线判定和 Cron 健康检查频率。写入或重置时传入含 `SCHEDULER` 的后端环境。离线工具只写 D1，等待 Cron 复核。
 
 ## 2. 服务端接口约定
 
-`env` 提供 `DB` 和可选的 `cache: edgeCache(new URL(request.url).origin)`，省略缓存时只访问 D1，`db` 只传 D1 绑定。无跨类别全表读取入口。probe 和 display 使用已登记的键和类型，其他类别的值按 unknown 返回，由业务模块校验。通用读取能力只提供给受信任的后端代码，通用写入和重置仅支持这两类固定配置。
+`env` 提供 `DB` 和可选的 `cache: edgeCache(new URL(request.url).origin)`，省略缓存时只访问 D1，`db` 只传 D1 绑定。无跨类别全表读取入口。probe、display 和 scheduler 使用已登记的键和类型，其他类别的值按 unknown 返回，由业务模块校验。通用读取能力只提供给受信任的后端代码，通用写入和重置仅支持这三类固定配置。
 
 | 操作 | 行为 |
 |---|---|

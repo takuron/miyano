@@ -1,3 +1,4 @@
+import { notifyScheduler } from '../inspection/client.ts';
 import type { StorageContext as Bindings } from './edge-cache.ts';
 import type { D1Database } from '@cloudflare/workers-types';
 import { validateDisplay, type DisplayPolicy } from './display.ts';
@@ -15,6 +16,7 @@ type CachePolicy = { mode: 'none' } | { mode: 'category'; ttl: number }
 
 /** 服务端统一选择缓存粒度，未列出的类别默认直读 D1。 */
 export const settingsCachePolicy: Readonly<Record<string, CachePolicy>> = {
+	scheduler: { mode: 'none' },
 	probe: { mode: 'category', ttl: 3600 },
 	auth_session: { mode: 'none' },
 	auth_limit: { mode: 'entry', ttl: 65, projectionOnly: true }
@@ -30,10 +32,12 @@ const defaults: Settings = {
 };
 
 const displayDefaults: DisplayPolicy = { permissions: 2, whitelist: [], blacklist: [] };
-type FixedSettings = { probe: Settings; display: DisplayPolicy };
+const schedulerDefaults = { tick_s: 60 };
+type FixedSettings = { scheduler: typeof schedulerDefaults; probe: Settings; display: DisplayPolicy };
 type DisplayGroup = { values: DisplayPolicy; revisions: Record<keyof DisplayPolicy, number> };
 
 function fixedDefaults(category: string): Record<string, unknown> | undefined {
+	if (category === 'scheduler') return schedulerDefaults;
 	return category === 'probe' ? defaults : category === 'display' ? displayDefaults : undefined;
 }
 
@@ -57,6 +61,13 @@ function validate(category: string, key: string, value: unknown) {
 	checkKey(category, key);
 	if (value === null) throw new TypeError('配置值不能为 null');
 	if (category === 'display') return validateDisplay(key, value);
+	if (category === 'scheduler') {
+		if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 ||
+			!Number.isSafeInteger(Date.now() + 60 * value * 1000)) {
+			throw new RangeError('巡查周期必须是能安全计算计划期限的正整数秒');
+		}
+		return;
+	}
 	if (category !== 'probe') return;
 	if (key === 'offline_timeout_s') {
 		if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
@@ -239,8 +250,9 @@ export async function readCachedEntry<T>(
  * @returns 成功时尝试清除本地缓存并返回 true，版本冲突返回 false。
  */
 export async function saveSetting<C extends keyof FixedSettings, K extends keyof FixedSettings[C] & string>(
-	{ DB: db, cache: edge }: Bindings, category: C, key: K, value: FixedSettings[C][K], revision: number
+	env: Bindings, category: C, key: K, value: FixedSettings[C][K], revision: number
 ) {
+	const { DB: db, cache: edge } = env;
 	if (!fixedDefaults(category)) throw new TypeError('未知固定配置类别');
 	validate(category, key, value);
 	if (!Number.isSafeInteger(revision) || revision < 0) throw new RangeError('无效的配置版本');
@@ -255,6 +267,7 @@ export async function saveSetting<C extends keyof FixedSettings, K extends keyof
 			revision=revision+1 WHERE changes()=1 AND summary<>'{}'`)]))[0]
 		: await write.run();
 	if (result.meta.changes !== 1) return false;
+	if (category === 'scheduler') await notifyScheduler(env);
 	const rule = policy(category);
 	if (rule.mode !== 'none') {
 		const cacheKey = rule.mode === 'category' ? 'settings:v2:' + category : entryKey(category, key);

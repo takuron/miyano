@@ -16,7 +16,7 @@ function validColumn(id: string, values: unknown, points: number): values is Col
 /**
  * 缓存对齐后的一组已授权曲线。只在后端使用独立 Cache API 命名空间，不能缓存最终响应。
  * @param from 请求与历史留存窗口相交后的起始 Unix 秒
- * @param generation 设备登记或轮换时更新的随机标识，仅用于识别缓存所属设备
+ * @param generation 凭证代次与设备历史修订号，登记、轮换或巡查推进补点后失效
  * @param latest 最新已保存汇报的 Unix 秒，用于识别窗口内新增的报告
  * @param load 在指定结束秒之前读取历史，按本次字段顺序写入各列
  */

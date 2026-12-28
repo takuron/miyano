@@ -14,15 +14,15 @@ curl 'https://board.example/api/v1/devices/00000000-0000-4000-8000-000000000001/
 curl 'https://board.example/api/v1/devices/00000000-0000-4000-8000-000000000001/trends?range=24h&points=288&fields=cpu.used_pct.trend'
 ```
 
-[数值趋势](docs/query-api.md#71-参考时间与取样)改为从每个完整区间随机选取最多三份不同报告，按字段取中位数。查询参数和响应结构不变，曲线数值可能与之前靠近中点的观测不同。最近历史仍取真实报告，状态点图仍保留区间内最严重的设备声明。
+[数值趋势](docs/query-api.md#71-参考时间与取样)改为从每个完整区间随机选取最多三份不同报告，按字段取中位数。查询参数和响应结构不变，曲线数值可能与之前靠近中点的观测不同。最近历史允许命中仅含状态的巡查补点，状态点图保留区间内最严重的历史状态。
 
-趋势和状态点图在服务端把显式或默认的 `end` 向下对齐到 UTC 网格，返回对齐后的起止时间及各区间中点。例如请求 24 小时 288 点时，12:04:59 和 12:00:01 的截止时间都会对齐到 12:00:00。前端按返回的时间轴绘制即可。两种查询通过 [Workers Cache API](docs/query-api.md#72-区间缓存) 在同一数据中心复用曲线，每次请求仍实时鉴权。无需新绑定或数据库迁移。
+趋势和状态点图在服务端把显式或默认的 `end` 向下对齐到 UTC 网格，返回对齐后的起止时间及各区间中点。例如请求 24 小时 288 点时，12:04:59 和 12:00:01 的截止时间都会对齐到 12:00:00。前端按返回的时间轴绘制即可。两种查询通过 [Workers Cache API](docs/query-api.md#72-区间缓存) 在同一数据中心复用曲线，每次请求仍实时鉴权。补点后按设备历史修订号更新缓存。
 
-可用 [本地 HTTPS Worker](#本地上报调试) 替换示例主机，以 `pnpm test` 验证临时 D1 上的权限与采样行为。没有新增定时巡查或管理页面。
+可用 [本地 HTTPS Worker](#本地上报调试) 替换示例主机，以 `pnpm test` 验证临时 D1 上的权限与采样行为。管理页面尚未实现。
 
 ## 管理员认证 API
 
-[HTTP API v1](docs/api.md) 定义独立于 SSR 的登录、刷新、当前身份与注销接口。[管理员认证](docs/authentication.md) 说明一小时登录、固定七天免登录、JWT 派生与紧急撤销。支持 Cookie 和 Bearer 两种模式，登录页面尚未实现。缺少管理员配置时认证返回 503，探针独立工作。[分类配置](docs/settings.md)已启用，旧本地开发库必须按[重建说明](docs/database.md#82-分类配置与本地重建)重新建库。
+[HTTP API v1](docs/api.md) 定义独立于 SSR 的登录、刷新、当前身份与注销接口。[管理员认证](docs/authentication.md) 说明一小时登录、固定七天免登录、JWT 派生与紧急撤销。支持 Cookie 和 Bearer 两种模式，登录页面尚未实现。缺少管理员配置时认证返回 503，探针独立工作。[分类配置](docs/settings.md)已启用，早于分类配置结构的本地开发库需按[重建说明](docs/database.md#82-分类配置与本地重建)重新建库。
 
 管理员自设密码，按 PHC 记录中的参数验证 PBKDF2-HMAC-SHA256。默认生成 10,000 次迭代以兼顾免费套餐 CPU 预算。**强烈建议付费用户或未来 Workers 配额提高后的部署者提高迭代次数**，详见[迭代次数与升级](docs/authentication.md#迭代次数与升级)。
 
@@ -41,7 +41,7 @@ openssl rand -base64 32
 
 ## 单机管理 API
 
-先按上节登录，所有[单机管理请求](docs/device-admin-api.md)均须有效的管理员 Access JWT。登记和轮换还需配置 `PSK_MASTER_KEY_V1`。现有五表数据库无需新增迁移，原设备和探针协议保持兼容。
+先按上节登录，所有[单机管理请求](docs/device-admin-api.md)均须有效的管理员 Access JWT。登记和轮换还需配置 `PSK_MASTER_KEY_V1`。完成下方巡查迁移后，原设备和探针协议保持兼容。
 
 1. 向 `POST /api/v1/admin/devices` 提交[初始配置](docs/device-admin-api.md#21-登记机器)。必填 UUID、PSK、名称、是否接收和可见性。各 Board 使用相同设备 UUID 和独立 PSK。凭证只写不读。
 2. 用 `GET /api/v1/admin/devices/{uuid}` 读取配置。查看私有机器的监控数据时，用相同凭证请求 `GET /api/v1/devices/{uuid}`。
@@ -94,7 +94,19 @@ pnpm debug:serve
 
 `probe_devices` 保存设备登记信息、是否接收上报、展示资料、权限和巡查设置。登记时同步创建空快照和凭证。内部登记工具默认启用接收、私有展示、继承全局策略，管理 API 在登记时显式指定接收和可见性。公开前须设置展示名称。禁用保留数据，注销主行会级联清除快照、历史和凭证。公开过滤已启用，管理界面尚未实现。
 
-[初始建表](migrations/0001_board.sql)已为每台机器增加期望汇报秒数 `expected_report_interval_s`（默认 300）和离线周期数 `offline_after_periods`（默认 3）。按[查询时的状态计算规则](docs/query-api.md#展示状态与巡查)，满两个周期降级，满指定总周期数离线。自动巡查尚未启用。[定时巡查设计](docs/inspection.md)规划由 Durable Object 按最近期限自动唤醒，基础时间格默认 60 秒，每 4 小时由 Cron 检查调度器并提醒完整校验。设备检查和状态补点合为一个固定成本任务。按[补点规则](docs/inspection.md#补点规则方案-a)，从第一次缺报起逐期补写，每点等待一个完整周期，始终留出最近一期，恢复后不追补该期。巡查与[管理员健康度接口](docs/inspection.md#4-周期任务健康度-api)均待实现，现有部署无需新增绑定。已有旧开发库按[本地重建步骤](docs/database.md#82-分类配置与本地重建)清理本地 D1 后执行 `pnpm db:migrate`，隔离调试库执行 `pnpm debug:seed`。新建库直接应用现有迁移即可。
+**升级顺序**
+
+1. 已使用[分钟历史五表](migrations/0001_board.sql)的数据库直接应用 [0002_inspection.sql](migrations/0002_inspection.sql)，保留已有数据。普通本地库执行 `pnpm db:migrate`，隔离调试库执行 `pnpm debug:seed`。只有更早且结构不兼容的开发库才需参考[重建说明](docs/database.md#82-分类配置与本地重建)。
+2. 先迁移目标 D1，再切换 Worker。自定义部署配置同步[模板](wrangler.jsonc)中的 `SCHEDULER` 绑定、SQLite 类迁移和 `0 */4 * * *` Cron。无需新增密钥或修改 Suzu。测试与离线脚本使用[独立 D1 配置](wrangler.storage.jsonc)。
+3. 管理 API 登记设备或后端保存调度配置时提醒调度器。已有设备的部署也可等待下一次 UTC 四小时整点检查自动启动。用管理员 Access JWT 调用[调度健康度接口](docs/inspection.md#4-周期任务健康度-api)，首次初始化前返回 `unknown`。读取接口不会启动任务。
+
+```sh
+curl -H "Authorization: Bearer ${ACCESS_TOKEN}" 'https://board.example/api/v1/admin/scheduler/health'
+```
+
+[调度 DO](docs/inspection.md)按最近期限设置 Alarm。基础时间格 `scheduler.tick_s` 默认 60 秒，设备巡查每格一批，最多处理 30 台状态变化和 30 个历史点，余项留到下一格。HTTP 探测、通知和 Queues 仍预留。
+
+设备期望汇报周期 P 默认 300 秒，离线周期数 X 默认 3。[实时状态](docs/query-api.md#展示状态与巡查)满 2P 降级、满 XP 离线。[历史补点](docs/inspection.md#补点规则方案-a)逐期等待一个 P，只写降级或离线，保留最近一期。恢复后也不追补该期。补点不改变最后汇报时间，历史点不再保证对应一份报告。
 
 ## 分钟历史
 
@@ -118,6 +130,7 @@ Vite 开发页面不注入后端绑定。Wrangler 预览直接运行 Worker，�
 | `ADMIN_USERNAME` | 管理员用户名 |
 | `ADMIN_PASSWORD_PHC` | 管理员 PBKDF2-HMAC-SHA256 密码记录 |
 | `ADMIN_JWT_SECRET` | 独立随机的 32 字节 JWT 根密钥，标准 Base64 |
+| `SCHEDULER` | SQLite Durable Object，保存声明、调度进度与下一次 Alarm |
 | `ASSETS` | Workers 静态资源绑定，由适配器处理 |
 
 [平台绑定](src/app.d.ts)由 Worker 后端使用。遵守 [SSR 访问边界](docs/api.md#11-ssr-访问边界)，页面只能通过与 HTTP API 等价的内部函数获取数据，禁止直接访问任何后端数据源。开发密钥可放在 Git 忽略的 `.dev.vars` 中。
@@ -154,7 +167,7 @@ POST 将本次有效观测放入第五个参数的 `postEdge`，省略连接会�
 
 ### 分类配置读写
 
-仅在后端调用。任意类别可整类或按键读取，默认按[类别策略](docs/settings.md)使用 Cache API，省略缓存或未登记类别时直读 D1。强制读取只传 D1 绑定。认证状态仅缓存满额解禁时间，完整行和限流计数始终直接查 D1。固定配置支持 `probe` 和 `display`，后者直读 D1。写入时同时限定类别、键和版本，首次插入传版本 0。保存成功后尝试删除本地缓存，返回 false 时需重新读取版本。恢复缺省值使用 `resetSetting(env, category, key, revision)`。
+仅在后端调用。任意类别可整类或按键读取，默认按[类别策略](docs/settings.md)使用 Cache API，省略缓存或未登记类别时直读 D1。强制读取只传 D1 绑定。认证状态仅缓存满额解禁时间，完整行和限流计数始终直接查 D1。固定配置支持 `probe`、`display` 和 `scheduler`，后两者直读 D1。调整基础时间格时向 `saveSetting(env, 'scheduler', 'tick_s', 60, revision)` 传入含 `SCHEDULER` 的后端环境。写入时同时限定类别、键和版本，首次插入传版本 0。保存成功后尝试删除本地缓存，返回 false 时需重新读取版本。恢复缺省值使用 `resetSetting(env, category, key, revision)`。
 
 ```ts
 import { readCategory, readSetting, readCategoryFresh, readSettingFresh, saveSetting } from '$lib/server/storage';

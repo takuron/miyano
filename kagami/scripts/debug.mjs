@@ -36,7 +36,7 @@ function initialize() {
 
 async function provision(action) {
 	const { device_uuid: uuid, psk_base64 } = JSON.parse(readFileSync(agentFile, 'utf8'));
-	const proxy = await getPlatformProxy({ persist: { path: dir + '/state/v3' }, remoteBindings: false });
+	const proxy = await getPlatformProxy({ configPath: 'wrangler.storage.jsonc', persist: { path: dir + '/state/v3' }, remoteBindings: false });
 	try {
 		const { DB, PSK_MASTER_KEY_V1 } = proxy.env;
 		const bytes = Buffer.from(PSK_MASTER_KEY_V1, 'base64');

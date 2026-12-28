@@ -23,7 +23,7 @@ const version = ({ revision, credential_tag }) => ({ revision, credential_tag })
 let proxy, db, env, bearer;
 
 before(async () => {
-	proxy = await getPlatformProxy({ persist: false, remoteBindings: false });
+	proxy = await getPlatformProxy({ configPath: 'wrangler.storage.jsonc', persist: false, remoteBindings: false });
 	db = proxy.env.DB;
 	await migrate(db);
 });
@@ -217,4 +217,33 @@ test('管理配置独立于私有监控，停收、轮换和删除后旧凭证�
 	for (const table of ['probe_devices', 'probe_latest', 'probe_history', 'probe_credentials']) {
 		assert.equal(await db.prepare('SELECT 1 FROM ' + table).first(), null);
 	}
+});
+
+test('巡查健康快照在 HTTP 和 SSR 共用管理员鉴权，故障返回 503', async () => {
+	const url = '/api/v1/admin/scheduler/health';
+	let calls = 0;
+	env.SCHEDULER = {
+		getByName(name) {
+			assert.equal(name, 'global');
+			return {
+				async fetch(target) {
+					calls++;
+					assert.equal(new URL(target).pathname, '/health');
+					return Response.json({ status: 'idle', recent: null });
+				}
+			};
+		}
+	};
+	await call(url, undefined, 401, {});
+	await call(url, undefined, 401, { Authorization: 'Bearer bad' });
+	await call(url, undefined, 403, { ...bearer, origin: 'https://other.test' });
+	await call(url + '?x=1', undefined, 400);
+	await call(url, {}, 405);
+	await read(page(undefined, bearer, '/').schedulerHealth(), 401);
+	assert.equal(calls, 0);
+	assert.deepEqual(await call(url), { status: 'idle', recent: null });
+	assert.deepEqual(await read(page(undefined, await login('cookie')).schedulerHealth()), await call(url));
+	assert.equal(calls, 3);
+	delete env.SCHEDULER;
+	assert.equal(await call(url, undefined, 503), 'SERVICE_UNAVAILABLE');
 });

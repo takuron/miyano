@@ -1,3 +1,4 @@
+import { notifyScheduler } from '../inspection/client.ts';
 import type { Request } from '@cloudflare/workers-types';
 import {
 	deleteManagedDevice, masterKey, readDeviceConfig, registerDevice, rotateManagedCredential,
@@ -117,7 +118,11 @@ export async function manageDevice(request: Request, env: App.WorkerEnv,
 	route: NonNullable<ReturnType<typeof matchAdminDevice>>, body: Body) {
 	if (await queryScope(request, env) !== 'admin') throw new ApiError(401, 'AUTH_REQUIRED');
 	const { action, uuid } = route;
-	if (action === 'register') return register(env, body);
+	if (action === 'register') {
+		const created = await register(env, body);
+		await notifyScheduler(env);
+		return created;
+	}
 	if (!uuidPattern.test(uuid)) throw invalid();
 	const device = await stored(readDeviceConfig(env.DB, uuid));
 	if (!device) throw new ApiError(404, 'NOT_FOUND');

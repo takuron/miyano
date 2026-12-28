@@ -1,14 +1,16 @@
 import type * as CF from '@cloudflare/workers-types';
-import { authenticateRequest } from './auth.ts';
+import { schedulerRequest } from '../inspection/client.ts';
+import { authenticateRequest, queryScope } from './auth.ts';
 import { matchQuery, query } from './query.ts';
 import { manageDevice, matchAdminDevice } from './device-admin.ts';
-import { ApiError } from './errors.ts';
+import { ApiError, stored } from './errors.ts';
 
 declare const Response: typeof CF.Response;
 declare const Request: typeof CF.Request;
 const version = '/api/v1/';
 const prefix = version + 'auth/';
 const devices = version + 'devices';
+const health = version + 'admin/scheduler/health';
 const adminDevices = version + 'admin/devices';
 const routes = new Map([['login', 'POST'], ['refresh', 'POST'], ['me', 'GET'], ['logout', 'POST']]);
 
@@ -65,13 +67,13 @@ async function readBody(request: CF.Request) {
 async function dispatch(request: CF.Request, env: App.WorkerEnv, path: string) {
 	const devicePath = path === devices || path.startsWith(devices + '/');
 	const adminPath = path === adminDevices || path.startsWith(adminDevices + '/');
-	const cache = devicePath || adminPath ? 'private, no-store' : 'no-store';
+	const cache = devicePath || adminPath || path === health ? 'private, no-store' : 'no-store';
 	try {
 		const url = new URL(request.url);
 		const action = path.slice(prefix.length);
 		const route = devicePath ? matchQuery(path.slice(devices.length)) : null;
 		const management = adminPath ? matchAdminDevice(path.slice(adminDevices.length)) : null;
-		const method = management?.method ?? (route ? 'GET' : path.startsWith(prefix) && routes.get(action));
+		const method = management?.method ?? (route || path === health ? 'GET' : path.startsWith(prefix) && routes.get(action));
 		if (!method) throw new ApiError(404, 'NOT_FOUND');
 		if (method !== request.method) throw new ApiError(405, 'METHOD_NOT_ALLOWED', { Allow: method });
 		if (url.protocol !== 'https:' || (!route && request.url.includes('?')) || request.url.includes('#') ||
@@ -81,7 +83,10 @@ async function dispatch(request: CF.Request, env: App.WorkerEnv, path: string) {
 		if (request.bodyUsed) throw new ApiError(400, 'INVALID_REQUEST');
 		const body = await readBody(request);
 		let data;
-		if (management) data = await manageDevice(request, env, management, body);
+		if (path === health) {
+			if (await queryScope(request, env) !== 'admin') throw new ApiError(401, 'AUTH_REQUIRED');
+			data = await stored(schedulerRequest(env, 'health'));
+		} else if (management) data = await manageDevice(request, env, management, body);
 		else if (route) data = await query(request, env, route, url.searchParams);
 		else return await authenticateRequest(request, env, action, body);
 		return Response.json({ ok: true, data }, { headers: { 'Cache-Control': cache } });
@@ -133,6 +138,7 @@ function deviceClient(request: CF.Request, env: App.WorkerEnv) {
 		return dispatch(request, env, management ? adminDevices + tail : '/api');
 	}
 	return {
+		schedulerHealth: () => get(null, '', {}, health),
 		registerDevice: () => write(''),
 		deviceConfig: (uuid: string) => get(uuid, '', {}, adminDevices),
 		updateDevice: (uuid: string) => write('/' + segment(uuid) + '/update'),

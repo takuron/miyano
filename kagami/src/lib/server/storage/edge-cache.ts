@@ -36,4 +36,4 @@ export function edgeCache(origin: string) {
 }
 
 /** 后端配置与限流操作的请求上下文。离线工具可省略缓存并直接使用 D1。 */
-export type StorageContext = Pick<App.WorkerEnv, 'DB'> & { cache?: ReturnType<typeof edgeCache> };
+export type StorageContext = Pick<App.WorkerEnv, 'DB'> & Partial<Pick<App.WorkerEnv, 'SCHEDULER'>> & { cache?: ReturnType<typeof edgeCache> };

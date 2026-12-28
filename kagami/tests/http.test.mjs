@@ -16,7 +16,7 @@ const now = () => Math.floor(Date.now() / 1000);
 const json = (reported_at, data = []) => JSON.stringify({ version: 1, reported_at, status: 8, data });
 
 before(async () => {
-	proxy = await getPlatformProxy({ persist: false, remoteBindings: false });
+	proxy = await getPlatformProxy({ configPath: 'wrangler.storage.jsonc', persist: false, remoteBindings: false });
 	db = proxy.env.DB;
 	await migrate(db);
 });

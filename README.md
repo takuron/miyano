@@ -1,11 +1,11 @@
 # miyano
 
-miyano 是一套服务器探针与监控面板。探针已实现启动信息缓存、周期采样和分目标签名上报。面板后端已实现 WSS 和 HTTPS POST 接收、签名 ACK 和 D1 存储。[数据查询 API](kagami/docs/query-api.md) 已支持列表、详情、权限发现、最近历史、趋势和状态点图。展示页面仍待实现。
+miyano 是一套服务器探针与监控面板。探针已实现启动信息缓存、周期采样和分目标签名上报。面板后端已实现 WSS 和 HTTPS POST 接收、签名 ACK 和 D1 存储。[数据查询 API](kagami/docs/query-api.md) 已支持列表、详情、权限发现、最近历史、趋势和状态点图。[后台巡查](kagami/docs/inspection.md)会为持续缺报的设备补写历史状态，管理员可查询调度健康度。展示页面仍待实现。
 
 | 项目 | 角色 | 技术栈 |
 |---|---|---|
 | [MiyaNoSuzu](suzu/) | Agent，负责采集和上报设备快照 | Rust 2024、Cargo |
-| [MiyaNoKagami](kagami/README.md) | Board，负责接收快照和展示状态 | SvelteKit、TypeScript、Cloudflare Workers、D1、Cache API |
+| [MiyaNoKagami](kagami/README.md) | Board，负责接收快照和展示状态 | SvelteKit、TypeScript、Cloudflare Workers、Durable Objects、D1、Cache API |
 
 双方按 [miyano 通信协议 v1（草案）](protocol/README.md) 交互。
 
@@ -57,7 +57,7 @@ cargo run --manifest-path suzu/Cargo.toml -- --sample-debug --config suzu/docs/c
 
 [HTTP API v1](kagami/docs/api.md) 已支持单管理员登录、刷新、身份查询和注销。[单机管理 API](kagami/docs/device-admin-api.md) 支持登记机器、读取和修改管理参数、轮换 PSK 及永久删除。认证、管理和查询路径统一使用 `/api/v1/`。例如 `GET /api/v1/devices?all=true` 默认只列公开设备，传有效管理员 Access JWT 可列出全部设备。按[管理员配置说明](kagami/README.md#管理员认证-api)设置三个独立 Secret。升级前将占用 `/api` 或其子路径的探针入口迁出，并同步 Agent。
 
-使用 Node.js 24 或 26 和 pnpm 12。首次安装后启动支持热更新的开发服务器。设备主表和分钟历史已合入[初始建表](kagami/migrations/0001_board.sql)，已有旧开发库需先按[本地重建说明](kagami/docs/database.md#82-分类配置与本地重建)处理。
+使用 Node.js 24 或 26 和 pnpm 12。首次安装后启动支持热更新的开发服务器。设备主表和分钟历史已合入[初始建表](kagami/migrations/0001_board.sql)，已有该版五表的数据库可直接追加[巡查迁移](kagami/migrations/0002_inspection.sql)。升级时先迁移目标 D1，再切换带有 DO 绑定和 Cron 的 Worker。更早的开发库见[本地重建说明](kagami/docs/database.md#82-分类配置与本地重建)。
 
 ```sh
 cd kagami

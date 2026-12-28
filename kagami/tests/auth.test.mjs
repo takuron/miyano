@@ -17,7 +17,7 @@ function phc(i = 10000, length = 32, salt = Buffer.alloc(16), params = 'i=' + i 
 }
 let proxy, db, env;
 before(async () => {
-	proxy = await getPlatformProxy({ persist: false, remoteBindings: false });
+	proxy = await getPlatformProxy({ configPath: 'wrangler.storage.jsonc', persist: false, remoteBindings: false });
 	db = proxy.env.DB;
 	await migrate(db);
 });

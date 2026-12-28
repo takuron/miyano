@@ -6,7 +6,7 @@
 
 [单机管理 API v1](device-admin-api.md)提供带初始配置的设备登记、单机管理参数读取与修改、密钥轮换和删除操作。管理员查看私有机器的监控数据仍使用带 Access JWT 的查询 API。
 
-[周期任务健康度 API](inspection.md#4-周期任务健康度-api) 为设计稿。拟新增 `GET /api/v1/admin/scheduler/health`，仅管理员 Access JWT 可读。当前未注册此路由。
+[周期任务健康度 API](inspection.md#4-周期任务健康度-api) 提供 `GET /api/v1/admin/scheduler/health` 和请求专属的 `schedulerHealth()`。仅管理员 Access JWT 可读，返回调度计划、积压、预算及近期内存统计。
 
 ## 1. 路由与权限
 

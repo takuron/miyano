@@ -19,7 +19,7 @@ let proxy, db;
 
 before(async () => {
 	// 使用临时 D1，禁止复用开发数据库。
-	proxy = await getPlatformProxy({ persist: false, remoteBindings: false });
+	proxy = await getPlatformProxy({ configPath: 'wrangler.storage.jsonc', persist: false, remoteBindings: false });
 	db = proxy.env.DB;
 	await migrate(db);
 });

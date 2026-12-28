@@ -1,8 +1,8 @@
 # MiyaNoKagami 后端周期接收、HTTP 请求与分析轮换
 
-面向个人自部署、每台设备通常 300 秒上报一次的场景。首版沿用一个 SvelteKit Worker 和一个 D1 数据库。范围限于 Agent 周期上报接收、Board 定时 HTTP 请求、数据分析与轮换。HTTP 请求暂按 Board 主动拉取预先配置的外部数据设计，具体来源和格式待定。Cache API 缓存加密凭证、解禁时间和全局设置。Worker 可提前拒绝超额报告，只有 D1 可以批准提交。现有接收路径不依赖调度器。后续[定时巡查](inspection.md)使用单个 Durable Object（DO）和 Alarm，通知队列预留。
+面向个人自部署、每台设备通常 300 秒上报一次的场景。首版沿用一个 SvelteKit Worker 和一个 D1 数据库。范围限于 Agent 周期上报接收、Board 定时 HTTP 请求、数据分析与轮换。HTTP 请求暂按 Board 主动拉取预先配置的外部数据设计，具体来源和格式待定。Cache API 缓存加密凭证、解禁时间和全局设置。Worker 可提前拒绝超额报告，只有 D1 可以批准提交。现有接收路径不依赖调度器。[定时巡查](inspection.md)使用单个 Durable Object（DO）和 Alarm，通知队列预留。
 
-**当前进度。** 已实现 [D1 五表建库](../migrations/)、业务字段转换、按设备裁决、流量累计和历史槽位写入。入口为服务端 [commitReport](../src/lib/server/storage/reports.ts)，调用边界见[开发说明](../README.md)。第 2 节已实现 WSS 和 HTTPS POST 接入、验签、签名 ACK 和[本地联调](../README.md#本地上报调试)。定时对外请求和独立分析任务仍属计划，已提供[数据查询 API](query-api.md)。
+**当前进度。** 已实现 [D1 六表建库](../migrations/)、业务字段转换、按设备裁决、流量累计和历史槽位写入。入口为服务端 [commitReport](../src/lib/server/storage/reports.ts)，调用边界见[开发说明](../README.md)。第 2 节已实现 WSS 和 HTTPS POST 接入、验签、签名 ACK 和[本地联调](../README.md#本地上报调试)。定时对外请求和独立分析任务仍属计划，已提供[数据查询 API](query-api.md)。
 
 协议依据为 [v1 总览](https://github.com/takuron/miyano/blob/main/protocol/README.md)、[传输规范](https://github.com/takuron/miyano/blob/main/protocol/transport.md) 第 5～9 节、[Report 封装](https://github.com/takuron/miyano/blob/main/protocol/report.md) 和[字段规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md)。下文的表名、保留期、调度周期和部署步骤均为 Board 设计选择，不改变 v1 报文。
 
@@ -16,8 +16,8 @@ HTTPS POST → 限长读取原始请求体 ──┴→ 验签 → 严格解析 
                                                         ↓
                                                签名 ACK 或错误
 
-4 小时 Cron → 检查调度 DO 并提醒完整声明校验（计划）
-DO Alarm → 按预算分派 → 设备巡查模块 → D1 状态检查与批量补点（计划）
+4 小时 Cron → 检查调度 DO 并提醒完整声明校验
+DO Alarm → 按预算分派 → 设备巡查模块 → D1 状态检查与批量补点
                      → HTTP 模块 → 请求与校验 → D1 独立观测点（预留）
                      → 分析模块 → 重算已结束的窗口 → 提交汇总与分批清理（预留）
 ```
@@ -29,7 +29,7 @@ DO Alarm → 按预算分派 → 设备巡查模块 → D1 状态检查与批量
 | `src/lib/server/fields/` | 后续按需扩展字段定义与展示权限 |
 | `src/lib/server/ingest/` | 已实现字段目录、值校验、容量计算、流量去重和候选快照生成 |
 | `src/lib/server/storage/`、`migrations/` | 已实现设备和凭证管理、全局设置、D1 原子配额判定、条件写入与历史槽位轮换 |
-| `src/lib/server/jobs/` | 计划中的 DO 调度器和代码注册的任务模块，见[定时巡查](inspection.md) |
+| `src/lib/server/inspection/` | DO 调度器和代码注册的任务模块，见[定时巡查](inspection.md) |
 | `src/lib/server/analysis/` | 时间分桶、缺口标记、聚合、清理 |
 
 构建与运行只依赖 `kagami/`。在仓库维护阶段将支持的字段定义和测试向量同步到面板内，记录来源修订号，仓库级检查对照协议。部署按钮复制子目录后仍能独立测试和构建。字段总表修订 9 排除 16 个只供读取的趋势 ID 后，余下的 612 个 ID 中，计划项为 71 个 Agent 字段、1 个 Board 观测项和 2 个 Board 本地统计项。按实际支持的键解释，不能用计划清单限制通用封装。
@@ -76,11 +76,12 @@ DO Alarm → 按预算分派 → 设备巡查模块 → D1 状态检查与批量
 
 ## 3. D1 监控数据
 
-五张核心表的字段、类型、键、建表 SQL 和轮换规则以 [D1 数据库字段规范](database.md) 为准。
+六张核心表的字段、类型、键、建表 SQL 和轮换规则以 [D1 数据库字段规范](database.md) 为准。
 
 - `probe_devices` 以 `device_uuid` 登记设备，保存启停、展示资料、权限与巡查周期。登记时原子创建主行、空快照和凭证。注销时级联删除快照、历史及凭证。
 - `probe_latest` 每台已登记设备一行，维护接收配额、当前快照、接入观测和流量进度。上报只替换 Agent 提供的当前数据，不能覆盖 Board 独立观测。
 - `probe_history` 逐份保存窗口内的 stored 报告，按 `reported_at` 所在的 UTC 分钟定位，按 `(device_uuid, slot)` 循环使用每台设备的 43,200 个槽位。无指标时也可保留状态。
+- `probe_inspections` 按设备与接收时刻保存异常区间和补点进度。恢复收报时随快照冻结旧区间截止时间，定时任务按批补写已确认的状态。
 - `board_settings` 按类别与键保存配置和状态，与设备生命周期独立。
 - `probe_credentials` 按设备 UUID 保存加密凭证，启停设备只更新设备主行，轮换凭证更新凭证版本，让并发提交能核对验签时的有效凭证。禁止向日志或缓存暴露明文密钥、认证头和完整入口。
 
@@ -163,7 +164,7 @@ CREATE TABLE dirty_hours (
 
 **设备流量。** Kagami 为上传和下载各维护一个累计字节数。按方向去重累计。按方案 A，每份历史快照只保存本次可统计方向的累计及连续段标记。未提供或无法确定增量时保留内部累计，省略该方向的快照与历史累计键，不事后补写。仅在两个端点都有值且连续段一致时相减，端点缺项则该方向不可用。原始区间值、累计值和速率分别处理。字段映射、去重示例和缺口判定见[数据库规范第 3.4、5.3 节](database.md)。
 
-**其他设备指标。** 内存、磁盘和 Swap 按容量规则区分未提供、不可用和零值。历史按 UTC 分钟分段，保留当前及之前 43,199 段。设备自行决定起报时刻与周期，当前未上报的分钟不补点。未来[状态补点](inspection.md)只写状态，不填造资源指标。过期行随同槽新报告覆盖，当前没有每日清理。
+**其他设备指标。** 内存、磁盘和 Swap 按容量规则区分未提供、不可用和零值。历史按 UTC 分钟分段，保留当前及之前 43,199 段。设备自行决定起报时刻与周期，未上报的分钟可留空。[状态补点](inspection.md)只写状态，不填造资源指标。过期行随同槽新报告覆盖，当前没有每日清理。
 
 **独立 HTTP 数据源。** 如启用第 5 节的拉取方案，按 `observed_at` 标记待处理的 UTC 小时。领取任务后读取 `dirty_hours.revision` 和该小时的观测点，按来源及单位分别计算有效样本数、最小值、最大值和总和。用版本条件约束整小时覆盖及待处理记录删除。并发新增时保留待处理标记，重算不得重复累加。建议明细保留 7 天、小时汇总保留 90 天，按来源分批清理已完成的窗口。
 
@@ -177,4 +178,4 @@ CREATE TABLE dirty_hours (
 | 2. 定时巡查 | 按[巡查验收](inspection.md#6-预算测量与验收)验证动态 Alarm、保底 Cron、声明同步、健康度与补点。HTTP 模块启用后用模拟来源验证同槽位重复触发、超时、重定向、超限、退避、旧任务迟到、无配置零请求。 |
 | 3. 分析轮换 | 固定 UTC 时钟，验证分钟分段、槽位复用、方案 A 的端点缺项和实测零值、重叠流量区间、重复执行、计算中插入新点、崩溃恢复、过期清理与多来源公平性。测算实际读写行数。 |
 
-实现时在 `kagami/` 同步绑定类型和配置，使用本地 D1 应用迁移。执行 `pnpm check`、`pnpm build`、`pnpm run deploy:check`，在 `pnpm preview` 验证收包与定时任务，再单独检出面板目录验证构建。现阶段通过 `pnpm test` 验证协议向量、缓存和 D1 写入，通过 `pnpm debug:check` 验证本机 TLS 下的 WSS、POST、跨通道重传、并发去重和限流，尚未启用 Cron 或访问外部数据源。
+实现时在 `kagami/` 同步绑定类型和配置，使用本地 D1 应用迁移。执行 `pnpm check`、`pnpm build`、`pnpm run deploy:check`，在 `pnpm preview` 验证收包与定时任务，再单独检出面板目录验证构建。现阶段通过 `pnpm test` 验证协议向量、缓存和 D1 写入，通过 `pnpm debug:check` 验证本机 TLS 下的 WSS、POST、跨通道重传、并发去重和限流，在隔离的本地 Worker 中使用 `pnpm preview --test-scheduled` 测试 Cron。HTTP 探测仍未启用。

@@ -127,7 +127,7 @@ async function checkChannels(first) {
 	}
 }
 
-const proxy = await getPlatformProxy({ persist: { path: '.local-debug/state/v3' }, remoteBindings: false });
+const proxy = await getPlatformProxy({ configPath: 'wrangler.storage.jsonc', persist: { path: '.local-debug/state/v3' }, remoteBindings: false });
 const { DB, PSK_MASTER_KEY_V1 } = proxy.env;
 const master = { version: 1, bytes: Buffer.from(PSK_MASTER_KEY_V1, 'base64') };
 try {

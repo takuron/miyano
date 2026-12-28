@@ -8,10 +8,12 @@
 
 | 列 | D1 类型与默认值 | 含义 |
 |---|---|---|
-| `device_uuid` | TEXT 主键，必填 | 登记时确定的规范小写 UUID，快照、历史、凭证均以它为外键，删除时级联 |
+| `device_uuid` | TEXT 主键，必填 | 登记时确定的规范小写 UUID，快照、历史、巡查区间和凭证均以它为外键，删除时级联 |
 | `enabled` | INTEGER，默认 1 | 1 接收上报，0 停止接收，独立于可见性 |
 | `expected_report_interval_s` | INTEGER，默认 300 | 期望汇报周期，单位秒，至少 60 |
 | `offline_after_periods` | INTEGER，默认 3 | 离线周期数，至少 3，见[巡查规则](query-api.md#展示状态与巡查) |
+| `inspection_from_ms` | INTEGER，默认 0 | 内部补点起点，UTC 毫秒，不进入管理表单 |
+| `history_revision` | INTEGER，默认 0 | 内部历史缓存修订号，独立于配置版本 |
 | `name` | TEXT，可空 | 私有时可暂不命名，公开和非列表公开均要求非空名称 |
 | `description`、`group_name` | 各为 TEXT，可空 | 简介、分组 |
 | `region`、`location`、`provider` | 各为 TEXT，可空 | 地区代码、位置、服务商 |
@@ -58,9 +60,9 @@
 | `cpu.used_pct` | `cpu.used_pct.trend` | `cpu` 中的 `c` |
 | `load.avg` | `load.avg.trend` | `cpu` 中的 `l`，仅 1 分钟分量 |
 | `net.rx_total_bytes` | `net.rx_total_bytes.trend` | `net` 中的 `d`，区间差分也检查该权限 |
-| `status` | `status.trend` | 当前为历史行的设备声明状态，缺报不推断离线。[状态补点](inspection.md)尚未启用 |
+| `status` | `status.trend` | Board 认定的历史状态，包含[缺报补点](inspection.md)。没有记录时留空 |
 
-按[历史表映射](database.md#52-默认历史指标)读取 13 条可选曲线、2 条累计流量及单独保存的声明状态。三种延迟仍从 `latency` 读取。趋势 ID 不写入快照、历史 JSON 或 `probe.history_fields`。后者继续使用原始 ID 控制留存。权限变更适用于已有记录，未留存的点保持缺失。按字段过滤后再计算可公开的曲线和统计，不返回未授权序列的时间点、内部连续段标记或原始历史行。
+按[历史表映射](database.md#52-默认历史指标)读取 13 条可选曲线、2 条累计流量及单独保存的历史状态。三种延迟仍从 `latency` 读取。趋势 ID 不写入快照、历史 JSON 或 `probe.history_fields`。后者继续使用原始 ID 控制留存。权限变更适用于已有记录，未留存的点保持缺失。按字段过滤后再计算可公开的曲线和统计，不返回未授权序列的时间点、内部连续段标记或原始历史行。
 
 ## 配置示例
 
