@@ -4,7 +4,7 @@
 
 ## 1. 设备主表 `probe_devices`
 
-每台已登记机器一行。登记时默认私有且启用接收，公开前填写展示名称，不自动使用主机名。隐藏设备不修改 `enabled`。上报和重传均不改写主表。
+每台已登记机器一行。数据库默认私有且启用接收。[单机管理 API](device-admin-api.md) 登记时要求明确提交名称、接收开关和可见性，不自动使用主机名。隐藏设备不修改 `enabled`。上报和重传均不改写主表。
 
 | 列 | D1 类型与默认值 | 含义 |
 |---|---|---|
@@ -64,7 +64,7 @@
 
 ## 配置示例
 
-仅在受信任的后端代码中调用[存储方法](../src/lib/server/storage/index.ts)。页面仍须经请求专属 API 客户端，当前未开放 HTTP 写接口。以下示例中的 `uuid` 和 `revision` 分别取自已登记设备的 UUID 和主表版本。
+仅在受信任的后端代码中调用[存储方法](../src/lib/server/storage/index.ts)。页面仍须经请求专属 API 客户端，单机配置可通过[管理接口](device-admin-api.md)写入，全局配置尚未开放 HTTP 写接口。以下示例中的 `uuid` 和 `revision` 分别取自已登记设备的 UUID 和主表版本。
 
 ```ts
 import { readCategoryFresh, saveDisplayPolicy, saveDeviceDisplay } from './src/lib/server/storage/index.ts';

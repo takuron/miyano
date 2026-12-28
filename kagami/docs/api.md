@@ -4,6 +4,8 @@
 
 认证与查询统一使用 `/api/v1/*`，不提供无版本别名。[数据查询 API](query-api.md)支持机器列表、详情、可查询字段、最近历史、趋势及状态点图。六个 GET 接口均可选传管理员 Access JWT。缺省按公开权限查询，验证成功后按请求范围返回管理员数据，验证失败时返回错误。已有认证接口的凭证要求保持不变。
 
+[单机管理 API v1](device-admin-api.md)提供带初始配置的设备登记、单机管理参数读取与修改、密钥轮换和删除操作。管理员查看私有机器的监控数据仍使用带 Access JWT 的查询 API。
+
 ## 1. 路由与权限
 
 - 保留 `/api` 和 `/api/*`，禁止与探针父路径重叠。升级前检查现有 `PROBE_PATH`，发生冲突时先迁移该入口并同步 Agent。让 [Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/binding/#run_worker_first) 对保留路径优先执行 Worker。
@@ -27,7 +29,7 @@
 4. **页面只处理展示。** Hook 可通过 me 处理导航，不能以布局检查代替每次 API 鉴权。[SvelteKit 的加载规则](https://svelte.dev/docs/kit/load#Implications-for-authentication)允许布局和页面并行，布局也可能不重新执行。API 的 401 保持 JSON，只有页面层决定跳转。GET、SSR 加载和预加载不得隐式刷新 JWT。恢复登录使用显式 POST refresh，成功后重新加载页面。
 5. **保护渲染结果。** 只允许序列化 API 已授权的展示字段。HTML、页面加载数据和水合数据均不得包含令牌、原始请求、绑定、内部客户端或存储行。管理页面及其数据响应设置 `Cache-Control: private, no-store`，禁止预渲染和公共缓存。公开页面即使收到管理员 Cookie 也不得混入私有字段。
 
-**当前接入。** Worker 向适配器只传入 ASSETS 和请求专属的 `platform.env.api`。其 `me()`、`login()`、`refresh()` 和 `logout()` 直接复用原请求的方法、头和请求体，返回与 HTTP 相同的 Response。POST 仅能在原始 JSON 提交中调用一次，调用前不要消费请求体。设备查询使用同一客户端的 `devices(params)`、`device(uuid, params)`、`fields(uuid)`、`history(uuid, params)`、`trends(uuid, params)` 和 `statusDots(uuid, params)`。参数名与 HTTP 查询串一致。仅 `/admin` 和 `/admin/` 下的页面保留原请求凭证，其他页面的查询去除 Cookie 和 Authorization。路径不能代替鉴权。Vite 页面开发模式不提供此客户端。首页已移除绑定自检，后端由[隔离测试](../tests/auth.test.mjs)验证。
+**当前接入。** Worker 向适配器只传入 ASSETS 和请求专属的 `platform.env.api`。其 `me()`、`login()`、`refresh()` 和 `logout()` 直接复用原请求的方法、头和请求体，返回与 HTTP 相同的 Response。POST 仅能在原始 JSON 提交中调用一次，调用前不要消费请求体。设备查询使用同一客户端的 `devices(params)`、`device(uuid, params)`、`fields(uuid)`、`history(uuid, params)`、`trends(uuid, params)` 和 `statusDots(uuid, params)`。参数名与 HTTP 查询串一致。[单机管理客户端](device-admin-api.md#请求边界)提供独立的配置读取和写操作。设备接口仅在 `/admin` 和 `/admin/` 下的页面保留原请求凭证，其他页面的查询去除 Cookie 和 Authorization。路径不能代替鉴权。Vite 页面开发模式不提供此客户端。首页已移除绑定自检，后端由[隔离测试](../tests/auth.test.mjs)验证。
 
 **验收。** 对同一接口分别通过 HTTP 和内部函数提交匿名、有效、过期、已撤销、跨源及非法参数请求，对照相同缓存状态下的结果、错误码、可见字段与副作用。覆盖直接访问子页面、并行加载、预加载及不同请求间身份隔离。检查依赖边界和适配器传参，构造无后端绑定的页面环境验证渲染。移除 SSR 后 HTTP API 测试仍须独立通过。
 

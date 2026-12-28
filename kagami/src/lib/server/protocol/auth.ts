@@ -1,14 +1,8 @@
 import { edgeCache } from '../storage/edge-cache.ts';
 import type { ExecutionContext } from '@cloudflare/workers-types';
-import { readEnvelope, openCredential, type SealedCredential } from '../storage/devices.ts';
+import { masterKey, readEnvelope, openCredential, type SealedCredential } from '../storage/devices.ts';
 import { categoryCache } from '../storage/settings.ts';
 import { Rejected, type handshake } from './packet.ts';
-
-function masterKey(env: App.WorkerEnv, version: number) {
-	const key = env.PSK_MASTER_KEY_V1;
-	if (version !== 1 || !key || !/^[A-Za-z0-9+/]{43}=$/.test(key)) throw new Error('主密钥不可用');
-	return Uint8Array.from(atob(key), c => c.charCodeAt(0));
-}
 
 /** 验签时按 UUID 复用加密凭证。缓存失效、解封失败或签名不匹配时重查 D1。 */
 export async function authenticate(

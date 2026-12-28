@@ -1,6 +1,7 @@
 import type * as CF from '@cloudflare/workers-types';
 import { authenticateRequest } from './auth.ts';
 import { matchQuery, query } from './query.ts';
+import { manageDevice, matchAdminDevice } from './device-admin.ts';
 import { ApiError } from './errors.ts';
 
 declare const Response: typeof CF.Response;
@@ -8,6 +9,7 @@ declare const Request: typeof CF.Request;
 const version = '/api/v1/';
 const prefix = version + 'auth/';
 const devices = version + 'devices';
+const adminDevices = version + 'admin/devices';
 const routes = new Map([['login', 'POST'], ['refresh', 'POST'], ['me', 'GET'], ['logout', 'POST']]);
 
 async function readBody(request: CF.Request) {
@@ -62,21 +64,26 @@ async function readBody(request: CF.Request) {
 
 async function dispatch(request: CF.Request, env: App.WorkerEnv, path: string) {
 	const devicePath = path === devices || path.startsWith(devices + '/');
-	const cache = devicePath ? 'private, no-store' : 'no-store';
+	const adminPath = path === adminDevices || path.startsWith(adminDevices + '/');
+	const cache = devicePath || adminPath ? 'private, no-store' : 'no-store';
 	try {
 		const url = new URL(request.url);
 		const action = path.slice(prefix.length);
 		const route = devicePath ? matchQuery(path.slice(devices.length)) : null;
-		const method = route ? 'GET' : path.startsWith(prefix) && routes.get(action);
+		const management = adminPath ? matchAdminDevice(path.slice(adminDevices.length)) : null;
+		const method = management?.method ?? (route ? 'GET' : path.startsWith(prefix) && routes.get(action));
 		if (!method) throw new ApiError(404, 'NOT_FOUND');
 		if (method !== request.method) throw new ApiError(405, 'METHOD_NOT_ALLOWED', { Allow: method });
 		if (url.protocol !== 'https:' || (!route && request.url.includes('?')) || request.url.includes('#') ||
 			request.url.includes('\\') || url.username || url.password || request.headers.has('Upgrade')) {
 			throw new ApiError(400, 'INVALID_REQUEST');
 		}
+		if (request.bodyUsed) throw new ApiError(400, 'INVALID_REQUEST');
 		const body = await readBody(request);
-		if (!route) return await authenticateRequest(request, env, action, body);
-		const data = await query(request, env, route, url.searchParams);
+		let data;
+		if (management) data = await manageDevice(request, env, management, body);
+		else if (route) data = await query(request, env, route, url.searchParams);
+		else return await authenticateRequest(request, env, action, body);
 		return Response.json({ ok: true, data }, { headers: { 'Cache-Control': cache } });
 	} catch (error) {
 		const e = error instanceof ApiError ? error : new ApiError(500, 'INTERNAL_ERROR');
@@ -97,13 +104,16 @@ export function apiRequest(request: CF.Request, env: App.WorkerEnv) {
 type Selector = { fields?: string; category?: string };
 type WindowParams = { range: '24h' | '1d' | '7d' | '30d'; points: number; end?: number };
 
-function queryClient(request: CF.Request, env: App.WorkerEnv) {
+function deviceClient(request: CF.Request, env: App.WorkerEnv) {
 	const page = new URL(request.url);
 	const management = page.pathname === '/admin' || page.pathname.startsWith('/admin/');
-	function get(uuid: string | null, suffix: string, params: object) {
-		const url = new URL(devices, page);
+	function segment(uuid: string | null) {
+		return typeof uuid === 'string' && /^[0-9a-f-]+$/.test(uuid) ? uuid : 'invalid';
+	}
+	function get(uuid: string | null, suffix: string, params: object, base = devices) {
+		const url = new URL(base, page);
 		// 不允许参数改变路由层级，格式错误由 HTTP 和内部客户端的同一校验处理。
-		if (uuid !== null) url.pathname += '/' + (/^[0-9a-f-]+$/.test(uuid) ? uuid : 'invalid') + suffix;
+		if (uuid !== null || base === adminDevices) url.pathname += '/' + segment(uuid) + suffix;
 		for (const [key, value] of Object.entries(params)) {
 			if (value !== undefined) url.searchParams.append(key, String(value));
 		}
@@ -118,7 +128,16 @@ function queryClient(request: CF.Request, env: App.WorkerEnv) {
 		}
 		return dispatch(child, env, url.pathname);
 	}
+	// 管理写操作只转交原始请求。公开页面不允许借用随请求携带的管理员凭证。
+	function write(tail: string) {
+		return dispatch(request, env, management ? adminDevices + tail : '/api');
+	}
 	return {
+		registerDevice: () => write(''),
+		deviceConfig: (uuid: string) => get(uuid, '', {}, adminDevices),
+		updateDevice: (uuid: string) => write('/' + segment(uuid) + '/update'),
+		rotateDevicePsk: (uuid: string) => write('/' + segment(uuid) + '/rotate-psk'),
+		deleteDevice: (uuid: string) => write('/' + segment(uuid) + '/delete'),
 		devices: (params: { all?: boolean; page?: number; page_size?: number; style?: number } = {}) =>
 			get(null, '', params),
 		device: (uuid: string, params: Selector = {}) => get(uuid, '', params),
@@ -132,7 +151,7 @@ function queryClient(request: CF.Request, env: App.WorkerEnv) {
 /** 绑定原始请求，不允许页面覆盖方法、来源、凭证或请求体。POST 只在对应的页面提交中调用。 */
 export function apiClient(request: CF.Request, env: App.WorkerEnv) {
 	return Object.freeze({
-		...queryClient(request, env),
+		...deviceClient(request, env),
 		login: () => dispatch(request, env, prefix + 'login'),
 		me: () => dispatch(request, env, prefix + 'me'),
 		refresh: () => dispatch(request, env, prefix + 'refresh'),
@@ -140,5 +159,5 @@ export function apiClient(request: CF.Request, env: App.WorkerEnv) {
 	});
 }
 
-/** 仅供本次渲染使用的认证与设备查询客户端。 */
+/** 仅供本次渲染使用的认证、设备查询与管理客户端。 */
 export type ApiClient = ReturnType<typeof apiClient>;

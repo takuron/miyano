@@ -6,7 +6,7 @@ MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。S
 
 ## 查询设备
 
-认证和查询只使用 HTTPS 下的 `/api/v1/*` 路径。没有管理员凭证时可读取允许公开的内容。传入有效管理员 Access Cookie 或 Bearer 后按请求字段返回完整结果，无效凭证返回错误。新设备默认私有，因此空列表也可能是正常结果。使用 [展示配置的服务端方法](docs/display.md#配置示例)设置公开范围，无需新建表。
+认证和查询只使用 HTTPS 下的 `/api/v1/*` 路径。没有管理员凭证时可读取允许公开的内容。传入有效管理员 Access Cookie 或 Bearer 后按请求字段返回完整结果，无效凭证返回错误。私有及非列表公开设备不会出现在访客列表中。管理员可通过[单机管理 API](docs/device-admin-api.md)设置公开范围。
 
 ```sh
 curl 'https://board.example/api/v1/devices?page=1&page_size=20&style=0'
@@ -39,6 +39,16 @@ openssl rand -base64 32
 
 本地只用测试凭证，写入被忽略的 `.dev.vars`，PHC 用单引号包裹以保留美元符号。执行 `pnpm db:migrate` 和 `pnpm preview --local-protocol https`，或使用下方隔离的 TLS 调试环境。按[请求示例](docs/api.md#21-登录)向 `POST /api/v1/auth/login` 提交 JSON。同源浏览器使用默认 Cookie 模式，独立客户端可指定 `"mode":"bearer"`。调用 `GET /api/v1/auth/me` 验证身份。仅勾选免登录时可用 `POST /api/v1/auth/refresh` 轮换凭证，退出时调用 `POST /api/v1/auth/logout`。Cookie 模式的两个 POST 都发送 `{}` 和同源 Origin。
 
+## 单机管理 API
+
+先按上节登录，所有[单机管理请求](docs/device-admin-api.md)均须有效的管理员 Access JWT。登记和轮换还需配置 `PSK_MASTER_KEY_V1`。现有五表数据库无需新增迁移，原设备和探针协议保持兼容。
+
+1. 向 `POST /api/v1/admin/devices` 提交[初始配置](docs/device-admin-api.md#21-登记机器)。必填 UUID、PSK、名称、是否接收和可见性。各 Board 使用相同设备 UUID 和独立 PSK。凭证只写不读。
+2. 用 `GET /api/v1/admin/devices/{uuid}` 读取配置。查看私有机器的监控数据时，用相同凭证请求 `GET /api/v1/devices/{uuid}`。
+3. 向该管理路径下的 `/update`、`/rotate-psk` 或 `/delete` 发送 POST，携带最新的 `revision` 和 `credential_tag`。遇到版本冲突先重读，避免覆盖另一客户端的修改。
+
+停收保留现有数据及公开范围。需要同时隐藏时提交 `enabled=false` 和 `visibility=0`。删除需额外确认 UUID，会永久清除凭证、快照和历史。管理页面尚未实现。
+
 ## 本地开发
 
 以下命令在 `package.json` 所在目录运行。使用 Node.js 24 或 26 和 pnpm 12，首次安装执行 `pnpm install --frozen-lockfile`。
@@ -46,7 +56,7 @@ openssl rand -base64 32
 | 命令 | 用途 |
 |---|---|
 | `pnpm db:migrate` | 向本地 DB 应用待执行的 [D1 迁移](migrations/)，新建开发库时先运行一次 |
-| `pnpm test` | 复算[协议向量](tests/protocol.test.mjs)，使用 Wrangler 的临时 D1 运行[存储测试](tests/storage.test.mjs)和[跨通道测试](tests/http.test.mjs)，不读取开发库或远程绑定 |
+| `pnpm test` | 复算[协议向量](tests/protocol.test.mjs)，使用 Wrangler 的临时 D1 运行[单机管理测试](tests/device-admin.test.mjs)、[存储测试](tests/storage.test.mjs)和[跨通道测试](tests/http.test.mjs)，不读取开发库或远程绑定 |
 | `pnpm dev` | Vite 热更新，默认地址为 http://localhost:5173 。仅提供页面预览 |
 | `pnpm check` | 检查 TypeScript 和 Svelte 组件 |
 | `pnpm build` | 通过 Cloudflare 适配器生成 Worker 入口和静态文件 |
@@ -82,7 +92,7 @@ pnpm debug:serve
 
 ## 设备主表与巡查周期
 
-`probe_devices` 保存设备登记信息、是否接收上报、展示资料、权限和巡查设置。登记时同步创建空快照和凭证。新设备默认启用接收、私有展示、继承全局策略。公开前须设置展示名称。禁用保留数据，注销主行会级联清除快照、历史和凭证。公开过滤已启用，管理界面尚未实现。
+`probe_devices` 保存设备登记信息、是否接收上报、展示资料、权限和巡查设置。登记时同步创建空快照和凭证。内部登记工具默认启用接收、私有展示、继承全局策略，管理 API 在登记时显式指定接收和可见性。公开前须设置展示名称。禁用保留数据，注销主行会级联清除快照、历史和凭证。公开过滤已启用，管理界面尚未实现。
 
 [初始建表](migrations/0001_board.sql)已为每台机器增加期望汇报秒数 `expected_report_interval_s`（默认 300）和离线周期数 `offline_after_periods`（默认 3）。按[查询时的状态计算规则](docs/query-api.md#展示状态与巡查)，满两个周期降级，满指定总周期数离线。自动巡查尚未启用。已有旧开发库按[本地重建步骤](docs/database.md#82-分类配置与本地重建)清理本地 D1 后执行 `pnpm db:migrate`，隔离调试库执行 `pnpm debug:seed`。新建库直接应用现有迁移即可。
 
