@@ -58,7 +58,7 @@
 | `cpu.used_pct` | `cpu.used_pct.trend` | `cpu` 中的 `c` |
 | `load.avg` | `load.avg.trend` | `cpu` 中的 `l`，仅 1 分钟分量 |
 | `net.rx_total_bytes` | `net.rx_total_bytes.trend` | `net` 中的 `d`，区间差分也检查该权限 |
-| `status` | `status.trend` | 历史行的设备声明状态，缺报不推断离线 |
+| `status` | `status.trend` | 当前为历史行的设备声明状态，缺报不推断离线。[状态补点](inspection.md)尚未启用 |
 
 按[历史表映射](database.md#52-默认历史指标)读取 13 条可选曲线、2 条累计流量及单独保存的声明状态。三种延迟仍从 `latency` 读取。趋势 ID 不写入快照、历史 JSON 或 `probe.history_fields`。后者继续使用原始 ID 控制留存。权限变更适用于已有记录，未留存的点保持缺失。按字段过滤后再计算可公开的曲线和统计，不返回未授权序列的时间点、内部连续段标记或原始历史行。
 

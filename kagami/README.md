@@ -94,7 +94,7 @@ pnpm debug:serve
 
 `probe_devices` 保存设备登记信息、是否接收上报、展示资料、权限和巡查设置。登记时同步创建空快照和凭证。内部登记工具默认启用接收、私有展示、继承全局策略，管理 API 在登记时显式指定接收和可见性。公开前须设置展示名称。禁用保留数据，注销主行会级联清除快照、历史和凭证。公开过滤已启用，管理界面尚未实现。
 
-[初始建表](migrations/0001_board.sql)已为每台机器增加期望汇报秒数 `expected_report_interval_s`（默认 300）和离线周期数 `offline_after_periods`（默认 3）。按[查询时的状态计算规则](docs/query-api.md#展示状态与巡查)，满两个周期降级，满指定总周期数离线。自动巡查尚未启用。已有旧开发库按[本地重建步骤](docs/database.md#82-分类配置与本地重建)清理本地 D1 后执行 `pnpm db:migrate`，隔离调试库执行 `pnpm debug:seed`。新建库直接应用现有迁移即可。
+[初始建表](migrations/0001_board.sql)已为每台机器增加期望汇报秒数 `expected_report_interval_s`（默认 300）和离线周期数 `offline_after_periods`（默认 3）。按[查询时的状态计算规则](docs/query-api.md#展示状态与巡查)，满两个周期降级，满指定总周期数离线。自动巡查尚未启用。[定时巡查设计](docs/inspection.md)规划由 Durable Object 按最近期限自动唤醒，基础时间格默认 60 秒，每 4 小时由 Cron 检查调度器并提醒完整校验。设备检查和状态补点合为一个固定成本任务。按[补点规则](docs/inspection.md#补点规则方案-a)，从第一次缺报起逐期补写，每点等待一个完整周期，始终留出最近一期，恢复后不追补该期。巡查与[管理员健康度接口](docs/inspection.md#4-周期任务健康度-api)均待实现，现有部署无需新增绑定。已有旧开发库按[本地重建步骤](docs/database.md#82-分类配置与本地重建)清理本地 D1 后执行 `pnpm db:migrate`，隔离调试库执行 `pnpm debug:seed`。新建库直接应用现有迁移即可。
 
 ## 分钟历史
 

@@ -6,6 +6,8 @@
 
 [单机管理 API v1](device-admin-api.md)提供带初始配置的设备登记、单机管理参数读取与修改、密钥轮换和删除操作。管理员查看私有机器的监控数据仍使用带 Access JWT 的查询 API。
 
+[周期任务健康度 API](inspection.md#4-周期任务健康度-api) 为设计稿。拟新增 `GET /api/v1/admin/scheduler/health`，仅管理员 Access JWT 可读。当前未注册此路由。
+
 ## 1. 路由与权限
 
 - 保留 `/api` 和 `/api/*`，禁止与探针父路径重叠。升级前检查现有 `PROBE_PATH`，发生冲突时先迁移该入口并同步 Agent。让 [Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/binding/#run_worker_first) 对保留路径优先执行 Worker。
