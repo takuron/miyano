@@ -73,3 +73,4 @@
 [2026-12-29T19:24:19+08:00] 整理项目文档分类：将 Kagami 全部 API 契约迁入 kagami/docs/api、后端规范迁入 kagami/docs/backend，拆分调度健康度 API 并新增文档索引与实现状态表；统一 Suzu 与协议的已实现/未实现描述并同步根文档、AGENTS 和协议链接。Markdown 本地链接、锚点及差异空白检查通过。
 [2026-12-29T19:31:50+08:00] 精简 AGENTS.md 的文档入口：移除各项目具体文档的直接链接，改为 Suzu、Kagami 与协议索引入口，并补充由文档索引维护分类与实现状态的规则。Markdown 本地链接及差异空白检查通过。
 [2026-12-29T19:34:49+08:00] 为 Suzu 和 Kagami 新增项目结构文档，迁入原 AGENTS.md 的目录与模块清单；AGENTS.md 第 2 节改为项目结构文档与文档索引入口，Suzu 架构文档移除重复的目录和模块入口并修正相关链接。Markdown 本地链接及锚点检查通过。
+[2026-12-29T21:02:45+08:00] Gemini 4 Carbon 对 MiyaNoSuzu 与 MiyaNoKagami 进行了代码审查。
