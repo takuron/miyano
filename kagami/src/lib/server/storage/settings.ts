@@ -2,10 +2,10 @@ import { notifyScheduler } from '../inspection/client.ts';
 import type { StorageContext as Bindings } from './edge-cache.ts';
 import type { D1Database } from '@cloudflare/workers-types';
 import { validateDisplay, type DisplayPolicy } from './display.ts';
-import { curves, catalog } from '../ingest/catalog.ts';
+import { curves, catalog, collectionCategories, collectionIds, type CollectionPolicy } from '../ingest/catalog.ts';
 
 /** 探针类别的固定配置。超时按秒计，字段列表使用协议完整字段名。 */
-export type Settings = {
+export type Settings = CollectionPolicy & {
 	offline_timeout_s: number;
 	summary_fields: string[];
 	history_fields: string[];
@@ -28,7 +28,8 @@ type Group = { values: Record<string, unknown>; revisions: Record<string, number
 type ProbeGroup = { values: Settings; revisions: Record<keyof Settings, number> };
 
 const defaults: Settings = {
-	offline_timeout_s: 900, summary_fields: [], history_fields: Object.keys(curves)
+	offline_timeout_s: 900, summary_fields: [], history_fields: Object.keys(curves),
+	collection_categories: [], collection_blacklist: []
 };
 
 const displayDefaults: DisplayPolicy = { permissions: 2, whitelist: [], blacklist: [] };
@@ -75,9 +76,13 @@ function validate(category: string, key: string, value: unknown) {
 		}
 		return;
 	}
-	const allowed = key === 'history_fields' ? curves : catalog;
+	const allowed = (id: string) => {
+		if (key === 'collection_categories') return collectionCategories.has(id);
+		if (key === 'collection_blacklist') return collectionIds.has(id);
+		return Object.hasOwn(key === 'history_fields' ? curves : catalog, id);
+	};
 	if (!Array.isArray(value) || value.length !== new Set(value).size ||
-		!value.every((id) => typeof id === 'string' && Object.hasOwn(allowed, id))) {
+		!value.every((id) => typeof id === 'string' && allowed(id))) {
 		throw new TypeError('字段列表无效或含重复键');
 	}
 }

@@ -144,6 +144,7 @@ test('两层策略原子写入和冲突，权限发现与数据存在性无关',
 });
 
 test('详情按大类过滤，隐藏容量参与计算，零、false、null 与未授权区分', async () => {
+	assert.ok(await saveSetting(env, 'probe', 'collection_categories', ['platform'], 0));
 	await device(id, { whitelist: ['swap.total_bytes', 'system.hostname'], blacklist: ['cpu.arch'] });
 	const data = Object.entries({
 		'cpu.used_pct': 0, 'agent.healthy': 0, 'system.hostname': 'sample', 'mem.total_bytes': 8,
@@ -151,7 +152,10 @@ test('详情按大类过滤，隐藏容量参与计算，零、false、null 与�
 	}).map(([k, v]) => ({ k, v: String(v) }));
 	assert.equal(await commitReport(db, id, 1, { status: 4, received_ms: Date.now(), reported_at: now, data },
 		{ nonce: new Uint8Array((await db.prepare('SELECT nonce FROM probe_credentials WHERE device_uuid=?')
-			.bind(id).first('nonce'))), limitedUntilMs: 0, onFull() {}, postEdge: { at: now * 1000, source: 'post', rtt: 0 } }), 'stored');
+			.bind(id).first('nonce'))), limitedUntilMs: 0, onFull() {}, observe: () => ({
+				peer: { 'location.country': 'JP', 'location.city': 'Tokyo', 'network.asn': 64500 },
+				edge: { at: now * 1000, source: 'post', rtt: 0 }
+			}) }), 'stored');
 	const { device: d } = await get(path + '?fields=mem.total_bytes,cpu.used_pct,network.private_ip,agent.healthy,cpu.arch,system.hostname,os.family');
 	assert.deepEqual(d.field_status, ['mem.total_bytes', 'network.private_ip', 'cpu.arch']);
 	assert.deepEqual(d.metrics, { 'cpu.used_pct': 0, 'agent.healthy': false, 'system.hostname': 'sample', 'os.family': null });
@@ -159,6 +163,7 @@ test('详情按大类过滤，隐藏容量参与计算，零、false、null 与�
 	assert.equal(d.edge_at, undefined);
 	assert.deepEqual((await get(path + '?category=mem')).device.metrics,
 		{ 'swap.total_bytes': 0, 'swap.used_pct': null, 'mem.used_pct': 25 });
+	assert.deepEqual((await get(path + '?category=platform')).device.metrics, { 'location.country': 'JP' });
 	const latency = (await get(path + '?category=latency')).device;
 	assert.equal(latency.edge_at, now);
 	assert.equal(latency.metrics['edge.rtt_ms'], 0);
@@ -312,7 +317,7 @@ test('六个接口独立认证，HTTP 和 SSR 共享校验，公开页面始终�
 		await get(url, 401, { Authorization: 'Bearer invalid' });
 	}
 	const fields = await get(path + '/fields', 200, bearer);
-	assert.equal(fields.current.length, 74);
+	assert.equal(fields.current.length, 81);
 	assert.equal(fields.history.length, 16);
 	assert.ok(fields.current.includes('network.private_ip'));
 	assert.deepEqual((await get(root)).items, []);

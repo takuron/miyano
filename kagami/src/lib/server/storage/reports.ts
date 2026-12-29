@@ -1,5 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types';
-import { categories, type Groups } from '../ingest/catalog.ts';
+import { categories, type CollectionPolicy, type Peer, type Groups } from '../ingest/catalog.ts';
 import { buildSnapshot, prepareSnapshot, validateEdge, type EdgeObservation, type Snapshot } from '../ingest/snapshot.ts';
 import type { TrafficRow } from '../ingest/traffic.ts';
 import { closeInspection } from './inspection.ts';
@@ -70,6 +70,8 @@ export function canRejectFromCache(untilMs: number, nowMs: number) {
 
 /** 每条 WSS 连接独享。只复用已提交的计算状态，跨设备或凭证变更后失效。 */
 export interface ReportSession {
+	/** 同一握手的对端属性，后续报告仍按当时生效的黑名单筛选。 */
+	peer?: { uuid: string; nonce: Uint8Array; peer: Peer };
 	/** 暂存本连接的握手观测，仅供相同设备及凭证的首次 stored 使用。 */
 	pending?: {
 		uuid: string;
@@ -85,6 +87,8 @@ export interface ReportHints {
 	nonce: Uint8Array;
 	limitedUntilMs: number;
 	settings?: SettingsCache;
+	/** POST 通过认证和时序检查后，按本轮配置读取允许的对端属性。 */
+	observe?: (settings: CollectionPolicy) => { peer: Peer; edge?: EdgeObservation & { source: 'post' } };
 	/** POST 到达时由 Board 独立取得的延迟，时间和读数均为毫秒。 */
 	postEdge?: EdgeObservation & { source: 'post' };
 	onFull: (untilMs: number) => void;
@@ -113,7 +117,7 @@ export async function commitReport(
 	let previous = last && matches(last) ? last.state : null;
 	const pending = session?.pending;
 	const sameCredential = pending && matches(pending) && pending.revision === credentialRevision;
-	const observed = sameCredential ? pending.edge : hints?.postEdge;
+	const peer = session?.peer && matches(session.peer) ? session.peer.peer : undefined;
 	let cache = hints?.settings;
 	for (let attempt = 0; attempt < 4; attempt++) {
 		// 仅首轮使用缓存。冲突后重读设备和配置，避免反复命中同一份旧数据。
@@ -132,23 +136,29 @@ export async function commitReport(
 
 		if (decision === 'stored') {
 			const settings = await readProbeSettings(db, cache);
-			let edge: EdgeObservation | null = state.edge_at_ms !== null && state.edge_source && state.rtt !== null
+			const post = hints?.observe?.(settings.values);
+			const observed = sameCredential ? pending.edge : post?.edge ?? hints?.postEdge;
+			const blockRtt = settings.values.collection_blacklist.includes('edge.rtt_ms');
+			let edge: EdgeObservation | null = !blockRtt && state.edge_at_ms !== null && state.edge_source && state.rtt !== null
 				? { at: state.edge_at_ms, source: state.edge_source, rtt: state.rtt } : null;
 			// 每次冲突重试都与最新观测比较。仅随 stored 提交较新的读数。
-			if (observed && (!edge || observed.at > edge.at)) {
+			if (!blockRtt && observed && (!edge || observed.at > edge.at)) {
 				validateEdge(observed);
 				edge = observed;
 			}
-			const { latest, history, summary, traffic } = buildSnapshot(report, state, settings.values, edge);
+			const { latest, history, summary, traffic } = buildSnapshot(report, state, settings.values, edge, post?.peer ?? peer);
 			assignments = `, reported_at=?, received_ms=?, status=?, edge_at_ms=?, edge_source=?, summary=?, traffic_state=?,
 				tx_total_bytes=?, rx_total_bytes=?, ${categories.map((key) => key + '=?').join(',')}`;
 			values.push(report.reported_at, report.received_ms, report.status, edge?.at ?? null, edge?.source ?? null,
 				JSON.stringify(summary),
 				traffic.traffic_state, traffic.tx_total_bytes, traffic.rx_total_bytes, ...encode(latest));
-			// 旧配置计算出的摘要或历史不能在设置生效之后写回。
+			// 旧缓存不得绕过采集黑名单或写回过期的摘要、历史。
 			configGuard = ` AND coalesce((SELECT revision FROM board_settings WHERE category='probe' AND key='summary_fields'),0)=?
-				AND coalesce((SELECT revision FROM board_settings WHERE category='probe' AND key='history_fields'),0)=?`;
-			guardValues.push(settings.revisions.summary_fields, settings.revisions.history_fields);
+				AND coalesce((SELECT revision FROM board_settings WHERE category='probe' AND key='history_fields'),0)=?
+				AND coalesce((SELECT revision FROM board_settings WHERE category='probe' AND key='collection_categories'),0)=?
+				AND coalesce((SELECT revision FROM board_settings WHERE category='probe' AND key='collection_blacklist'),0)=?`;
+			guardValues.push(settings.revisions.summary_fields, settings.revisions.history_fields,
+				settings.revisions.collection_categories, settings.revisions.collection_blacklist);
 			statements.push(insertHistory(db, uuid, token, state.revision + 1, history));
 			// 保存上一段缺报的截止时间。收包不补点，也不因 ignored 或版本冲突结束巡查。
 			if (state.received_ms !== null) {

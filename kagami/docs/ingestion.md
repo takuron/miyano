@@ -32,7 +32,7 @@ DO Alarm → 按预算分派 → 设备巡查模块 → D1 状态检查与批量
 | `src/lib/server/inspection/` | DO 调度器和代码注册的任务模块，见[定时巡查](inspection.md) |
 | `src/lib/server/analysis/` | 时间分桶、缺口标记、聚合、清理 |
 
-构建与运行只依赖 `kagami/`。在仓库维护阶段将支持的字段定义和测试向量同步到面板内，记录来源修订号，仓库级检查对照协议。部署按钮复制子目录后仍能独立测试和构建。字段总表修订 9 排除 16 个只供读取的趋势 ID 后，余下的 612 个 ID 中，计划项为 71 个 Agent 字段、1 个 Board 观测项和 2 个 Board 本地统计项。按实际支持的键解释，不能用计划清单限制通用封装。
+构建与运行只依赖 `kagami/`。在仓库维护阶段将支持的字段定义和测试向量同步到面板内，记录来源修订号，仓库级检查对照协议。部署按钮复制子目录后仍能独立测试和构建。字段总表修订 10 排除 16 个只供读取的趋势 ID 后，余下的 612 个 ID 中，计划项为 71 个 Agent 字段、8 个 Board 观测项和 2 个 Board 本地统计项。按实际支持的键解释，不能用计划清单限制通用封装。
 
 ## 2. 接收顺序
 
@@ -45,9 +45,13 @@ DO Alarm → 按预算分派 → 设备巡查模块 → D1 状态检查与批量
 
 **运行时边界。** [Worker 入口](../src/worker.ts) 在适配器之前检查可见 URL。在 HTTPS 上处理升级和上报请求，精确匹配 `PROBE_PATH` 和子路径，拒绝查询串和未知升级路径。Workers [WebSocketPair](https://developers.cloudflare.com/workers/runtime-apis/websockets/) 在 `accept()` 前设置 `binaryType = 'arraybuffer'`，控制帧由运行时处理。SvelteKit 构建输出路径见 [wrangler.adapter.jsonc](../wrangler.adapter.jsonc)。线上入口仍需核验代理和边缘 URL 规范化行为。
 
-**WSS 接入观测。** 认证成功后，将有限非负的 `clientTcpRtt`、握手到达时刻、UUID、凭证修订号与 nonce 暂存到连接会话，直接升级。握手不单独写入 D1。首份 `stored` 只合并匹配当前设备和凭证的观测，按原观测时刻与最新行比较，提交后清除。相同身份的 `ignored` 不消耗观测，事务失败不提前清除。连接关闭时丢弃未提交观测，重连重新测量。
+**对端属性。** [接入观测模块](../src/lib/server/ingest/observations.ts)只从 Cloudflare 请求提取[允许的字段](settings.md#接入观测黑名单)。POST 在通过认证和时序检查后按本轮设置读取。WSS 验签后从 D1 一次读取 probe 配置，按采集大类和黑名单筛选，按 UUID 和凭证 nonce 绑定允许的属性。每次提交都按当前大类和黑名单重新过滤，并与摘要、历史配置一起原子检查版本。对端属性不覆盖设备主表。
 
-**POST 接入观测。** 请求到达时记录观测时刻，使用运行时提供的 `request.cf.clientTcpRtt`，只接受有限非负毫秒值。收齐请求体后另取时间检查签发窗口。只有 `stored` 才在同一批次写入新观测、快照及相应历史，不额外执行独立的 RTT 写入。发生并发冲突后重新比较观测时刻，保留较新的读数。缺少本次观测时保留已有值。
+三种连接延迟不受采集大类限制，默认全部保留。黑名单中的 Agent 延迟在完成业务校验后过滤，不进入快照、摘要和历史。黑名单中的接入 RTT 不从请求或旧值补入。
+
+**WSS 接入延迟。** 认证成功后，将有限非负的 `clientTcpRtt ?? clientQuicRtt`、握手到达时刻、UUID、凭证修订号与 nonce 暂存到连接会话，直接升级。握手不单独写入 D1。首份 `stored` 只合并匹配当前设备和凭证的观测，按原观测时刻与最新行比较，提交后清除。相同身份的 `ignored` 不消耗观测，事务失败不提前清除。连接关闭时丢弃未提交观测，重连重新测量。
+
+**POST 接入延迟。** 请求到达时记录观测时刻，使用运行时提供的 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicRtt`，只接受有限非负毫秒值。收齐请求体后另取时间检查签发窗口。只有 `stored` 才在同一批次写入新观测、快照及相应历史，不额外执行独立的 RTT 写入。发生并发冲突后重新比较观测时刻，保留较新的读数。缺少本次 RTT 时保留已有读数，禁采 RTT 时清除。
 
 **接收缓存。** [认证模块](../src/lib/server/protocol/auth.ts)握手时只查设备密文，WSS 和 POST 报告并行查下列三项。[后端缓存](../src/lib/server/storage/edge-cache.ts)在 [Workers Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/) 中使用独立命名空间 `kagami-backend-v1`。键只含当前请求的 origin、固定前缀和编码后的业务键，不含探针路径、请求头或原始报文。只有同一来源、同一数据中心的请求能复用结果。缓存丢失、损坏或不可用时回源，后台写失败不改变 ACK。不会为未知设备创建负缓存。
 

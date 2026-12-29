@@ -172,6 +172,7 @@ Authorization: Bearer <access-jwt>
 
 - `metrics` 以完整字段 ID 为键，使用[最新快照的业务类型](database.md#32-分类数据与摘要)。保留 0、false 和数组。累计字节数用十进制字符串。有权但缺失时保留 null，未授权则省略。已获授权的容量使用率若明确不可用则为 null。公告只作纯文本。只返回本次快照可提供或计算的值。
 - 使用率按[容量规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md#5-容量和使用率的判定)计算，返回使用率不附带隐藏的容量原值。详情直接读取所选的最新分类，按需计算使用率。当前 `summary_fields` 默认为空，不能以摘要缺键判定设备未提供数据。
+- `platform` 可查询 `location.country`、`location.region`、`location.city`、`network.asn`（整数）、`network.as_name`。`net` 可查询 `network.ipv4`、`network.ipv6`。除 ASN 外均为字符串。这些[接入观测](settings.md#接入观测黑名单)仅有当前值，独立于管理员维护的位置和服务商。默认模板仅公开其中的国家代码。
 - 返回 `edge.rtt_ms` 时同时在机器对象中附 `edge_source`（`post` 或 `upgrade`）及 `edge_at`（观测毫秒向下取整到秒）。该指标为空或被过滤时一并省略这两项。
 
 ## 5. 单机可查询字段

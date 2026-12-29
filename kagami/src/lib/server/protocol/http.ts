@@ -1,3 +1,4 @@
+import { observePeer } from '../ingest/observations.ts';
 import type * as CF from '@cloudflare/workers-types';
 import { maxPacketBytes, minPacketBytes } from './packet.ts';
 import { receiveReport } from './report.ts';
@@ -49,11 +50,12 @@ export async function postReport(request: CF.Request, env: App.WorkerEnv, ctx: C
 	const packet = await readPacket(request);
 	const receivedMs = Date.now();
 	if (typeof packet === 'number') return reject(packet);
-	const rtt = request.cf?.clientTcpRtt;
 	const result = await receiveReport(env, ctx, packet, receivedMs, {
 		origin: new URL(request.url).origin,
-		postEdge: typeof rtt === 'number' && Number.isFinite(rtt) && rtt >= 0
-			? { at, rtt, source: 'post' } : undefined
+		observe: settings => {
+			const { peer, rtt } = observePeer(request, settings);
+			return { peer, edge: rtt !== undefined ? { at, rtt, source: 'post' } : undefined };
+		}
 	});
 	if (result instanceof Uint8Array) {
 		return new Response(result, {

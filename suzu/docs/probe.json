@@ -1,6 +1,6 @@
 {
   "profile": "miyano-suzu-first-release",
-  "registry_revision": 9,
+  "registry_revision": 10,
   "wire_value_type": "string",
   "summary": {
     "total": 71,
@@ -9,8 +9,8 @@
       "L1": 59,
       "L2": 2
     },
-    "board_only": 1,
-    "combined_total": 72,
+    "board_only": 8,
+    "combined_total": 79,
     "by_group": {
       "状态与公告": 2,
       "操作系统与内核": 4,
@@ -36,7 +36,7 @@
     "速率和 CPU 时间比例用相邻有效观测及单调时钟。首次、计数器倒退、统计范围变化或分母非正时跳过受影响的派生值。CPU 分母为 user、nice、system、idle、iowait、irq、softirq、steal 增量之和，不重复叠加 guest。",
     "Linux 内存表标注 kB 的计数乘 1024。网络方向以主机为准，沿用相同网卡集合并去重。优先使用网卡独立统计项。丢弃计数不能直接当作端到端丢包率。",
     "cgroup 只报告探针所处目标组的显式限制。若探针仅运行在独立服务组，不应把该组上限当作整台 VPS 的规格。系统级和容器级数字分开展示。",
-    "公网出口地址可由 Board 从可信请求上下文观察，代理或 NAT 环境下仅代表可见出口。流量套餐、余额、续费、归属地等交给管理员配置或独立数据源。",
+    "Board 可独立观察出口的国家、地区、城市、ASN、自治系统名称和公网地址，代理或 NAT 环境下仅代表可见出口。这些属性默认均不采集，须在 Board 按大类开启。流量套餐、余额、续费和实际机房位置由管理员配置或独立数据源提供。",
     "agent.interval_s 取目标 Board 的 report_interval_secs。agent.heartbeat_rtt_ms 和 response_ms 各自按目标维护。",
     "各目标在内存中独立维护字节、错误和丢弃的共同起点。首次只记读数，收到匹配的区间报告 stored 才推进。暂时缺项时整组暂缓，失去连续性时重新起算。进程退出即丢弃进度。",
     "快照记录本地采样完成时间 agent.sampled_at。每个目标生成新报告时独立确定 reported_at，重试保留原报告及其全部字段。"
@@ -770,6 +770,90 @@
       "source_hint": "request.cf.clientTcpRtt ?? request.cf.clientQuicRtt",
       "note": "Cloudflare 看到的连接对端与接入节点之间的平滑 RTT。HTTPS 每次请求可读取。WSS 仅在 Upgrade 时读取并标注握手时间，不能按每条 Report 刷新。",
       "storage_type": "number",
+      "on_agent_report": "ignore"
+    },
+    {
+      "id": "location.country",
+      "group": "云平台与地理",
+      "label": "国家或地区代码",
+      "level": "L0",
+      "kind": "enum",
+      "measured_by": "board",
+      "transport": "HTTPS 请求或 WSS 握手",
+      "source_hint": "request.cf.country",
+      "storage_type": "string",
+      "on_agent_report": "ignore"
+    },
+    {
+      "id": "location.region",
+      "group": "云平台与地理",
+      "label": "大区",
+      "level": "L1",
+      "kind": "text",
+      "measured_by": "board",
+      "transport": "HTTPS 请求或 WSS 握手",
+      "source_hint": "request.cf.region",
+      "storage_type": "string",
+      "on_agent_report": "ignore"
+    },
+    {
+      "id": "location.city",
+      "group": "云平台与地理",
+      "label": "城市",
+      "level": "L1",
+      "kind": "text",
+      "measured_by": "board",
+      "transport": "HTTPS 请求或 WSS 握手",
+      "source_hint": "request.cf.city",
+      "storage_type": "string",
+      "on_agent_report": "ignore"
+    },
+    {
+      "id": "network.asn",
+      "group": "云平台与地理",
+      "label": "自治系统号",
+      "level": "L1",
+      "kind": "n",
+      "measured_by": "board",
+      "transport": "HTTPS 请求或 WSS 握手",
+      "source_hint": "request.cf.asn",
+      "storage_type": "number",
+      "on_agent_report": "ignore"
+    },
+    {
+      "id": "network.as_name",
+      "group": "云平台与地理",
+      "label": "自治系统名称",
+      "level": "L1",
+      "kind": "text",
+      "measured_by": "board",
+      "transport": "HTTPS 请求或 WSS 握手",
+      "source_hint": "request.cf.asOrganization",
+      "storage_type": "string",
+      "on_agent_report": "ignore"
+    },
+    {
+      "id": "network.ipv4",
+      "group": "网络身份与配置",
+      "label": "公网IPv4",
+      "level": "L2",
+      "kind": "ip",
+      "measured_by": "board",
+      "transport": "HTTPS 请求或 WSS 握手",
+      "source_hint": "CF-Connecting-IP",
+      "storage_type": "string",
+      "on_agent_report": "ignore"
+    },
+    {
+      "id": "network.ipv6",
+      "group": "网络身份与配置",
+      "label": "公网IPv6",
+      "level": "L2",
+      "kind": "ip",
+      "measured_by": "board",
+      "transport": "HTTPS 请求或 WSS 握手",
+      "source_hint": "CF-Connecting-IP",
+      "storage_type": "string",
       "on_agent_report": "ignore"
     }
   ],

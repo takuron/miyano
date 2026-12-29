@@ -1,3 +1,4 @@
+import { observePeer } from '../src/lib/server/ingest/observations.ts';
 import { memoryCache } from './edge-cache.mjs';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,7 +8,7 @@ import { getPlatformProxy } from 'wrangler';
 import { client } from '../scripts/client.mjs';
 import { probeRequest } from '../src/lib/server/protocol/router.ts';
 import { receiveReport } from '../src/lib/server/protocol/report.ts';
-import { registerDevice, rotateCredential } from '../src/lib/server/storage/index.ts';
+import { registerDevice, rotateCredential, saveSetting, resetSetting } from '../src/lib/server/storage/index.ts';
 
 let proxy, db;
 const master = { version: 1, bytes: randomBytes(32) };
@@ -31,11 +32,11 @@ async function setup() {
 		DB: db, PROBE_PATH: '/test/' + randomUUID(), PSK_MASTER_KEY_V1: master.bytes.toString('base64')
 	};
 	const url = 'https://localhost' + env.PROBE_PATH + '/report';
-	function post(body, { headers, target = url, method = 'POST', rtt } = {}) {
+	function post(body, { headers, target = url, method = 'POST', rtt, cf } = {}) {
 		const req = new Request(target, {
 			method, body, duplex: 'half', headers: { 'Content-Type': media, ...headers }
 		});
-		Object.defineProperty(req, 'cf', { value: { clientTcpRtt: rtt } });
+		Object.defineProperty(req, 'cf', { value: { clientTcpRtt: rtt, ...cf } });
 		return probeRequest(req, env, ctx);
 	}
 	const session = {};
@@ -227,4 +228,58 @@ test('非法父路径关闭探针入口，告警不回显配置，普通页面�
 	}
 	assert.equal(warn.mock.callCount(), 1);
 	assert.ok(!warn.mock.calls[0].arguments.join('').includes(env.PROBE_PATH));
+});
+
+test('POST 默认只补入延迟，启用大类后按字段排除，忽略伪造值并清空缺项', async () => {
+	const { post, packet, ack, latest, env } = await setup();
+	const s = now() - 120;
+	const cf = { country: 'JP', region: 'Tokyo', city: 'Chiyoda', asn: 64500, asOrganization: 'Example', clientQuicRtt: 0 };
+	const headers = { 'CF-Connecting-IP': '192.0.2.1', 'X-Forwarded-For': '192.0.2.2' };
+	const data = ['location.country', 'network.asn', 'network.ipv4', 'network.ipv6'].map(k => ({ k, v: '<伪造>' }));
+	const send = async (at, options) => assert.equal(ack(await ackBytes(await post(packet(json(at, data)), options)), at), 'stored');
+	await send(s, { cf, headers });
+	const first = await latest();
+	assert.equal(first.platform, null);
+	assert.deepEqual(JSON.parse(first.latency), { 'edge.rtt_ms': 0 });
+	assert.equal(first.net, null);
+	const key = 'collection_blacklist';
+	assert.ok(await saveSetting(env, 'probe', key, ['location.city', 'network.asn', 'edge.rtt_ms'], 0));
+	try {
+		assert.ok(await saveSetting(env, 'probe', 'collection_categories', ['platform', 'net'], 0));
+		await send(s + 60, { cf, headers, rtt: 7 });
+		const second = await latest();
+		assert.deepEqual(JSON.parse(second.net), { 'network.ipv4': '192.0.2.1' });
+		assert.deepEqual(JSON.parse(second.platform), {
+			'location.country': 'JP', 'location.region': 'Tokyo', 'network.as_name': 'Example'
+		});
+		assert.equal(second.latency, null);
+		assert.equal(second.edge_at_ms, null);
+		await send(s + 120, { cf: { country: 'XX', region: '<bad>', asOrganization: 'a\nb' },
+			headers: { 'CF-Connecting-IP': '2001:db8::1' } });
+		const last = await latest();
+		assert.equal(last.platform, null);
+		assert.deepEqual(JSON.parse(last.net), { 'network.ipv6': '2001:db8::1' });
+	} finally {
+		assert.ok(await resetSetting(env, 'probe', 'collection_categories', 1));
+		assert.ok(await resetSetting(env, 'probe', key, 1));
+	}
+});
+
+test('未启用的大类不读取请求属性，字段黑名单优先于已启用的大类', () => {
+	const req = {
+		cf: { clientTcpRtt: 2, country: 'JP', region: 'Tokyo', city: 'Chiyoda', asn: 64500, asOrganization: 'Example' },
+		headers: { get() { assert.fail('未授权读取地址'); } }
+	};
+	const observe = (collection_categories, collection_blacklist = []) =>
+		observePeer(req, { collection_categories, collection_blacklist });
+	assert.deepEqual(observe(['platform']), { rtt: 2, peer: {
+		'location.country': 'JP', 'location.region': 'Tokyo', 'location.city': 'Chiyoda',
+		'network.asn': 64500, 'network.as_name': 'Example'
+	} });
+	Object.defineProperty(req.cf, 'city', { get() { assert.fail('未授权读取城市'); } });
+	assert.equal(observe(['platform'], ['location.city']).peer['location.city'], undefined);
+	assert.deepEqual(observe([]), { rtt: 2, peer: {} });
+	req.headers.get = () => '192.0.2.1';
+	assert.deepEqual(observe(['net']), { rtt: 2, peer: { 'network.ipv4': '192.0.2.1' } });
+	assert.deepEqual(observe(['net'], ['network.ipv4', 'edge.rtt_ms']), { rtt: undefined, peer: {} });
 });

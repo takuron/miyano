@@ -159,11 +159,40 @@ const decision = await commitReport(db, uuid, credential.revision, {
 
 WSS 握手不再单独写入 D1。原先调用 `recordEdge` 的服务端代码请改用 [握手处理器](src/lib/server/protocol/socket.ts) 的 `session.pending`，保留原始握手时间、RTT 和凭证标识。连接首次 `stored` 时合并较新的观测。只建连或仅重传旧报告后断开不会刷新 RTT。握手观测合并本身无需迁移。
 
-POST 将本次有效观测放入第五个参数的 `postEdge`，省略连接会话，只在 `stored` 时随快照提交。
+POST 通过第五个参数的 `observe` 按采集配置提取请求属性，省略连接会话，只在 `stored` 时随快照提交。WSS 通过 `session.peer` 复用握手取得的对端属性。
 
 [接收缓存](docs/ingestion.md)在完成验签和业务校验后生效。满额缓存的剩余时间超过 1 秒且不超过 60 秒时直接拒绝。时钟偏差或人为重置配额时仍有误拒可能。凭证和配置命中且无冲突时，POST 正常存储需一次 D1 状态读取和一次批量提交。WSS 还可复用连接内状态，省去状态读取。所有获准提交仍由 D1 原子检查。接收缓存本身无需迁移。
 
 设备维护使用 `rotateCredential`、`setDeviceEnabled`、`deleteDevice`，注销会级联删除凭证与历史。
+
+### 接入观测与采集黑名单
+
+Board 默认不补齐任何大类，仅独立观测 `edge.rtt_ms`。Agent 上报的 `agent.heartbeat_rtt_ms` 和 `response_ms` 默认保留。三项延迟只能通过字段黑名单逐项禁用。无需迁移 D1 或修改 Agent。
+
+在 `board_settings` 的 `probe` 类别下配置两个 JSON 数组，均默认为 `[]`。仅设置黑名单不会开启任何采集大类。
+
+| 键 | 可选内容 |
+|---|---|
+| `collection_categories` | `platform` 开启国家、地区、城市、ASN、自治系统名称，`net` 开启公网 IPv4 和 IPv6 |
+| `collection_blacklist` | [字段完整 ID](docs/settings.md#接入观测黑名单)，优先于已开启的大类和默认延迟 |
+
+启用 `platform` 后默认展示模板可公开国家代码，全部模板会公开所有已采集的新字段。启用前请检查[公开策略](docs/display.md)。
+
+以下后端示例先屏蔽城市和接入延迟，再开启 `platform`，保留其余配置。新设置从下一次成功存储生效，已有 WSS 连接需重连才能取得握手时未采集的属性。
+
+```ts
+import { readSettingFresh, saveSetting } from '$lib/server/storage';
+
+const blocked = await readSettingFresh(env.DB, 'probe', 'collection_blacklist');
+const ids = [...new Set([...blocked.value, 'location.city', 'edge.rtt_ms'])];
+if (await saveSetting(env, 'probe', 'collection_blacklist', ids, blocked.revision)) {
+    const groups = await readSettingFresh(env.DB, 'probe', 'collection_categories');
+    const enabled = [...new Set([...groups.value, 'platform'])];
+    const saved = await saveSetting(env, 'probe', 'collection_categories', enabled, groups.revision);
+}
+```
+
+旧版 Board 会拒绝未知的 probe 配置键。请先升级所有收包实例，再写入新键。回滚旧版前需移除旧版不支持的配置行并等待旧缓存过期或清除缓存。
 
 ### 分类配置读写
 

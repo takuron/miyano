@@ -4,7 +4,7 @@ export const categories = [
 	'power', 'runtime', 'service', 'virt', 'web', 'data_services', 'ops', 'extra'
 ] as const;
 
-/** 业务层已校验并转换类型的 Agent 指标，缺项不传键。 */
+/** 业务层已校验并转换类型的快照指标，缺项不传键。 */
 export type Fields = Record<string, number | string | boolean | [number, number, number]>;
 
 /** 分类 JSON，未提供指标的分类省略。 */
@@ -12,10 +12,25 @@ export type Groups = Partial<Record<typeof categories[number], Fields>>;
 
 type Format = 'count' | 'measure' | 'percent' | 'load' | 'bool01' | 'plainText' | 'privateIP' | 'board';
 
-/** 首版支持的字段与存储分类，按字段总表修订 9 维护。 */
+// 接入属性只取当前连接，RTT 另有独立的观测时刻和合并规则。
+const peerCatalog = {
+	'location.country': ['platform', 'board'],
+	'location.region': ['platform', 'board'],
+	'location.city': ['platform', 'board'],
+	'network.asn': ['platform', 'board'],
+	'network.as_name': ['platform', 'board'],
+	'network.ipv4': ['net', 'board'],
+	'network.ipv6': ['net', 'board'],
+} satisfies Record<string, [keyof Groups, 'board']>;
+
+/** 当前连接可补入的对端属性，不包含独立维护的 RTT。 */
+export type Peer = Partial<Record<keyof typeof peerCatalog, string | number>>;
+
+/** 首版支持的字段与存储分类，按字段总表修订 10 维护。 */
 export const catalog: Record<string, [keyof Groups, Format]> = {
 	'response_ms': ['latency', 'measure'],
 	'edge.rtt_ms': ['latency', 'board'],
+	...peerCatalog,
 	'message': ['sys', 'plainText'],
 	'os.family': ['sys', 'plainText'],
 	'os.name': ['sys', 'plainText'],
@@ -89,6 +104,28 @@ export const catalog: Record<string, [keyof Groups, Format]> = {
 	'cgroup.mem_used_bytes': ['virt', 'count'],
 	'cgroup.mem_used_pct': ['virt', 'percent'],
 };
+
+/** 可选的对端属性大类。延迟独立控制，不参与大类选择。 */
+export const collectionCategories = new Set<string>(Object.values(peerCatalog).map(([group]) => group));
+
+/** 可逐项禁用的对端属性与三种连接延迟。 */
+export const collectionIds = new Set([
+	...Object.keys(peerCatalog), 'edge.rtt_ms', 'agent.heartbeat_rtt_ms', 'response_ms'
+]);
+
+/** 面板按大类启用对端属性，再按完整字段 ID 排除采集项。 */
+export type CollectionPolicy = {
+	/** 显式启用的对端属性大类，默认空列表。 */
+	collection_categories: string[];
+	/** 额外排除的对端属性或连接延迟完整 ID。 */
+	collection_blacklist: string[];
+};
+
+/** 判断当前配置是否允许读取或写入指定的对端属性，拒绝非对端字段。 */
+export function allowsPeerField(id: string, settings: CollectionPolicy) {
+	return Object.hasOwn(peerCatalog, id) && settings.collection_categories.includes(catalog[id][0])
+		&& !settings.collection_blacklist.includes(id);
+}
 
 /** 可选历史曲线的列内短键，累计流量独立生成。 */
 export const curves: Record<string, string> = {

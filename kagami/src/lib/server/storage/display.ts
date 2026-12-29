@@ -14,10 +14,10 @@ historyFields.set('status.trend', { category: 'sys', key: null });
 export const historyIds = [...historyFields.keys()].sort();
 
 const supported = new Set([...currentIds, ...historyIds]);
-// 字段总表修订 9 中已支持的 L0 项。新增字段须明确确认风险后才能进入默认模板。
+// 字段总表修订 10 中已支持的 L0 项。新增字段须明确确认风险后才能进入默认模板。
 const lowRisk = [
 	'response_ms', 'edge.rtt_ms', 'agent.heartbeat_rtt_ms', 'agent.healthy', 'os.family',
-	'cpu.arch', 'cpu.used_pct', 'mem.used_pct', 'swap.used_pct', 'disk.used_pct', 'disk.inode_used_pct'
+	'location.country', 'cpu.arch', 'cpu.used_pct', 'mem.used_pct', 'swap.used_pct', 'disk.used_pct', 'disk.inode_used_pct'
 ];
 
 /** 公开策略，模板 0 仅供单机继承。 */

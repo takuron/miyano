@@ -2,7 +2,7 @@
 
 [协议总览](README.md) · [Report 负载规范](report.md) · [机器可读总表](field-registry.json) · [分组索引](#分组索引)
 
-**修订 9，共 38 组、628 个唯一 ID。** ✅ 共 90 项，包含 [Suzu 首版探针的 71 项参数](../suzu/docs/probe.md)、1 项 Board 观测值 `edge.rtt_ms`、2 项 Board 本地统计值和 16 项[历史趋势权限](fields.md#2-字段与权限)。❎ 共 538 项。4 个 Report 顶层必填字段单列，不计入上述统计。
+**修订 10，共 38 组、628 个唯一 ID。** ✅ 共 97 项，包含 [Suzu 首版探针的 71 项参数](../suzu/docs/probe.md)、8 项 Board 接入观测、2 项 Board 本地统计值和 16 项[历史趋势权限](fields.md#2-字段与权限)。❎ 共 531 项。4 个 Report 顶层必填字段单列，不计入上述统计。
 
 ## 如何读表
 
@@ -80,7 +80,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 | 01 | [状态与公告](#group-01) | 12 | 6 | 6 | 2 | 7 | 3 |
 | 02 | [操作系统与内核](#group-02) | 17 | 4 | 13 | 1 | 13 | 3 |
 | 03 | [主机身份与时间](#group-03) | 19 | 2 | 17 | 0 | 8 | 11 |
-| 04 | [云平台与地理](#group-04) | 19 | 0 | 19 | 1 | 9 | 9 |
+| 04 | [云平台与地理](#group-04) | 19 | 5 | 14 | 1 | 9 | 9 |
 | 05 | [探针自身](#group-05) | 27 | 10 | 17 | 2 | 11 | 14 |
 | 06 | [处理器](#group-06) | 37 | 12 | 25 | 2 | 30 | 5 |
 | 07 | [调度与负载](#group-07) | 6 | 4 | 2 | 0 | 6 | 0 |
@@ -90,7 +90,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 | 11 | [存储空间与IO](#group-11) | 35 | 13 | 22 | 2 | 27 | 6 |
 | 12 | [硬盘健康与阵列](#group-12) | 20 | 0 | 20 | 1 | 10 | 9 |
 | 13 | [主机网络计数](#group-13) | 29 | 17 | 12 | 0 | 24 | 5 |
-| 14 | [网络身份与配置](#group-14) | 14 | 1 | 13 | 0 | 2 | 12 |
+| 14 | [网络身份与配置](#group-14) | 14 | 3 | 11 | 0 | 2 | 12 |
 | 15 | [连接与协议栈](#group-15) | 16 | 0 | 16 | 0 | 8 | 8 |
 | 16 | [授权目标的连通性](#group-16) | 24 | 0 | 24 | 5 | 16 | 3 |
 | 17 | [流量配额与计费](#group-17) | 12 | 0 | 12 | 1 | 8 | 3 |
@@ -115,7 +115,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 | 36 | [备份与恢复](#group-36) | 14 | 0 | 14 | 0 | 1 | 13 |
 | 37 | [安全状态](#group-37) | 15 | 0 | 15 | 0 | 0 | 15 |
 | 38 | [资源账单与到期提醒](#group-38) | 8 | 0 | 8 | 0 | 0 | 8 |
-| | **合计** | **628** | **90** | **538** | **33** | **375** | **220** |
+| | **合计** | **628** | **97** | **531** | **33** | **375** | **220** |
 
 <a id="group-01"></a>
 
@@ -190,18 +190,20 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 
 ## 04　云平台与地理
 
+本组标记 ✅ 的五项和第 14 组的 `network.ipv4`、`network.ipv6` 仅由 Board 按大类开启后从接入请求观察，默认关闭。它们可能描述 NAT 或代理出口，不能据此推断实际机房或云服务商。来源和禁用方式见[接入观测](../kagami/docs/settings.md#接入观测黑名单)。
+
 | ID | 数据含义 | 单位或形式 | 级别 | 准备实现 | Suzu（Agent）最低版本 | Kagami（Board）最低版本 |
 |---|---|---|---|---|---|---|
-| `location.country` | 国家或地区代码 | 枚举 | L0 | ❎ | | |
-| `location.region` | 大区 | 纯文本 | L1 | ❎ | | |
-| `location.city` | 城市 | 纯文本 | L1 | ❎ | | |
+| `location.country` | 国家或地区代码 | 枚举 | L0 | ✅ | | |
+| `location.region` | 大区 | 纯文本 | L1 | ✅ | | |
+| `location.city` | 城市 | 纯文本 | L1 | ✅ | | |
 | `provider.name` | 服务商 | 纯文本 | L1 | ❎ | | |
 | `provider.region` | 云区域 | 纯文本 | L1 | ❎ | | |
 | `provider.zone` | 可用区 | 纯文本 | L1 | ❎ | | |
 | `provider.instance_type` | 实例规格 | 纯文本 | L1 | ❎ | | |
 | `provider.spot` | 抢占式实例 | 布尔 | L1 | ❎ | | |
-| `network.asn` | 自治系统号 | 计数或整数 | L1 | ❎ | | |
-| `network.as_name` | 自治系统名称 | 纯文本 | L1 | ❎ | | |
+| `network.asn` | 自治系统号 | 计数或整数 | L1 | ✅ | | |
+| `network.as_name` | 自治系统名称 | 纯文本 | L1 | ✅ | | |
 | `location.coordinates` | 精确经纬度 | 坐标对（待定） | L2 | ❎ | | |
 | `location.datacenter` | 机房标识 | 纯文本 | L2 | ❎ | | |
 | `location.rack` | 机柜位置 | 纯文本 | L2 | ❎ | | |
@@ -489,8 +491,8 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 |---|---|---|---|---|---|---|
 | `network.ipv4_enabled` | 支持IPv4 | 布尔 | L1 | ❎ | | |
 | `network.ipv6_enabled` | 支持IPv6 | 布尔 | L1 | ❎ | | |
-| `network.ipv4` | 公网IPv4 | IP 地址 | L2 | ❎ | | |
-| `network.ipv6` | 公网IPv6 | IP 地址 | L2 | ❎ | | |
+| `network.ipv4` | 公网IPv4 | IP 地址 | L2 | ✅ | | |
+| `network.ipv6` | 公网IPv6 | IP 地址 | L2 | ✅ | | |
 | `network.private_ip` | 主要私网地址 | IP 地址 | L2 | ✅ | | |
 | `network.addresses` | 本机地址列表 | 集合（待定） | L2 | ❎ | | |
 | `network.mac` | 网卡物理地址 | 纯文本 | L2 | ❎ | | |

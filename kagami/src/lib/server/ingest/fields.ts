@@ -23,6 +23,12 @@ function isPrivateIP(raw: string) {
 	return /^f[cd][0-9a-f]{2}:[0-9a-f:.]+$/i.test(raw) && URL.canParse('http://[' + raw + ']/');
 }
 
+/** 检查单行纯文本，供探针值和接入观测共用。 */
+export function isPlainText(raw: unknown): raw is string {
+	return typeof raw === 'string' && raw.length > 0 && [...raw].length <= 512 &&
+		!/[<>\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff\ufeff]/u.test(raw);
+}
+
 function parseValue(format: typeof catalog[string][1], raw: string): Fields[string] {
 	switch (format) {
 		case 'count':
@@ -39,8 +45,7 @@ function parseValue(format: typeof catalog[string][1], raw: string): Fields[stri
 			break;
 		case 'plainText':
 			// 512 个合法 Unicode 标量的 UTF-8 编码至多 2048 字节。
-			if (raw && [...raw].length <= 512 &&
-				!/[<>\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff\ufeff]/u.test(raw)) {
+			if (isPlainText(raw)) {
 				return raw;
 			}
 			break;

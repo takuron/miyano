@@ -613,3 +613,80 @@ test('分钟历史从 43199 回绕到 0，删除设备主行直接级联所有�
 	await deleteDevice(db, id);
 	assert.equal((await history(id)).length, 0);
 });
+
+test('同一 WSS 连接按最新采集黑名单重算快照、摘要与历史，不能复用旧配置', async () => {
+	const id = await device();
+	const settings = { raw: null, store(raw) { settings.raw = raw; } };
+	const hints = { ...await deviceHints(id), settings };
+	const session = connection(id, hints, 8);
+	session.peer = { uuid: id, nonce: hints.nonce, peer: { 'location.country': 'JP', 'location.city': 'Tokyo' } };
+	const { values, revisions } = await readCategoryFresh(db, 'probe');
+	const key = 'collection_blacklist';
+	for (const invalid of [['cpu.arch'], ['unknown'], ['net.tx_total_bytes'], ['location.city', 'location.city'], 42]) {
+		await assert.rejects(saveSetting(proxy.env, 'probe', key, invalid, 0), TypeError);
+	}
+	const categories = 'collection_categories';
+	assert.deepEqual(values[categories], []);
+	assert.deepEqual(values[key], []);
+	for (const invalid of [['latency'], ['net', 'net'], ['cpu'], ['location.country'], 'platform']) {
+		await assert.rejects(saveSetting(proxy.env, 'probe', categories, invalid, 0), TypeError);
+	}
+	assert.ok(await saveSetting(proxy.env, 'probe', categories, ['platform'], revisions[categories]));
+	const fields = ['location.country', 'location.city', 'edge.rtt_ms'];
+	assert.ok(await saveSetting(proxy.env, 'probe', 'summary_fields', fields, revisions.summary_fields));
+	try {
+		assert.equal(await commitReport(db, id, 1, report(), hints, session), 'stored');
+		assert.deepEqual(JSON.parse((await latest(id)).summary), { ...session.peer.peer, 'edge.rtt_ms': 8 });
+		assert.ok(await saveSetting(proxy.env, 'probe', key, fields.slice(1), revisions[key]));
+		const previous = settings.raw;
+		session.pending = connection(id, hints, 10, (start + 60) * 1000).pending;
+		assert.equal(await commitReport(db, id, 1, report(60), hints, session), 'stored');
+		assert.notEqual(settings.raw, previous);
+		const row = await latest(id);
+		assert.deepEqual(JSON.parse(row.platform), { 'location.country': 'JP' });
+		assert.equal(row.summary, row.platform);
+		assert.equal(row.edge_source, null);
+		assert.equal(row.latency, null);
+		const points = await history(id);
+		assert.deepEqual(JSON.parse(points[0].latency), { e: 8 });
+		assert.equal(points[1].latency, null);
+
+		// 仅关闭大类也须使连接持有的旧配置失效。
+		assert.ok(await saveSetting(proxy.env, 'probe', categories, [], revisions[categories] + 1));
+		assert.equal(await commitReport(db, id, 1, report(120), hints, session), 'stored');
+		const last = await latest(id);
+		assert.equal(last.platform, null);
+		assert.equal(last.summary, '{}');
+	} finally {
+		await saveSetting(proxy.env, 'probe', key, values[key], revisions[key] + 1);
+		await saveSetting(proxy.env, 'probe', 'summary_fields', values.summary_fields, revisions.summary_fields + 1);
+	}
+});
+
+test('三种延迟独立于采集大类，黑名单逐项排除且保留业务校验和正常 Agent 字段', async () => {
+	const id = await device();
+	const hints = await deviceHints(id);
+	const key = 'collection_blacklist';
+	const { values, revisions } = await readCategoryFresh(db, 'probe');
+	const delays = { 'response_ms': 3, 'agent.heartbeat_rtt_ms': 4 };
+	const send = offset => commitReport(db, id, 1, report(offset, { ...delays, 'net.rx_bytes_per_s': 5 }), hints);
+	hints.postEdge = { at: start * 1000, source: 'post', rtt: 0 };
+	assert.equal(await send(0), 'stored');
+	assert.deepEqual(JSON.parse((await latest(id)).latency), { ...delays, 'edge.rtt_ms': 0 });
+	assert.ok(await saveSetting(proxy.env, 'probe', key, ['response_ms'], revisions[key]));
+	try {
+		await assert.rejects(commitReport(db, id, 1, report(60, { response_ms: '-1' }), hints), InvalidReport);
+		assert.equal(await send(60), 'stored');
+		assert.deepEqual(JSON.parse((await latest(id)).latency), { 'agent.heartbeat_rtt_ms': 4, 'edge.rtt_ms': 0 });
+		assert.ok(await saveSetting(proxy.env, 'probe', key, [...Object.keys(delays), 'edge.rtt_ms'], revisions[key] + 1));
+		assert.equal(await send(120), 'stored');
+		const last = await latest(id);
+		assert.equal(last.latency, null);
+		assert.deepEqual(JSON.parse(last.net), { 'net.rx_bytes_per_s': 5 });
+		const points = await history(id);
+		assert.deepEqual(JSON.parse(points[1].latency), { h: 4 });
+		assert.equal(points[2].latency, null);
+	} finally {
+		await saveSetting(proxy.env, 'probe', key, values[key], revisions[key] + 2);
+	}
+});

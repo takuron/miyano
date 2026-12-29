@@ -1,8 +1,9 @@
+import { observePeer } from '../ingest/observations.ts';
 import type * as CF from '@cloudflare/workers-types';
 import { authenticate } from './auth.ts';
 import { handshake, Rejected } from './packet.ts';
 import { receiveReport } from './report.ts';
-import type { ReportSession } from '../storage/index.ts';
+import { readCategoryFresh, type ReportSession } from '../storage/index.ts';
 
 declare const WebSocketPair: typeof CF.WebSocketPair;
 declare const Response: typeof CF.Response;
@@ -56,8 +57,11 @@ export async function upgrade(request: CF.Request, env: App.WorkerEnv, ctx: CF.E
 		const origin = new URL(request.url).origin;
 		const key = await authenticate(env, ctx, input, 'upgrade', origin);
 		const session: ReportSession = {};
-		const rtt = request.cf?.clientTcpRtt;
-		if (typeof rtt === 'number' && Number.isFinite(rtt) && rtt >= 0) {
+		// 握手只暂存允许的属性，提交时还须按最新版本再次过滤。
+		const settings = await readCategoryFresh(env.DB, 'probe');
+		const { peer, rtt } = observePeer(request, settings.values);
+		session.peer = { uuid: input.uuid, nonce: key.nonce, peer };
+		if (rtt !== undefined) {
 			session.pending = {
 				uuid: input.uuid, revision: key.revision, nonce: key.nonce,
 				edge: { at: receivedMs, source: 'upgrade', rtt }

@@ -1,4 +1,4 @@
-import { curves, catalog, type Fields, type Groups } from './catalog.ts';
+import { curves, catalog, allowsPeerField, type Fields, type Peer, type Groups } from './catalog.ts';
 import { InvalidReport, parseFields } from './fields.ts';
 import { accumulateTraffic, type TrafficRow } from './traffic.ts';
 import type { Settings } from '../storage/settings.ts';
@@ -79,11 +79,19 @@ export function prepareSnapshot(report: Snapshot) {
 
 /** 使用本次候选快照和最新的去重进度构造分类、摘要和历史点。 */
 export function buildSnapshot(
-	report: ReturnType<typeof prepareSnapshot>, previous: TrafficRow, settings: Settings, edge: EdgeObservation | null
+	report: ReturnType<typeof prepareSnapshot>, previous: TrafficRow, settings: Settings, edge: EdgeObservation | null, peer?: Peer
 ) {
 	const latest: Groups = {};
+	// Agent 提供的延迟仍先完成业务校验，禁用时从本次快照、摘要和曲线一起省略。
 	for (const [key, value] of Object.entries(report.fields)) {
+		if (settings.collection_blacklist.includes(key)) continue;
 		(latest[catalog[key][0]] ??= {})[key] = value;
+	}
+	// 仅补入当前连接允许的属性，先过滤再生成摘要。
+	for (const [key, value] of Object.entries(peer ?? {})) {
+		if (allowsPeerField(key, settings)) {
+			(latest[catalog[key][0]] ??= {})[key] = value;
+		}
 	}
 	if (edge) (latest.latency ??= {})['edge.rtt_ms'] = edge.rtt;
 	const traffic = accumulateTraffic(previous, latest.net ?? {}, report.reported_at);

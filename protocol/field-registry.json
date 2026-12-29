@@ -1,5 +1,5 @@
 {
-  "registry_revision": 9,
+  "registry_revision": 10,
   "scope": "Report.data[].k + Board observations, local statistics and trend permissions",
   "wire_value_type": "string",
   "levels": {
@@ -91,9 +91,9 @@
   "summary": {
     "groups": 38,
     "total": 628,
-    "planned": 90,
-    "not_planned": 538,
-    "board_observations": 1,
+    "planned": 97,
+    "not_planned": 531,
+    "board_observations": 8,
     "by_level": {
       "L0": 33,
       "L1": 375,
@@ -623,9 +623,14 @@
       "label": "国家或地区代码",
       "level": "L0",
       "kind": "enum",
-      "planned": false,
+      "planned": true,
       "suzu_min_version": null,
-      "kagami_min_version": null
+      "kagami_min_version": null,
+      "measured_by": "board",
+      "transport": "HTTPS 请求或 WSS 握手",
+      "source_hint": "request.cf.country",
+      "storage_type": "string",
+      "on_agent_report": "ignore"
     },
     {
       "id": "location.region",
@@ -633,9 +638,14 @@
       "label": "大区",
       "level": "L1",
       "kind": "text",
-      "planned": false,
+      "planned": true,
       "suzu_min_version": null,
-      "kagami_min_version": null
+      "kagami_min_version": null,
+      "measured_by": "board",
+      "transport": "HTTPS 请求或 WSS 握手",
+      "source_hint": "request.cf.region",
+      "storage_type": "string",
+      "on_agent_report": "ignore"
     },
     {
       "id": "location.city",
@@ -643,9 +653,14 @@
       "label": "城市",
       "level": "L1",
       "kind": "text",
-      "planned": false,
+      "planned": true,
       "suzu_min_version": null,
-      "kagami_min_version": null
+      "kagami_min_version": null,
+      "measured_by": "board",
+      "transport": "HTTPS 请求或 WSS 握手",
+      "source_hint": "request.cf.city",
+      "storage_type": "string",
+      "on_agent_report": "ignore"
     },
     {
       "id": "provider.name",
@@ -703,9 +718,14 @@
       "label": "自治系统号",
       "level": "L1",
       "kind": "n",
-      "planned": false,
+      "planned": true,
       "suzu_min_version": null,
-      "kagami_min_version": null
+      "kagami_min_version": null,
+      "measured_by": "board",
+      "transport": "HTTPS 请求或 WSS 握手",
+      "source_hint": "request.cf.asn",
+      "storage_type": "number",
+      "on_agent_report": "ignore"
     },
     {
       "id": "network.as_name",
@@ -713,9 +733,14 @@
       "label": "自治系统名称",
       "level": "L1",
       "kind": "text",
-      "planned": false,
+      "planned": true,
       "suzu_min_version": null,
-      "kagami_min_version": null
+      "kagami_min_version": null,
+      "measured_by": "board",
+      "transport": "HTTPS 请求或 WSS 握手",
+      "source_hint": "request.cf.asOrganization",
+      "storage_type": "string",
+      "on_agent_report": "ignore"
     },
     {
       "id": "location.coordinates",
@@ -3013,9 +3038,14 @@
       "label": "公网IPv4",
       "level": "L2",
       "kind": "ip",
-      "planned": false,
+      "planned": true,
       "suzu_min_version": null,
-      "kagami_min_version": null
+      "kagami_min_version": null,
+      "measured_by": "board",
+      "transport": "HTTPS 请求或 WSS 握手",
+      "source_hint": "CF-Connecting-IP",
+      "storage_type": "string",
+      "on_agent_report": "ignore"
     },
     {
       "id": "network.ipv6",
@@ -3023,9 +3053,14 @@
       "label": "公网IPv6",
       "level": "L2",
       "kind": "ip",
-      "planned": false,
+      "planned": true,
       "suzu_min_version": null,
-      "kagami_min_version": null
+      "kagami_min_version": null,
+      "measured_by": "board",
+      "transport": "HTTPS 请求或 WSS 握手",
+      "source_hint": "CF-Connecting-IP",
+      "storage_type": "string",
+      "on_agent_report": "ignore"
     },
     {
       "id": "network.private_ip",

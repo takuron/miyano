@@ -2,7 +2,7 @@
 
 本文定义 [Board 接收与分析核心](ingestion.md) 的六张表。第 9 节给出[迁移目录](../migrations/)和本地验证步骤。现阶段已实现服务端收集与存储，已支持[设备与历史读取](query-api.md)，展示界面和端点差分为后续设计。账号、探针入口和独立 HTTP 请求任务不在本规范内。
 
-依据 [Report v1](https://github.com/takuron/miyano/blob/main/protocol/report.md)、[传输规范第 6 节](https://github.com/takuron/miyano/blob/main/protocol/transport.md)、[字段规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md) 和[字段总表修订 9](https://github.com/takuron/miyano/blob/main/protocol/field-registry.json)。线上格式不变。数据库的类型转换、摘要和历史短键仅在 Board 内使用。
+依据 [Report v1](https://github.com/takuron/miyano/blob/main/protocol/report.md)、[传输规范第 6 节](https://github.com/takuron/miyano/blob/main/protocol/transport.md)、[字段规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md) 和[字段总表修订 10](https://github.com/takuron/miyano/blob/main/protocol/field-registry.json)。线上格式不变。数据库的类型转换、摘要和历史短键仅在 Board 内使用。
 
 ## 1. 核心模型
 
@@ -115,7 +115,7 @@
 | `bool01` | 布尔值 | 字符串 "0"、"1" 分别转为 false、true |
 | `plainText`、`privateIP` | 字符串 | 先校验单行文本或私网地址，保留原文，禁止把文本 "0" 转为数字 |
 
-每次 `stored` 完整替换 Agent 数据并重建或清空摘要。空数组和仅含未知键的报告也清空旧指标、消息与采样时间。未知键和 Agent 伪造的 Board 字段在值转换前跳过，不进 `extra`。Board 独立维护接入 RTT，更新混合来源的 `latency` 列时保留最新可信观测。WSS 握手的有效 RTT 随本连接首次 `stored` 提交，`edge_at_ms` 保留握手请求到达时刻。HTTPS POST 的有效 RTT 随本次 `stored` 提交，使用 POST 请求到达时刻。两者都与快照、摘要及适用的历史点一起原子提交。已有同一时刻或更新的观测时保留原值。`ignored`、`interval` 和 `rate` 不刷新观测。
+每次 `stored` 完整替换 Agent 数据并重建或清空摘要。空数组和仅含未知键的报告也清空旧指标、消息与采样时间。未知键和 Agent 伪造的 Board 字段在值转换前跳过，不进 `extra`。对端属性按当前连接和[采集大类与黑名单](settings.md#接入观测黑名单)重建，地理与自治系统信息写入 `platform`，公网地址写入 `net`，不写入分钟历史。禁采 RTT 时清空其读数、时间及来源。允许采集时 Board 独立维护接入 RTT，更新混合来源的 `latency` 列时保留最新可信观测。WSS 握手的有效 RTT 随本连接首次 `stored` 提交，`edge_at_ms` 保留握手请求到达时刻。HTTPS POST 的有效 RTT 随本次 `stored` 提交，使用 POST 请求到达时刻。两者都与快照、摘要及适用的历史点一起原子提交。已有同一时刻或更新的观测时保留原值。`ignored`、`interval` 和 `rate` 不刷新观测。
 
 ### 3.3 接收与并发控制
 
@@ -383,6 +383,8 @@ const rxBytes = a.d != null && b.d != null && a.ds != null && a.ds === b.ds
 |---|---|---|
 | `offline_timeout_s` | 正整数，900 | 距最近存储的 `received_ms` 超过该秒数时标记数据过期。未汇报单独判断，不改写 status |
 | `summary_fields` | 字符串数组，`[]` | 摘要候选完整 ID，空数组不缓存业务指标。只接受支持且不重复的键 |
+| `collection_categories` | 字符串数组，`[]` | 显式启用 `platform` 或 `net` 的 Board 对端属性，三项延迟独立于大类 |
+| `collection_blacklist` | 字符串数组，`[]` | [禁止保留的对端属性和延迟](settings.md#接入观测黑名单)，仅影响后续成功存储 |
 | `history_fields` | 字符串数组，缺省为第 5.2 节的 13 个完整 ID | 只允许 13 项曲线字典的子集。空数组停存 13 项可选曲线，仍保存状态、汇报时间和本次有效的累计短键。仅对后续新点生效 |
 
 仅接受已知键及匹配的值。缺行使用缺省值，显式空数组可覆盖默认列表。上述配置均不接受 JSON null。首次创建发生冲突时重读，更新时比较 revision。恢复默认可将值写回缺省值并递增版本。配置损坏时停止使用异常值。摘要字段选择变化时清空或重建相关摘要。协议时间窗、最小汇报间隔、历史槽位布局、密钥和完整探针入口不放入此表。

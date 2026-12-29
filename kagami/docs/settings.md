@@ -8,14 +8,44 @@
 
 | category | 键和内容 | 默认策略 | Cache API TTL |
 |---|---|---|---|
-| `probe` | 固定键 offline_timeout_s、summary_fields、history_fields | category | 3600 秒 |
+| `probe` | 固定键 offline_timeout_s、summary_fields、history_fields、collection_categories、collection_blacklist | category | 3600 秒 |
 | `scheduler` | 固定键 tick_s | none | 禁用 |
 | `display` | 固定键 permissions、whitelist、blacklist，见[展示策略](display.md) | none | 禁用 |
 | `auth_session` | 每个随机会话 UUID 一行 | none，直接核对 D1 | 禁用 |
 | `auth_limit` | 全局或来源摘要的限流窗口 | entry，仅缓存已满额的绝对解禁时间 | 65 秒 |
 | 其他类别 | 业务自定义 JSON | none | 禁用 |
 
-前缀移入 category 后，探针三个键的值、校验与缺省语义沿用[现有配置规范](database.md#81-首批配置)。两个 auth 类别仅可由认证模块访问，禁止通过通用配置 API、页面数据、导出或日志暴露。JWT 周期密钥不落库。
+前缀移入 category 后，探针原有三个键的值、校验与缺省语义沿用[现有配置规范](database.md#81-首批配置)。两个 auth 类别仅可由认证模块访问，禁止通过通用配置 API、页面数据、导出或日志暴露。JWT 周期密钥不落库。
+
+### 接入观测黑名单
+
+`board_settings` 的 `probe` 类别有两项全局设置，缺行或重置时均取 `[]`。
+
+1. `collection_categories` 只接受 `platform`、`net`。空列表关闭全部对端属性。普通 Agent 字段及本地累计计算不受大类开关影响。
+2. 三种连接延迟独立启用，不属于任何采集大类。`latency` 仅用于存储和查询，不能填入采集大类。
+3. `collection_blacklist` 按下表完整 ID 逐项排除，优先级最高。允许提前屏蔽尚未开启的字段。两个列表均拒绝重复项、未知项和非字符串元素。
+
+例如只开启 `platform` 并屏蔽城市和接入延迟，可配置以下两行。先写黑名单再开启大类，避免短暂采集不需要的属性。
+
+```json
+[
+  { "category": "probe", "key": "collection_blacklist", "value": ["location.city", "edge.rtt_ms"] },
+  { "category": "probe", "key": "collection_categories", "value": ["platform"] }
+]
+```
+
+| ID | 来源与校验 | 采集大类 | 级别 |
+|---|---|---|---|
+| `location.country` | `cf.country` 两位大写字母，排除 XX | platform | L0 |
+| `location.region`、`location.city` | `cf.region`、`cf.city` 单行纯文本 | platform | L1 |
+| `network.asn`、`network.as_name` | `cf.asn` 正 32 位无符号整数、`cf.asOrganization` 单行纯文本 | platform | L1 |
+| `network.ipv4`、`network.ipv6` | 仅使用平台覆盖的 `CF-Connecting-IP`，按实际地址族取一项，不读取转发链 | net | L2 |
+| `edge.rtt_ms` | `cf.clientTcpRtt ?? cf.clientQuicRtt` 有限非负毫秒 | 无 | L0 |
+| `agent.heartbeat_rtt_ms`、`response_ms` | Agent 提供的心跳和业务往返耗时，按协议校验后过滤 | 无 | L0 |
+
+地理、自治系统和地址描述 Cloudflare 看到的对端，可能是 NAT 或代理出口。自建代理须保证来源头可信，否则保持禁采 IP。缺失或非法属性逐项省略，不能用探针同名字段补齐。WSS 只在握手时提取允许的属性，后续每份新报告仍应用当前大类选择和黑名单，握手时未采集的属性需重连才能获得。RTT 仅在首次成功存储时合并握手读数。
+
+配置变更从每台设备下一次 `stored` 开始影响快照和摘要。禁用的延迟停止写新曲线点，禁用 `edge.rtt_ms` 还清除最新观测时间及来源。屏蔽 Agent 延迟不改变其发送内容或业务校验。已有历史和未更新的快照保留。若要立即限制访客读取，另行调整[展示策略](display.md)，当前值与趋势分开授权。容量换算、累计流量、设备管理资料和签名报文不受影响。
 
 ### 后台任务配置
 
@@ -60,7 +90,7 @@
 
 - [协议认证](../src/lib/server/protocol/auth.ts)并行读取凭证密文、限流提示和 probe 类别缓存。握手仍只预读设备凭证。
 - [报告提交](../src/lib/server/storage/reports.ts)只有在需要写入新快照时才读取 probe 类别。所有配置版本子查询同时限定 `category='probe'` 和类别内的键。缺行版本仍为 0。
-- 保留提交时对 summary_fields、history_fields 的原子版本检查，冲突后跳过缓存重读并重算。修改摘要字段仍须同步清空旧摘要、递增设备版本。认证状态更新不得使 probe 缓存失效。
+- 保留提交时对 summary_fields、history_fields、collection_categories、collection_blacklist 的原子版本检查，冲突后跳过缓存重读并重算。修改摘要字段仍须同步清空旧摘要、递增设备版本。认证状态更新不得使 probe 缓存失效。
 - 同步修改配置调用点、测试夹具和类型，禁止将新表行直接交给旧版解码器。Agent 线上字段、签名与 ACK 均不变。
 
 ## 4. 动态状态
