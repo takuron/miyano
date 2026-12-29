@@ -221,6 +221,11 @@ test('管理配置独立于私有监控，停收、轮换和删除后旧凭证�
 
 test('巡查健康快照在 HTTP 和 SSR 共用管理员鉴权，故障返回 503', async () => {
 	const url = '/api/v1/admin/scheduler/health';
+	const snapshot = {
+		status: 'idle', recent: null,
+		queues: { pending: 0, ready: 0, retrying: 0, oldest_wait_s: 0 },
+		budget: { credits_per_tick: 100, mean_planned: null, peak_planned: null }
+	};
 	let calls = 0;
 	env.SCHEDULER = {
 		getByName(name) {
@@ -229,7 +234,7 @@ test('巡查健康快照在 HTTP 和 SSR 共用管理员鉴权，故障返回 50
 				async fetch(target) {
 					calls++;
 					assert.equal(new URL(target).pathname, '/health');
-					return Response.json({ status: 'idle', recent: null });
+					return Response.json(snapshot);
 				}
 			};
 		}
@@ -241,7 +246,7 @@ test('巡查健康快照在 HTTP 和 SSR 共用管理员鉴权，故障返回 50
 	await call(url, {}, 405);
 	await read(page(undefined, bearer, '/').schedulerHealth(), 401);
 	assert.equal(calls, 0);
-	assert.deepEqual(await call(url), { status: 'idle', recent: null });
+	assert.deepEqual(await call(url), snapshot);
 	assert.deepEqual(await read(page(undefined, await login('cookie')).schedulerHealth()), await call(url));
 	assert.equal(calls, 3);
 	delete env.SCHEDULER;

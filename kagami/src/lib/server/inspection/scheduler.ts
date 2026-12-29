@@ -1,26 +1,40 @@
 import type { DurableObjectState, DurableObjectTransaction } from '@cloudflare/workers-types';
 import { readSettingFresh } from '../storage/settings.ts';
-import type { InspectionIndex, inspectDevices } from './rolling.ts';
-import { modules } from './modules.ts';
-import { budget, forecast, reconcile, select, type Task } from './plan.ts';
+import { consumers, periodic } from './modules.ts';
+import { advance, allocate, budget, reconcile, select, type QueueSnapshot, type Task } from './plan.ts';
 
 const key = 'schedule';
 const fourHours = 4 * 3600000;
-const version = 2;
+const version = 3;
+type Retry = { retryAt: number; failures: number };
 type Plan = {
 	version: number; tasks: Task[]; tick: number; revision: number; checked: number;
 	nextRound: number; refreshAt: number | null; retry: boolean;
-	inspection?: InspectionIndex; dirty?: string[] | null;
+	queues: Record<string, QueueSnapshot & Retry>; used: number; overloaded: boolean;
+	dirty?: string[] | null;
 	refreshGeneration: number; lease?: { id: string; until: number };
 };
 type Sample = {
 	at: number; completed: number; failed: number; deferred: number; delay: number; used: number;
+	processed: number; written: number; expired: number; overflow: number;
 };
+type Commit = (tx: DurableObjectTransaction) => Promise<void>;
+
+function backoff(state: Retry, now: number, tick: number) {
+	state.retryAt = now + tick * 2 ** Math.min(state.failures++, 4);
+}
 
 function expected(plan: Plan) {
 	if (plan.lease) return plan.lease.until;
-	const due = plan.version !== version ? Infinity : Math.min(...plan.tasks.map(t => Math.max(t.due, t.retryAt, plan.nextRound)));
-	const wake = Math.min(due, plan.refreshAt ?? Infinity);
+	if (plan.version !== version) return plan.refreshAt;
+	let wake = plan.refreshAt ?? Infinity;
+	for (const t of plan.tasks) {
+		if (t.due !== null) wake = Math.min(wake, Math.max(t.due, t.retryAt, plan.nextRound));
+	}
+	for (const q of Object.values(plan.queues)) {
+		const due = q.ready ? q.oldestReadyAt : q.nextReadyAt;
+		if (due !== null) wake = Math.min(wake, Math.max(due, q.retryAt, plan.nextRound));
+	}
 	return Number.isFinite(wake) ? wake : null;
 }
 
@@ -69,7 +83,7 @@ export class InspectionScheduler {
 		const now = Date.now();
 		await this.state.storage.transaction(async tx => {
 			const plan: Plan = await tx.get<Plan>(key) ?? {
-				version: 0, tasks: [], tick: 60000, revision: -1, checked: -1, nextRound: 0, refreshAt: null, retry: false, refreshGeneration: 0
+				version: 0, tasks: [], queues: {}, used: 0, overloaded: false, tick: 60000, revision: -1, checked: -1, nextRound: 0, refreshAt: null, retry: false, refreshGeneration: 0
 			};
 			if (plan.lease && plan.lease.until <= now) delete plan.lease;
 			if (path === '/refresh' || window > plan.checked || plan.version !== version) {
@@ -87,92 +101,166 @@ export class InspectionScheduler {
 		return Response.json({ ok: true });
 	}
 
-	/** 按绝对时间领取到期批次。外部读写在存储事务之外执行，旧执行者不得推进新计划。 */
-	async alarm() {
-		const now = Date.now();
+	// 校验读取在事务外进行。若期间又有提醒，保留更新的请求并由下一次 Alarm 复核。
+	private async claim(now: number) {
+		const storage = this.state.storage;
+		const snapshot = await storage.get<Plan>(key);
+		if (!snapshot) return;
+		const refresh = snapshot.refreshAt !== null && snapshot.refreshAt <= now;
+		let setting: { value: number; revision: number } | undefined;
+		if (refresh || snapshot.version !== version) {
+			try {
+				setting = await readSettingFresh(this.env.DB, 'scheduler', 'tick_s');
+			} catch {
+				// 保留已验证的周期，事务中安排配置重试。
+			}
+		}
 		const id = crypto.randomUUID();
-		const plan = await this.state.storage.transaction(async tx => {
+		return storage.transaction(async tx => {
 			const p = await tx.get<Plan>(key);
 			if (!p) return;
 			if (p.lease && p.lease.until > now) {
 				await tx.setAlarm(p.lease.until);
 				return;
 			}
-			p.lease = { id, until: now + 30000 };
-			await save(tx, p, now);
-			return p;
-		});
-		if (!plan) return;
-		if (plan.version !== version || (plan.refreshAt !== null && plan.refreshAt <= now)) {
-			try {
-				const setting = await readSettingFresh(this.env.DB, 'scheduler', 'tick_s');
-				const tick = setting.value * 1000;
-				if (setting.revision < plan.revision) throw new Error('调度配置版本回退');
-				const declarations = [...modules.values()].flatMap(module => module.declare());
-				plan.tasks = reconcile(plan.tasks, declarations, tick, now, plan.tick !== tick);
-				if (plan.tick !== tick) plan.nextRound = Math.min(plan.nextRound, (Math.floor(now / tick) + 1) * tick);
-				plan.tick = tick;
-				plan.revision = setting.revision;
-				plan.version = version;
-				plan.refreshAt = null;
-				plan.retry = false;
-			} catch {
-				plan.refreshAt = now + 60000;
-				plan.retry = true;
-			}
-		}
-		let inspection: Awaited<ReturnType<typeof inspectDevices>> | undefined;
-		const selection = select(plan.tasks, now, plan.tick);
-		const sample = { at: now, completed: 0, failed: 0, deferred: selection.deferred, delay: 0, used: selection.used };
-		if (plan.version === version && now >= plan.nextRound && selection.chosen.length) {
-			const next = (Math.floor(now / plan.tick) + 1) * plan.tick;
-			plan.nextRound = next;
-			for (const task of selection.chosen) {
-				sample.delay = Math.max(sample.delay, now - Math.max(task.due, task.retryAt));
-				try {
-					const module = modules.get(task.type);
-					if (!module) throw new Error('任务类型未注册');
-					const result = await module.run(this.env.DB, task, {
-						storage: this.state.storage, now, checked: plan.checked,
-						index: plan.inspection, dirty: plan.dirty === undefined ? [] : plan.dirty
-					});
-					if (result.inspection) {
-						inspection = result.inspection;
-						plan.inspection = inspection.index;
-						plan.dirty = [];
+			delete p.lease;
+			if ((refresh || p.version !== version) && snapshot.refreshGeneration === p.refreshGeneration) {
+				if (setting && setting.revision >= p.revision) {
+					const tick = setting.value * 1000;
+					const reset = p.version !== version;
+					if (reset) {
+						p.queues = {};
+						p.dirty = null;
+						p.used = 0;
+						p.overloaded = false;
 					}
-					task.failures = task.retryAt = 0;
-					if (result.more) sample.deferred++;
-					else {
-						const period = task.interval * plan.tick;
-						task.due += (Math.floor((now - task.due) / period) + 1) * period;
+					p.tasks = reconcile(reset ? [] : p.tasks, periodic.map(m => m.declaration), tick, now, true);
+					for (const m of consumers) {
+						p.queues[m.id] ??= { pending: 0, ready: 0, oldestReadyAt: null, nextReadyAt: null, failures: 0, retryAt: 0 };
 					}
-					sample.completed++;
-				} catch {
-					task.retryAt = now + plan.tick * 2 ** Math.min(task.failures++, 4);
-					sample.failed++;
+					if (p.tick !== tick) p.nextRound = Math.min(p.nextRound, (Math.floor(now / tick) + 1) * tick);
+					p.tick = tick;
+					p.revision = setting.revision;
+					p.version = version;
+					p.refreshAt = null;
+					p.retry = false;
+				} else {
+					p.refreshAt = now + 60000;
+					p.retry = true;
 				}
 			}
-		}
-		const committed = await this.state.storage.transaction(async tx => {
-			const current = await tx.get<Plan>(key);
-			if (current?.lease?.id !== id) return false;
-			// 外部调用期间可能收到新的配置提醒，不得被旧校验结果清除。
-			if (current.refreshGeneration !== plan.refreshGeneration) {
-				plan.refreshGeneration = current.refreshGeneration;
-				plan.refreshAt = current.refreshAt;
-				plan.checked = current.checked;
-				plan.dirty = current.dirty;
+			if (p.version !== version || now < p.nextRound) {
+				await save(tx, p, now);
+				return;
 			}
-			await inspection?.save(tx);
-			delete plan.lease;
-			await save(tx, plan, Date.now());
+			const selection = select(p.tasks, now);
+			for (const m of consumers) {
+				const q = p.queues[m.id];
+				if (m.release && q.nextReadyAt !== null && q.nextReadyAt <= now) Object.assign(q, m.release(q, now));
+			}
+			if (!selection.chosen.length && !Object.values(p.queues).some(q => q.ready && q.retryAt <= now)) {
+				await save(tx, p, now);
+				return;
+			}
+			// 在任何外部操作之前锁定整个时间格，异常恢复不能再次领取本轮预算。
+			p.lease = { id, until: now + 30000 };
+			p.nextRound = (Math.floor(now / p.tick) + 1) * p.tick;
+			p.used = selection.used;
+			p.overloaded = selection.deferred > 0;
+			await save(tx, p, now);
+			return { plan: p, selection };
+		});
+	}
+
+	// 阶段结果与计划一起提交。只合并并发提醒，避免已结束的执行者覆盖新一轮。
+	private async commit(plan: Plan, changes: Commit[], finish: boolean) {
+		return this.state.storage.transaction(async tx => {
+			const current = await tx.get<Plan>(key);
+			if (!current?.lease || current.lease.id !== plan.lease?.id) return false;
+			const next = { ...plan };
+			if (current.refreshGeneration !== plan.refreshGeneration) {
+				next.refreshGeneration = current.refreshGeneration;
+				next.refreshAt = current.refreshAt;
+				next.checked = current.checked;
+				next.dirty = current.dirty;
+			}
+			for (const apply of changes) await apply(tx);
+			if (finish) delete next.lease;
+			await save(tx, next, Date.now());
 			return true;
 		});
-		if (committed && sample.completed + sample.failed > 0) {
-			this.samples.push(sample);
-			this.samples = this.samples.slice(-60);
+	}
+
+	/** 先持久化到期巡查的进度和新待办，再按余额消费。两个阶段独立退避。 */
+	async alarm() {
+		const now = Date.now();
+		const claim = await this.claim(now);
+		if (!claim) return;
+		const { plan, selection } = claim;
+		const sample: Sample = {
+			at: now, completed: 0, failed: 0, deferred: selection.deferred, delay: 0, used: plan.used,
+			processed: 0, written: 0, expired: 0, overflow: 0
+		};
+		const produced: Commit[] = [];
+		for (const task of selection.chosen) {
+			sample.delay = Math.max(sample.delay, now - Math.max(task.due!, task.retryAt));
+			try {
+				const module = periodic.find(m => m.declaration.id === task.id);
+				if (!module) throw new Error('任务类型未注册');
+				const queue = plan.queues[module.queueId];
+				const result = await module.run(this.env.DB, {
+					storage: this.state.storage, now, checked: plan.checked,
+					pending: queue.pending, dirty: plan.dirty === undefined ? [] : plan.dirty
+				});
+				task.due = advance(task, now, plan.tick, result.nextRequiredAt);
+				task.failures = task.retryAt = 0;
+				Object.assign(queue, result.queue);
+				if (!queue.pending) queue.failures = queue.retryAt = 0;
+				produced.push(result.save);
+				plan.dirty = [];
+				sample.expired += result.expired;
+				sample.overflow += result.overflow;
+				sample.completed++;
+			} catch {
+				backoff(task, now, plan.tick);
+				sample.failed++;
+			}
 		}
+
+		const ready = consumers.flatMap(m => {
+			const queue = plan.queues[m.id];
+			return queue.retryAt <= now && queue.ready ? [{ ...m, ...queue }] : [];
+		});
+		const allocation = allocate(ready, budget - plan.used, now, plan.tick);
+		plan.used += allocation.used;
+		plan.overloaded ||= allocation.deferred > 0 || sample.overflow > 0;
+		sample.used = plan.used;
+		sample.deferred += allocation.deferred;
+		const done = !allocation.batches.length;
+		if (!await this.commit(plan, produced, done)) return;
+
+		const consumed: Commit[] = [];
+		for (const { queue, count } of allocation.batches) {
+			const state = plan.queues[queue.id];
+			try {
+				const module = consumers.find(m => m.id === queue.id)!;
+				const result = await module.consume(this.env.DB, this.state.storage, now, state.pending, count);
+				consumed.push(result.save);
+				Object.assign(state, result.queue);
+				state.retryAt = state.failures = 0;
+				sample.processed += count;
+				sample.written += result.written;
+				sample.expired += result.expired;
+				if (state.ready && count === queue.ready) sample.deferred++;
+				sample.completed++;
+			} catch {
+				backoff(state, now, plan.tick);
+				sample.failed++;
+			}
+		}
+		if (!done && !await this.commit(plan, consumed, true)) return;
+		this.samples.push(sample);
+		this.samples = this.samples.slice(-60);
 	}
 
 	private async health() {
@@ -180,16 +268,18 @@ export class InspectionScheduler {
 		const storage = this.state.storage;
 		const [plan, alarm] = await Promise.all([storage.get<Plan>(key), storage.getAlarm()]);
 		const running = !!plan?.lease && plan.lease.until > now;
-		if (!plan || !plan.version) return {
+		if (!plan || plan.version !== version) return {
 			observed_at: seconds(now), status: 'unknown', reasons: ['NOT_INITIALIZED'],
 			tick_s: null, alarm_at: seconds(alarm), expected_wake_at: plan ? seconds(expected(plan)) : null,
-			running, reconciling: !!plan, tasks: null, budget: null, recent: null
+			running, reconciling: !!plan, tasks: null, queues: null, budget: null, recent: null
 		};
 		const wake = expected(plan);
-		const ready = plan.tasks.filter(t => Math.max(t.due, t.retryAt) <= now);
-		const lag = ready.map(t => now - t.due);
+		const ready = plan.tasks.filter(t => t.due !== null && Math.max(t.due, t.retryAt) <= now);
+		const lag = ready.map(t => now - t.due!);
 		const carried = lag.filter(ms => ms >= plan.tick).length;
-		const cost = forecast(plan.tasks, plan.tick, now);
+		const queues = Object.values(plan.queues);
+		const waiting = queues.filter(q => q.ready && q.retryAt <= now);
+		const oldest = Math.max(0, ...waiting.map(q => now - q.oldestReadyAt!));
 		const reasons: string[] = [];
 		if (!running && wake !== null) {
 			if (alarm === null) reasons.push('ALARM_MISSING');
@@ -198,9 +288,9 @@ export class InspectionScheduler {
 		}
 		let status = reasons.length ? 'stalled' : wake === null ? 'idle' : 'ok';
 		if (!reasons.length) {
-			if (carried) reasons.push('BACKLOG');
-			if (cost.peak_planned > budget - 10) reasons.push('OVER_CAPACITY');
-			if (plan.tasks.some(t => t.failures > 0)) reasons.push('TASK_RETRY');
+			if (carried || oldest >= plan.tick) reasons.push('BACKLOG');
+			if (plan.overloaded) reasons.push('OVER_CAPACITY');
+			if ([...plan.tasks, ...queues].some(t => t.failures > 0)) reasons.push('TASK_RETRY');
 			if (plan.retry) reasons.push('RECONCILE_RETRY');
 			if (reasons.length) status = 'degraded';
 		}
@@ -212,10 +302,18 @@ export class InspectionScheduler {
 				declared: plan.tasks.length, ready: ready.length, carried,
 				retrying: plan.tasks.filter(t => t.retryAt > now).length, oldest_wait_s: seconds(Math.max(0, ...lag))
 			},
-			budget: cost, recent: recent.length ? {
+			queues: {
+				pending: queues.reduce((n, q) => n + q.pending, 0),
+				ready: waiting.reduce((n, q) => n + q.ready, 0),
+				retrying: queues.filter(q => q.retryAt > now).length, oldest_wait_s: seconds(oldest)
+			},
+			budget: { credits_per_tick: budget, mean_planned: null, peak_planned: null },
+			recent: recent.length ? {
 				since: seconds(recent[0].at), rounds: recent.length,
 				completed: recent.reduce((n, s) => n + s.completed, 0), failed: recent.reduce((n, s) => n + s.failed, 0),
 				deferred: recent.reduce((n, s) => n + s.deferred, 0),
+				processed: recent.reduce((n, s) => n + s.processed, 0), written: recent.reduce((n, s) => n + s.written, 0),
+				expired: recent.reduce((n, s) => n + s.expired, 0), overflow: recent.reduce((n, s) => n + s.overflow, 0),
 				max_start_delay_ms: Math.max(...recent.map(s => s.delay)),
 				max_credits_used: Math.max(...recent.map(s => s.used))
 			} : null

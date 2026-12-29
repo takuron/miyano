@@ -104,7 +104,9 @@ pnpm debug:serve
 curl -H "Authorization: Bearer ${ACCESS_TOKEN}" 'https://board.example/api/v1/admin/scheduler/health'
 ```
 
-[调度 DO](docs/backend/inspection.md)按最近期限设置 Alarm。基础时间格 `scheduler.tick_s` 默认 60 秒，每格只复查到期或配置有变化的设备。DO 保存下次检查期限和先入先出的补点队列，每格最多处理 30 点，余下最多保留 512 点。HTTP 探测、通知和 Queues 仍预留。
+[调度 DO](docs/backend/inspection.md)按最近期限设置 Alarm。基础时间格 `scheduler.tick_s` 默认 60 秒。平时只复查到期或配置有变化的设备，没有到期工作时跳过空轮。DO 先保存巡查进度和先入先出的补点队列，再按预算消费。队列最多容纳 542 项，每格最多处理 30 项，写入失败独立重试。
+
+每格的 100 点由所有任务共享。固定巡查每次 5 点，补点启动 3 点，每开始 10 项再加 2 点，空队列不扣费。[管理员健康度](docs/api/scheduler.md)分开显示固定任务和队列积压，原有预算预测字段返回 null。旧开发环境下次校验时自动重建时钟和滚动窗口，无需改表。HTTP 探测、通知和 Queues 仍预留。
 
 设备期望汇报周期 P 默认 300 秒，离线周期数 X 默认 3。[实时状态](docs/api/query.md#展示状态与巡查)满 2P 降级、满 XP 离线。[历史补点](docs/backend/inspection.md#补点规则方案-a)以最后收到的有效报告为基准，保留最近一期给真实报告，只尝试为此前两个周期补写降级或离线状态。恢复后放弃旧缺口。漏跑、队列过载或设备恢复都可能留下空格。补点不改变最后汇报时间，历史点不再保证对应一份报告。
 

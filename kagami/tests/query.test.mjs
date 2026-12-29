@@ -1,4 +1,4 @@
-import { inspectDevices } from '../src/lib/server/inspection/rolling.ts';
+import { inspectDevices, consumePoints } from '../src/lib/server/inspection/rolling.ts';
 import assert from 'node:assert/strict';
 import { before, after, beforeEach, test } from 'node:test';
 import { pbkdf2Sync } from 'node:crypto';
@@ -501,7 +501,13 @@ test('补点单独失效状态缓存，历史查询按权限选点，纯状态�
 	const dots = path + '/status-dots?range=24h&points=1440&end=' + now;
 	const values = async () => (await get(dots)).series[status].filter(v => v !== null);
 	assert.deepEqual(await values(), [8]);
-	await inspectDevices(db, { now: now * 1000, checked: 0, dirty: [], storage: new Map() });
+	const queue = new Map();
+	const storage = { get: k => queue.get(k), put: (k, v) => queue.set(k, v), delete: k => queue.delete(k) };
+	const scan = await inspectDevices(db, { now: now * 1000, checked: 0, dirty: [], storage, pending: 0 });
+	await scan.save(storage);
+	assert.deepEqual(await values(), [8]);
+	const batch = await consumePoints(db, storage, now * 1000, scan.queue.pending, scan.queue.ready);
+	await batch.save(storage);
 	assert.deepEqual(await values(), [8, 0, 0]);
 	assert.equal(counts.puts, 2);
 	const history = path + '/history?at=' + (base + 1200) + '&fields=';

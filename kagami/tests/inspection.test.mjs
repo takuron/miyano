@@ -2,19 +2,24 @@ import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
 import { getPlatformProxy } from 'wrangler';
 import { migrate } from './migrate.mjs';
-import { inspectDevices } from '../src/lib/server/inspection/rolling.ts';
+import { inspectDevices, consumePoints } from '../src/lib/server/inspection/rolling.ts';
 import { commitReport, registerDevice, setDeviceEnabled } from '../src/lib/server/storage/index.ts';
 
 let proxy, db;
 const id = crypto.randomUUID();
 const start = Math.floor(Date.now() / 60000) * 60000 - 3600000;
 const minute = 60000;
-let storage, index;
+let storage, pending;
 async function run(n, dirty = [], checked = 0, database = db) {
-	const result = await inspectDevices(database, { now: start + n * minute, storage, index, dirty, checked });
+	const now = start + n * minute;
+	const result = await inspectDevices(database, { now, storage, pending, dirty, checked });
 	await result.save(storage);
-	index = structuredClone(result.index);
-	return { written: result.written, more: result.more };
+	pending = result.queue.pending;
+	if (!pending) return { written: 0, more: false };
+	const batch = await consumePoints(database, storage, now, pending, result.queue.ready);
+	await batch.save(storage);
+	pending = batch.queue.pending;
+	return { written: batch.written, more: pending > 0 };
 }
 const report = (n, received = n) => commitReport(db, id, 1, {
 	status: 8, reported_at: (start + n * minute) / 1000, received_ms: start + received * minute,
@@ -35,7 +40,7 @@ beforeEach(async () => {
 		get: key => structuredClone(state.get(key)), put: (key, value) => state.set(key, structuredClone(value)),
 		delete: key => state.delete(key)
 	};
-	index = undefined;
+	pending = 0;
 	await db.prepare('DELETE FROM probe_devices').run();
 	await registerDevice(db, id, crypto.getRandomValues(new Uint8Array(32)), { version: 1, bytes: crypto.getRandomValues(new Uint8Array(32)) });
 });
@@ -72,7 +77,7 @@ test('长时间漏跑只考虑最近两个过宽限期的点，首次扫描后�
 	assert.deepEqual(await rows(), [[0, 8], [155, 0], [160, 0]]);
 	const revision = () => db.prepare('SELECT history_revision FROM probe_devices').first('history_revision');
 	assert.equal(await revision(), 1);
-	index = undefined;
+	storage.delete('inspection:index');
 	assert.equal((await run(165)).written, 0);
 	assert.equal(await revision(), 1);
 	await report(168);
@@ -216,27 +221,27 @@ test('队列只保留窗口内的点，设备恢复、停收和修改规则会�
 	await report(0);
 	await run(10);
 	const data = [id, start, 0, 300000, 3, 2];
-	storage.put('inspection:queue', [data]);
-	index.pending = 1;
+	storage.put('inspection:queue', [{ point: data, at: start }]);
+	pending = 1;
 	await report(16);
 	assert.deepEqual(await run(16, [id]), { written: 0, more: false });
 	assert.deepEqual(await rows(), [[0, 8], [5, 4], [16, 8]]);
 	await setDeviceEnabled(db, id, false);
 	await run(17, [id]);
-	assert.deepEqual(index.deadlines, []);
+	assert.deepEqual(storage.get('inspection:index').deadlines, []);
 });
 
 test('队列丢失重建最近两期，过窗旧任务不再补，重复执行不重写', async () => {
 	await report(0);
 	await run(0);
 	const overdue = [id, start, 0, 300000, 3, 1];
-	storage.put('inspection:queue', [overdue]);
-	index.pending = 1;
+	storage.put('inspection:queue', [{ point: overdue, at: start }]);
+	pending = 1;
 	assert.equal((await run(20)).written, 2);
 	assert.deepEqual(await rows(), [[0, 8], [10, 4], [15, 0]]);
-	index.pending = 1;
+	pending = 1;
 	assert.equal((await run(21)).written, 0);
-	assert.equal(index.pending, 0);
+	assert.equal(pending, 0);
 });
 
 test('跨页到期只复查对应设备，单轮持续过载时队列有界', async () => {
@@ -246,12 +251,12 @@ test('跨页到期只复查对应设备，单轮持续过载时队列有界', as
 	await db.prepare(`INSERT INTO probe_latest(device_uuid,reported_at,received_ms,status)
 		SELECT device_uuid,?1/1000,?1,8 FROM probe_devices WHERE device_uuid<>?2`).bind(start, id).run();
 	await run(0);
-	assert.equal(index.deadlines.length, 3);
+	assert.equal(storage.get('inspection:index').deadlines.length, 3);
 	const before = storage.get('inspection:page:0');
 	await run(5);
 	assert.deepEqual(storage.get('inspection:page:0'), before);
 	assert.deepEqual(await run(10), { written: 30, more: true });
-	assert.equal(index.pending, 512);
+	assert.equal(pending, 512);
 	assert.equal((await run(11)).written, 30);
-	assert.equal(index.pending, 482);
+	assert.equal(pending, 482);
 });
