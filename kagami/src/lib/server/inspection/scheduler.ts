@@ -1,14 +1,16 @@
 import type { DurableObjectState, DurableObjectTransaction } from '@cloudflare/workers-types';
 import { readSettingFresh } from '../storage/settings.ts';
+import type { InspectionIndex, inspectDevices } from './rolling.ts';
 import { modules } from './modules.ts';
 import { budget, forecast, reconcile, select, type Task } from './plan.ts';
 
 const key = 'schedule';
 const fourHours = 4 * 3600000;
-const version = 1;
+const version = 2;
 type Plan = {
 	version: number; tasks: Task[]; tick: number; revision: number; checked: number;
 	nextRound: number; refreshAt: number | null; retry: boolean;
+	inspection?: InspectionIndex; dirty?: string[] | null;
 	refreshGeneration: number; lease?: { id: string; until: number };
 };
 type Sample = {
@@ -49,6 +51,10 @@ export class InspectionScheduler {
 		const path = new URL(request.url).pathname;
 		if (path === '/health' && request.method === 'GET') return Response.json(await this.health());
 		if (request.method !== 'POST' || (path !== '/check' && path !== '/refresh')) return new Response(null, { status: 404 });
+		const device = request.headers.get('X-Inspection-Device');
+		if (device !== null && (path !== '/refresh' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(device))) {
+			return new Response(null, { status: 400 });
+		}
 		const raw = await request.text();
 		const time = Number(raw);
 		if (!/^(0|[1-9]\d*)$/.test(raw) || !Number.isSafeInteger(time)) return new Response(null, { status: 400 });
@@ -67,6 +73,11 @@ export class InspectionScheduler {
 			};
 			if (plan.lease && plan.lease.until <= now) delete plan.lease;
 			if (path === '/refresh' || window > plan.checked || plan.version !== version) {
+				if (device && plan.dirty !== null) {
+					const dirty = new Set(plan.dirty);
+					dirty.add(device);
+					plan.dirty = dirty.size > 128 ? null : [...dirty];
+				}
 				plan.refreshGeneration++;
 				plan.refreshAt = now;
 				if (path === '/check') plan.checked = Math.max(plan.checked, window);
@@ -110,6 +121,7 @@ export class InspectionScheduler {
 				plan.retry = true;
 			}
 		}
+		let inspection: Awaited<ReturnType<typeof inspectDevices>> | undefined;
 		const selection = select(plan.tasks, now, plan.tick);
 		const sample = { at: now, completed: 0, failed: 0, deferred: selection.deferred, delay: 0, used: selection.used };
 		if (plan.version === version && now >= plan.nextRound && selection.chosen.length) {
@@ -120,7 +132,15 @@ export class InspectionScheduler {
 				try {
 					const module = modules.get(task.type);
 					if (!module) throw new Error('任务类型未注册');
-					const result = await module.run(this.env.DB, task);
+					const result = await module.run(this.env.DB, task, {
+						storage: this.state.storage, now, checked: plan.checked,
+						index: plan.inspection, dirty: plan.dirty === undefined ? [] : plan.dirty
+					});
+					if (result.inspection) {
+						inspection = result.inspection;
+						plan.inspection = inspection.index;
+						plan.dirty = [];
+					}
 					task.failures = task.retryAt = 0;
 					if (result.more) sample.deferred++;
 					else {
@@ -142,7 +162,9 @@ export class InspectionScheduler {
 				plan.refreshGeneration = current.refreshGeneration;
 				plan.refreshAt = current.refreshAt;
 				plan.checked = current.checked;
+				plan.dirty = current.dirty;
 			}
+			await inspection?.save(tx);
 			delete plan.lease;
 			await save(tx, plan, Date.now());
 			return true;

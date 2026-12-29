@@ -18,8 +18,7 @@ kagami/
 ├── wrangler.storage.jsonc     测试与离线脚本的独立 D1 配置
 ├── README.md                  本地开发、部署和调试说明
 ├── migrations/
-│   ├── 0001_board.sql         五张业务表、分类配置和分钟历史
-│   └── 0002_inspection.sql    巡查区间与设备历史修订号
+│   └── 0001_board.sql         五张业务表，含巡查起点、历史修订号和分钟历史
 ├── src/
 │   ├── worker.ts              入口：API、探针上报、Cron、DO 和 SvelteKit 分派
 │   ├── app.html
@@ -57,10 +56,10 @@ kagami/
 | HTTP 与 SSR API | [src/lib/server/api/](../src/lib/server/api/) | [router.ts](../src/lib/server/api/router.ts) 分派请求并提供请求专属客户端；[auth.ts](../src/lib/server/api/auth.ts) 和 [credentials.ts](../src/lib/server/api/credentials.ts) 处理登录、JWT 与密码；[device-admin.ts](../src/lib/server/api/device-admin.ts) 管理设备；[query.ts](../src/lib/server/api/query.ts) 处理查询参数和权限；[errors.ts](../src/lib/server/api/errors.ts) 定义错误响应 |
 | 上报协议 | [src/lib/server/protocol/](../src/lib/server/protocol/) | [router.ts](../src/lib/server/protocol/router.ts) 匹配入口，[socket.ts](../src/lib/server/protocol/socket.ts) 处理 WSS 与握手观测，[http.ts](../src/lib/server/protocol/http.ts) 处理 POST，[report.ts](../src/lib/server/protocol/report.ts) 负责逐包验签、解析、提交与 ACK，[packet.ts](../src/lib/server/protocol/packet.ts) 和 [auth.ts](../src/lib/server/protocol/auth.ts) 处理包头与凭证 |
 | 入库转换 | [src/lib/server/ingest/](../src/lib/server/ingest/) | [catalog.ts](../src/lib/server/ingest/catalog.ts) 维护字段目录，[fields.ts](../src/lib/server/ingest/fields.ts) 校验和转换值，[observations.ts](../src/lib/server/ingest/observations.ts) 提取接入观测，[snapshot.ts](../src/lib/server/ingest/snapshot.ts) 构造快照与历史点，[traffic.ts](../src/lib/server/ingest/traffic.ts) 计算累计流量 |
-| 存储与查询 | [src/lib/server/storage/](../src/lib/server/storage/) | [devices.ts](../src/lib/server/storage/devices.ts) 管理登记、启停和凭证；[display.ts](../src/lib/server/storage/display.ts) 计算公开字段；[queries.ts](../src/lib/server/storage/queries.ts) 和 [trends.ts](../src/lib/server/storage/trends.ts) 读取设备、历史与趋势；[reports.ts](../src/lib/server/storage/reports.ts) 裁决并提交报告；[settings.ts](../src/lib/server/storage/settings.ts) 管理分类配置；[auth-state.ts](../src/lib/server/storage/auth-state.ts) 维护会话与限流；[edge-cache.ts](../src/lib/server/storage/edge-cache.ts) 和 [series-cache.ts](../src/lib/server/storage/series-cache.ts) 提供后端缓存；[inspection.ts](../src/lib/server/storage/inspection.ts) 补写历史状态 |
-| 定时巡查 | [src/lib/server/inspection/](../src/lib/server/inspection/) | [scheduler.ts](../src/lib/server/inspection/scheduler.ts) 管理 DO、Alarm 和预算，[plan.ts](../src/lib/server/inspection/plan.ts) 规划错峰，[modules.ts](../src/lib/server/inspection/modules.ts) 注册任务，[client.ts](../src/lib/server/inspection/client.ts) 提供后端提醒入口 |
+| 存储与查询 | [src/lib/server/storage/](../src/lib/server/storage/) | [devices.ts](../src/lib/server/storage/devices.ts) 管理登记、启停和凭证；[display.ts](../src/lib/server/storage/display.ts) 计算公开字段；[queries.ts](../src/lib/server/storage/queries.ts) 和 [trends.ts](../src/lib/server/storage/trends.ts) 读取设备、历史与趋势；[reports.ts](../src/lib/server/storage/reports.ts) 裁决并提交报告；[settings.ts](../src/lib/server/storage/settings.ts) 管理分类配置；[auth-state.ts](../src/lib/server/storage/auth-state.ts) 维护会话与限流；[edge-cache.ts](../src/lib/server/storage/edge-cache.ts) 和 [series-cache.ts](../src/lib/server/storage/series-cache.ts) 提供后端缓存；[inspection.ts](../src/lib/server/storage/inspection.ts) 批量读取设备时钟并原子复核、写入历史状态 |
+| 定时巡查 | [src/lib/server/inspection/](../src/lib/server/inspection/) | [scheduler.ts](../src/lib/server/inspection/scheduler.ts) 管理 DO、Alarm 和预算，[plan.ts](../src/lib/server/inspection/plan.ts) 规划错峰，[modules.ts](../src/lib/server/inspection/modules.ts) 注册任务，[rolling.ts](../src/lib/server/inspection/rolling.ts) 管理设备到期缓存、滚动窗口与 FIFO 队列，[client.ts](../src/lib/server/inspection/client.ts) 提供后端提醒入口 |
 | 页面与组件 | [src/routes/](../src/routes/)、[src/lib/](../src/lib/) | 页面、布局和可复用组件。页面只能通过请求专属的 API 客户端读取后端数据；登录、管理和展示页面尚未实现 |
-| 数据库迁移 | [migrations/](../migrations/) | [0001_board.sql](../migrations/0001_board.sql) 和 [0002_inspection.sql](../migrations/0002_inspection.sql) 定义六张表、约束、索引和历史修订号 |
+| 数据库迁移 | [migrations/](../migrations/) | [0001_board.sql](../migrations/0001_board.sql) 定义五张表、约束、索引和历史修订号 |
 | 离线脚本 | [scripts/](../scripts/) | [admin-password.mjs](../scripts/admin-password.mjs) 生成 PHC 密码；[debug.mjs](../scripts/debug.mjs) 初始化和登记调试设备；[client.mjs](../scripts/client.mjs) 提供调试客户端；[send.mjs](../scripts/send.mjs) 发送样例；[check-transport.mjs](../scripts/check-transport.mjs) 检查 WSS、POST 和重传 |
 | 隔离测试 | [tests/](../tests/) | 协议向量、认证、查询、设备管理、存储、缓存、分类配置、跨通道、调度与补点测试，均使用临时 D1 或本地模拟 |
 | 文档 | [docs/](README.md) | 接口契约、后端规范与实现状态；从文档索引进入 |

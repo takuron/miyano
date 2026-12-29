@@ -51,5 +51,5 @@
 
 1. `unknown`：尚未初始化（`NOT_INITIALIZED`），此时依赖计划的字段可为 null。
 2. `stalled`：无有效执行批次且有应唤醒工作，但 Alarm 缺失（`ALARM_MISSING`）、比预期晚至少 T（`ALARM_LATE`）或应唤醒时间已过去至少 T 仍未处理（`WAKE_OVERDUE`）。
-3. `degraded`：存在跨轮就绪任务（`BACKLOG`）、预计峰值超过可执行预算（`OVER_CAPACITY`）、任务失败待重试（`TASK_RETRY`）或校验失败正在退避（`RECONCILE_RETRY`）。
+3. `degraded`：存在跨轮就绪任务（`BACKLOG`，包括尚未清空而持续到期的补点任务）、预计峰值超过可执行预算（`OVER_CAPACITY`）、任务失败待重试（`TASK_RETRY`）或校验失败正在退避（`RECONCILE_RETRY`）。
 4. `idle`：已初始化且没有待执行或未来工作。`ok`：其余计划正常。两者的原因数组均为空。近期样本缺失单独以 null 表示，不改变当前计划的判定。

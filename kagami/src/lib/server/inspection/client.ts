@@ -6,15 +6,16 @@ declare const AbortController: typeof Workers.AbortController;
 /** 仅后端使用的固定调度器入口，离线工具不需要绑定。 */
 export type SchedulerBinding = { SCHEDULER?: Workers.DurableObjectNamespace };
 
-/** 通知当前环境的唯一调度器复核声明或读取只读健康快照。 */
-export async function schedulerRequest(env: SchedulerBinding, action: 'check' | 'refresh' | 'health', time = Date.now()) {
+/** 通知唯一调度器复核声明或读取健康快照。time 为 UTC 毫秒，刷新可指定发生变更的设备 UUID。 */
+export async function schedulerRequest(env: SchedulerBinding, action: 'check' | 'refresh' | 'health', time = Date.now(), device?: string) {
 	if (!env.SCHEDULER) throw new Error('缺少调度器绑定');
 	const stub = env.SCHEDULER.getByName('global');
 	const controller = new AbortController();
 	const timeout = setTimeout(() => controller.abort(), 5000);
 	try {
 		const response = await stub.fetch('https://scheduler/' + action, action === 'health' ? { signal: controller.signal } : {
-			method: 'POST', signal: controller.signal, body: String(time)
+			method: 'POST', headers: device ? { 'X-Inspection-Device': device } : undefined,
+			signal: controller.signal, body: String(time)
 		});
 		if (!response.ok) throw new Error('调度器暂不可用');
 		return await response.json();
@@ -23,10 +24,10 @@ export async function schedulerRequest(env: SchedulerBinding, action: 'check' | 
 	}
 }
 
-/** 业务配置已提交，调度提醒失败时交由下一次保底检查恢复。 */
-export async function notifyScheduler(env: SchedulerBinding) {
+/** 配置提交后可指定需复查的设备 UUID。提醒失败时交由下一次保底检查恢复。 */
+export async function notifyScheduler(env: SchedulerBinding, device?: string) {
 	if (env.SCHEDULER) {
-		try { await schedulerRequest(env, 'refresh'); }
+		try { await schedulerRequest(env, 'refresh', Date.now(), device); }
 		catch { console.warn('调度器配置提醒失败，等待定时校验'); }
 	}
 }

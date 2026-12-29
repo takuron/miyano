@@ -1,6 +1,6 @@
 # MiyaNoKagami · D1 数据库字段规范 v1
 
-**实现状态：六张表和迁移已实现，服务端收集、存储与[设备及历史读取](../api/query.md)已接入。** 第 9 节给出[迁移目录](../../migrations/)和本地验证步骤。展示界面、独立 HTTP 请求任务和[端点流量差分](#53-任意两个历史点的流量差分后续读取规则)仍为后续设计。账号和探针入口不在本规范内。
+**实现状态：五张表和迁移已实现，服务端收集、存储与[设备及历史读取](../api/query.md)已接入。** 第 9 节给出[迁移目录](../../migrations/)和本地验证步骤。展示界面、独立 HTTP 请求任务和[端点流量差分](#53-任意两个历史点的流量差分后续读取规则)仍为后续设计。账号和探针入口不在本规范内。
 
 依据 [Report v1](https://github.com/takuron/miyano/blob/main/protocol/report.md)、[传输规范第 6 节](https://github.com/takuron/miyano/blob/main/protocol/transport.md)、[字段规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md) 和[字段总表修订 10](https://github.com/takuron/miyano/blob/main/protocol/field-registry.json)。线上格式不变。数据库的类型转换、摘要和历史短键仅在 Board 内使用。
 
@@ -13,11 +13,10 @@
 | `probe_devices` | `device_uuid` | 设备主表，保存启停、展示资料、公开权限、巡查周期和配置版本 |
 | `probe_latest` | `device_uuid` | 每台设备一行，保存接收状态、最新快照、摘要和实时流量累计 |
 | `probe_history` | `(device_uuid, slot)` | 每台最多 43,200 行。每份窗口内的 stored 报告保留选定指标及可统计方向的累计字节数 |
-| `probe_inspections` | `(device_uuid, received_ms)` | 活动缺报区间和恢复后尚待处理的积压，每个区间一行 |
 | `probe_credentials` | `device_uuid` | 每台已配置设备一行，独立保存加密的 PSK 和轮换信息 |
 | `board_settings` | `(category, key)` | 每个类别内的配置项一行，无设备外键 |
 
-快照、历史、巡查区间和凭证各自通过 `device_uuid` 引用设备主表。登记时在同一事务创建主行、空快照和凭证。缺凭证或禁用的设备拒绝认证。禁用保留数据，注销删除主行并级联清除快照、历史、巡查区间和凭证。全局设置独立保留。
+快照、历史和凭证各自通过 `device_uuid` 引用设备主表。登记时在同一事务创建主行、空快照和凭证。缺凭证或禁用的设备拒绝认证。禁用保留数据，注销删除主行并级联清除快照、历史和凭证。全局设置独立保留。
 
 `probe_latest` 与 `probe_history` 使用相同的 **16 个业务分类列和 1 个扩展列**。分类决定数据放在哪里，字段注册表决定每项数据的含义和公开等级。新增同类指标只需在对应 JSON 对象中增加键，列结构保持稳定。
 
@@ -73,8 +72,8 @@
 | 字段 | D1 类型与默认 | 含义与写入条件 |
 |---|---|---|
 | `device_uuid` | TEXT 主键，必填 | 规范小写 UUID，按 8-4-4-4-12 分组，登记后不可变 |
-| `inspection_from_ms` | INTEGER 必填，默认 0 | 最早允许补点的 UTC 毫秒。迁移原有设备、切换启停或修改巡查规则时重设 |
-| `history_revision` | INTEGER 必填，默认 0 | 按设备在补点进度推进时递增，独立于管理配置版本，用于使历史序列缓存失效 |
+| `inspection_from_ms` | INTEGER 必填，默认 0 | 最早允许补点的 UTC 毫秒。切换启停或修改巡查规则时重设 |
+| `history_revision` | INTEGER 必填，默认 0 | 按设备在一批实际写入补点时递增一次，独立于管理配置版本，用于使历史序列缓存失效 |
 | `enabled` | INTEGER 必填，默认 1 | 1 允许认证，0 停止接收。独立于整机声明状态 |
 | `expected_report_interval_s` | INTEGER 必填，默认 300 | 期望汇报周期 P，单位为秒，至少 60，建议与本机向该 Board 的汇报周期一致 |
 | `offline_after_periods` | INTEGER 必填，默认 3 | 离线定义周期数 X，至少 3，P × X × 1000 不得超出安全整数 |
@@ -395,21 +394,13 @@ const rxBytes = a.d != null && b.d != null && a.ds != null && a.ds === b.ds
 
 [初始建表 SQL](../../migrations/0001_board.sql) 使用联合主键，支持按 category 读取整类及按 (category, key) 定位单行。例如旧键 `probe.summary_fields` 拆成类别 `probe` 和键 `summary_fields`。值结构、缓存与版本策略见[分类配置](settings.md)。
 
-已使用当前 0001 结构的五表库直接追加 0002。**仅早于该结构的旧开发库需要重建。** 重跑已登记的初始迁移不会修改旧表。设备主表、分类配置和分钟历史直接定义在初始建表中，没有额外升级脚本。停服并确认数据可丢弃后，仅删除 kagami 下 `.wrangler/state/v3/`、`.local-debug/state/v3/` 以及旧版 `.local-debug/state/` 内的 d1 和 kv 子目录。此操作会清空本地设备、历史和配置。保留 `.dev.vars`、调试客户端配置和证书。普通库执行 `pnpm db:migrate`，隔离库按[本地调试流程](../../README.md#本地上报调试)执行 `pnpm debug:seed`。`pnpm debug:clear` 只注销调试设备。
+开发阶段仅维护一份初始建表。旧开发库若缺少 `inspection_from_ms` 或 `history_revision`，应先备份再重建。 重跑已登记的初始迁移不会修改旧表。设备主表、分类配置和分钟历史直接定义在初始建表中，没有额外升级脚本。停服并确认数据可丢弃后，仅删除 kagami 下 `.wrangler/state/v3/`、`.local-debug/state/v3/` 以及旧版 `.local-debug/state/` 内的 d1 和 kv 子目录。此操作会清空本地设备、历史和配置。保留 `.dev.vars`、调试客户端配置和证书。普通库执行 `pnpm db:migrate`，隔离库按[本地调试流程](../../README.md#本地上报调试)执行 `pnpm debug:seed`。`pnpm debug:clear` 只注销调试设备。
 
 ## 9. 建表与验证
 
 [0001_board.sql](../../migrations/0001_board.sql) 一次创建五张表，直接采用分钟槽位。五表使用 STRICT 和 WITHOUT ROWID，在数据库中约束 UUID 格式、分类 JSON 类型、累计列与 JSON 一致性、历史槽位和累计短键配对。字段来源、值转换与业务关系由 [ingest](../../src/lib/server/ingest/) 校验。
 
-[0002_inspection.sql](../../migrations/0002_inspection.sql) 为主表增加巡查起点和历史修订号，新增 `probe_inspections`。设备注销时通过外键级联清除。表中时间为 UTC 毫秒，周期为毫秒。
-
-| 字段 | 作用 |
-|---|---|
-| `device_uuid`、`received_ms` | 设备和最后一次成功接收时刻，共同定位区间 |
-| `from_ms`、`period_ms`、`offline_after` | 区间的规则起点、周期和离线周期数。规则失效后丢弃旧进度 |
-| `status`、`closed_ms` | 区间状态 4 或 0，活动时截止时间为 NULL，恢复后冻结为新报告接收时刻 |
-| `next_k` | 下一待处理期号，从 1 开始，已处理至 `next_k - 1` |
-| `batch_id`、`batch_start` | 本批随机令牌和首期号。进度、历史和修订在同一 D1 批次提交 |
+设备主表直接包含 `inspection_from_ms` 和 `history_revision`。巡查时钟与待补点队列放在调度 DO。补点写入和历史修订号使用同一个 D1 批次，收包不会写入额外的巡查进度。见[巡查规则](inspection.md#补点规则方案-a)。
 
 在 `kagami/` 执行 `pnpm db:migrate` 应用本地迁移，重复运行只处理尚未应用的版本。需要隔离时使用 `pnpm db:migrate --persist-to <临时目录>`。运行 `pnpm test` 会在独立的临时 D1 重新建表并验证写入、回滚和轮换，不依赖已迁移的开发库。
 

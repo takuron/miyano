@@ -1,4 +1,4 @@
-import { inspectDevices } from '../src/lib/server/storage/inspection.ts';
+import { inspectDevices } from '../src/lib/server/inspection/rolling.ts';
 import assert from 'node:assert/strict';
 import { before, after, beforeEach, test } from 'node:test';
 import { pbkdf2Sync } from 'node:crypto';
@@ -501,12 +501,12 @@ test('补点单独失效状态缓存，历史查询按权限选点，纯状态�
 	const dots = path + '/status-dots?range=24h&points=1440&end=' + now;
 	const values = async () => (await get(dots)).series[status].filter(v => v !== null);
 	assert.deepEqual(await values(), [8]);
-	await inspectDevices(db, now * 1000);
-	assert.deepEqual(await values(), [8, 4, 4, 0, 0, 0]);
+	await inspectDevices(db, { now: now * 1000, checked: 0, dirty: [], storage: new Map() });
+	assert.deepEqual(await values(), [8, 0, 0]);
 	assert.equal(counts.puts, 2);
-	const history = path + '/history?at=' + (base + 300) + '&fields=';
+	const history = path + '/history?at=' + (base + 1200) + '&fields=';
 	assert.equal((await get(history + cpu)).reported_at, base);
-	assert.equal((await get(history + status)).reported_at, base + 300);
+	assert.equal((await get(history + status)).reported_at, base + 1200);
 	const trend = await get(path + '/trends?range=24h&points=288&end=' + now + '&fields=' + cpu);
 	assert.deepEqual(trend.series[cpu].filter(v => v !== null), [42]);
 });

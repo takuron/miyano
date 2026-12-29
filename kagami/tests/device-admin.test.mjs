@@ -247,3 +247,19 @@ test('巡查健康快照在 HTTP 和 SSR 共用管理员鉴权，故障返回 50
 	delete env.SCHEDULER;
 	assert.equal(await call(url, undefined, 503), 'SERVICE_UNAVAILABLE');
 });
+
+test('登记、巡查规则变化和删除通知对应的设备，展示修改不触发复查', async () => {
+	const notified = [];
+	env.SCHEDULER = { getByName: () => ({ async fetch(url, options) {
+		assert.equal(new URL(url).pathname, '/refresh');
+		notified.push(new Headers(options.headers).get('X-Inspection-Device'));
+		return Response.json({ ok: true });
+	} }) };
+	const created = await call(root, initial);
+	const edited = await call(path + '/update', { ...version(created), description: '仅展示' });
+	assert.deepEqual(notified, [id]);
+	const active = await call(path + '/update', { ...version(edited), enabled: true });
+	const changed = await call(path + '/update', { ...version(active), expected_report_interval_s: 90 });
+	await call(path + '/delete', { ...version(changed), confirm_uuid: id });
+	assert.deepEqual(notified, [id, id, id, id]);
+});

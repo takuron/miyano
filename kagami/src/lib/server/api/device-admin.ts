@@ -120,7 +120,7 @@ export async function manageDevice(request: Request, env: App.WorkerEnv,
 	const { action, uuid } = route;
 	if (action === 'register') {
 		const created = await register(env, body);
-		await notifyScheduler(env);
+		await notifyScheduler(env, created.device_uuid);
 		return created;
 	}
 	if (!uuidPattern.test(uuid)) throw invalid();
@@ -137,6 +137,7 @@ export async function manageDevice(request: Request, env: App.WorkerEnv,
 	if (action === 'delete') {
 		if (count !== 1 || patch.confirm_uuid !== uuid) throw invalid();
 		if (!await stored(deleteManagedDevice(env.DB, device))) throw conflict();
+		await notifyScheduler(env, uuid);
 		return { device_uuid: uuid, deleted: true };
 	}
 	if (action === 'rotate-psk') {
@@ -154,5 +155,10 @@ export async function manageDevice(request: Request, env: App.WorkerEnv,
 	const config = configure(device.config, patch);
 	const saved = await stored(updateDeviceConfig(env.DB, device, config));
 	if (!saved) throw conflict();
+	if (config.enabled !== device.config.enabled ||
+		config.expected_report_interval_s !== device.config.expected_report_interval_s ||
+		config.offline_after_periods !== device.config.offline_after_periods) {
+		await notifyScheduler(env, uuid);
+	}
 	return { ...config, ...saved, credential_tag: tag };
 }

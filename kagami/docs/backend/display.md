@@ -8,7 +8,7 @@
 
 | 列 | D1 类型与默认值 | 含义 |
 |---|---|---|
-| `device_uuid` | TEXT 主键，必填 | 登记时确定的规范小写 UUID，快照、历史、巡查区间和凭证均以它为外键，删除时级联 |
+| `device_uuid` | TEXT 主键，必填 | 登记时确定的规范小写 UUID，快照、历史和凭证均以它为外键，删除时级联 |
 | `enabled` | INTEGER，默认 1 | 1 接收上报，0 停止接收，独立于可见性 |
 | `expected_report_interval_s` | INTEGER，默认 300 | 期望汇报周期，单位秒，至少 60 |
 | `offline_after_periods` | INTEGER，默认 3 | 离线周期数，至少 3，见[巡查规则](../api/query.md#展示状态与巡查) |

@@ -28,35 +28,43 @@ test('优先保障巡查，等待加分，跳过成本超过余额的任务', ()
 });
 
 // 用可控时钟模拟 DO 的持久状态和实例回收。真实 D1 语句由巡查存储测试覆盖。
-function harness() {
-	let stored, wake = null;
+function harness(targets = []) {
+	const stored = new Map();
+	let wake = null;
 	const storage = {
-		async get() { return structuredClone(stored); },
-		async put(_, p) { stored = structuredClone(p); },
+		async get(key = 'schedule') { return structuredClone(stored.get(key)); },
+		async put(key, p) { stored.set(key, structuredClone(p)); },
+		async delete(key) { stored.delete(key); },
 		async transaction(fn) { return fn(storage); },
 		async getAlarm() { return wake; },
 		async setAlarm(at) { wake = at; },
 		async deleteAlarm() { wake = null; }
 	};
 	let interval = 60, count = 0, fail = false;
+	const batches = [];
 	const DB = {
+		async batch(statements) {
+			batches.push(JSON.parse(statements[1].input).length);
+			return [{}, { meta: { changes: batches.at(-1) } }];
+		},
 		prepare() {
 			return {
-				bind() { return this; }, async first(name) {
+				bind(input) { this.input = input; return this; },
+				async all() {
+					count++;
+					if (fail) throw new Error('临时故障');
+					return { results: targets };
+				},
+				async first(name) {
 					return name === 'ms' ? Date.now() : { key: 'tick_s', value: JSON.stringify(interval), revision: 1 };
 				}
 			};
-		},
-		async batch() {
-			count++;
-			if (fail) throw new Error('临时故障');
-			return [{ meta: { changes: 0 } }, { meta: { changes: 0 } }, { results: [] }, { meta: { changes: 0 } }];
 		}
 	};
 	const create = () => new InspectionScheduler({ storage }, { DB });
 	let instance = create();
 	return {
-		storage, calls: () => count, fail: value => { fail = value; }, restart: () => { instance = create(); },
+		storage, batches, calls: () => count, fail: value => { fail = value; }, restart: () => { instance = create(); },
 		change: n => { interval = n; },
 		check: (action = 'check', body = String(Date.now())) => instance.fetch(new Request('https://scheduler/' + action, { method: 'POST', body })),
 		health: async () => (await instance.fetch(new Request('https://scheduler/health'))).json(),
@@ -143,4 +151,23 @@ test('内部时间戳须为非负安全整数，初始化期间如实显示有�
 	plan.lease.until = 0;
 	await h.storage.put('schedule', plan);
 	assert.equal((await h.health()).running, false);
+});
+
+test('DO 重启后从队列继续补点，空轮不重查设备，跨轮积压可见', async t => {
+	t.mock.timers.enable({ apis: ['Date'], now: 10 * tick });
+	const h = harness(Array.from({ length: 61 }, () => ({
+		uuid: crypto.randomUUID(), r: tick, p: 5 * tick, start: 0, x: 3
+	})));
+	await h.check();
+	await h.run();
+	for (const i of [11, 12, 13, 14]) {
+		h.restart();
+		t.mock.timers.setTime(i * tick);
+		await h.run();
+		assert.equal(h.calls(), 1);
+		assert.equal((await h.storage.get()).inspection.pending, Math.max(0, 61 - 30 * (i - 10)));
+		if (i === 12) assert.ok((await h.health()).reasons.includes('BACKLOG'));
+	}
+	assert.deepEqual(h.batches, [30, 30, 1]);
+	assert.equal((await h.health()).status, 'ok');
 });

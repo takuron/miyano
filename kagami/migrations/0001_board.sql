@@ -26,6 +26,8 @@ CREATE TABLE probe_devices (
     asset_metadata TEXT CHECK (asset_metadata IS NULL OR (json_valid(asset_metadata) AND json_type(asset_metadata) = 'object')),
     revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
     updated_at INTEGER NOT NULL DEFAULT (unixepoch()) CHECK (updated_at >= 0),
+    inspection_from_ms INTEGER NOT NULL DEFAULT 0,
+    history_revision INTEGER NOT NULL DEFAULT 0,
     CHECK (visibility = 0 OR name IS NOT NULL)
 ) STRICT, WITHOUT ROWID;
 

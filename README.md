@@ -59,7 +59,7 @@ Board 默认只补入接入延迟。地理与自治系统信息、公网地址�
 
 [HTTP API v1](kagami/docs/api/http.md) 已支持单管理员登录、刷新、身份查询和注销。[单机管理 API](kagami/docs/api/device-admin.md) 支持登记机器、读取和修改管理参数、轮换 PSK 及永久删除。认证、管理和查询路径统一使用 `/api/v1/`。例如 `GET /api/v1/devices?all=true` 默认只列公开设备，传有效管理员 Access JWT 可列出全部设备。按[管理员配置说明](kagami/README.md#管理员认证-api)设置三个独立 Secret。升级前将占用 `/api` 或其子路径的探针入口迁出，并同步 Agent。
 
-使用 Node.js 24 或 26 和 pnpm 12。首次安装后启动支持热更新的开发服务器。设备主表和分钟历史已合入[初始建表](kagami/migrations/0001_board.sql)，已有该版五表的数据库可直接追加[巡查迁移](kagami/migrations/0002_inspection.sql)。升级时先迁移目标 D1，再切换带有 DO 绑定和 Cron 的 Worker。更早的开发库见[本地重建说明](kagami/docs/backend/database.md#82-分类配置与本地重建)。
+使用 Node.js 24 或 26 和 pnpm 12。首次安装后启动支持热更新的开发服务器。[初始建表](kagami/migrations/0001_board.sql)包含五张业务表、巡查起点和历史修订号。调度 DO 缓存每台设备的下次检查期限，缺报时尽力补写最近两个已过宽限期的状态点。更早的开发库见[本地重建说明](kagami/docs/backend/database.md#82-分类配置与本地重建)。
 
 ```sh
 cd kagami

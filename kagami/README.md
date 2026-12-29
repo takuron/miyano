@@ -41,7 +41,7 @@ openssl rand -base64 32
 
 ## 单机管理 API
 
-先按上节登录，所有[单机管理请求](docs/api/device-admin.md)均须有效的管理员 Access JWT。登记和轮换还需配置 `PSK_MASTER_KEY_V1`。完成下方巡查迁移后，原设备和探针协议保持兼容。
+先按上节登录，所有[单机管理请求](docs/api/device-admin.md)均须有效的管理员 Access JWT。登记和轮换还需配置 `PSK_MASTER_KEY_V1`。巡查只影响面板的历史状态点，探针协议不变。
 
 1. 向 `POST /api/v1/admin/devices` 提交[初始配置](docs/api/device-admin.md#21-登记机器)。必填 UUID、PSK、名称、是否接收和可见性。各 Board 使用相同设备 UUID 和独立 PSK。凭证只写不读。
 2. 用 `GET /api/v1/admin/devices/{uuid}` 读取配置。查看私有机器的监控数据时，用相同凭证请求 `GET /api/v1/devices/{uuid}`。
@@ -94,19 +94,19 @@ pnpm debug:serve
 
 `probe_devices` 保存设备登记信息、是否接收上报、展示资料、权限和巡查设置。登记时同步创建空快照和凭证。内部登记工具默认启用接收、私有展示、继承全局策略，管理 API 在登记时显式指定接收和可见性。公开前须设置展示名称。禁用保留数据，注销主行会级联清除快照、历史和凭证。公开过滤已启用，管理界面尚未实现。
 
-**升级顺序**
+**初始化**
 
-1. 已使用[分钟历史五表](migrations/0001_board.sql)的数据库直接应用 [0002_inspection.sql](migrations/0002_inspection.sql)，保留已有数据。普通本地库执行 `pnpm db:migrate`，隔离调试库执行 `pnpm debug:seed`。只有更早且结构不兼容的开发库才需参考[重建说明](docs/backend/database.md#82-分类配置与本地重建)。
+1. [初始建表](migrations/0001_board.sql)直接创建五张业务表并包含巡查字段。普通本地库执行 `pnpm db:migrate`，隔离调试库执行 `pnpm debug:seed`。旧开发库若缺少巡查字段，见[本地重建说明](docs/backend/database.md#82-分类配置与本地重建)。
 2. 先迁移目标 D1，再切换 Worker。自定义部署配置同步[模板](wrangler.jsonc)中的 `SCHEDULER` 绑定、SQLite 类迁移和 `0 */4 * * *` Cron。无需新增密钥或修改 Suzu。测试与离线脚本使用[独立 D1 配置](wrangler.storage.jsonc)。
-3. 管理 API 登记设备或后端保存调度配置时提醒调度器。已有设备的部署也可等待下一次 UTC 四小时整点检查自动启动。用管理员 Access JWT 调用[调度健康度接口](docs/api/scheduler.md)，首次初始化前返回 `unknown`。读取接口不会启动任务。
+3. 管理 API 登记、删除、切换启停或修改巡查规则时按设备提醒调度器，后端保存调度配置也会通知。已有设备的部署也可等待下一次 UTC 四小时整点检查自动启动。用管理员 Access JWT 调用[调度健康度接口](docs/api/scheduler.md)，首次初始化前返回 `unknown`。读取接口不会启动任务。
 
 ```sh
 curl -H "Authorization: Bearer ${ACCESS_TOKEN}" 'https://board.example/api/v1/admin/scheduler/health'
 ```
 
-[调度 DO](docs/backend/inspection.md)按最近期限设置 Alarm。基础时间格 `scheduler.tick_s` 默认 60 秒，设备巡查每格一批，最多处理 30 台状态变化和 30 个历史点，余项留到下一格。HTTP 探测、通知和 Queues 仍预留。
+[调度 DO](docs/backend/inspection.md)按最近期限设置 Alarm。基础时间格 `scheduler.tick_s` 默认 60 秒，每格只复查到期或配置有变化的设备。DO 保存下次检查期限和先入先出的补点队列，每格最多处理 30 点，余下最多保留 512 点。HTTP 探测、通知和 Queues 仍预留。
 
-设备期望汇报周期 P 默认 300 秒，离线周期数 X 默认 3。[实时状态](docs/api/query.md#展示状态与巡查)满 2P 降级、满 XP 离线。[历史补点](docs/backend/inspection.md#补点规则方案-a)逐期等待一个 P，只写降级或离线，保留最近一期。恢复后也不追补该期。补点不改变最后汇报时间，历史点不再保证对应一份报告。
+设备期望汇报周期 P 默认 300 秒，离线周期数 X 默认 3。[实时状态](docs/api/query.md#展示状态与巡查)满 2P 降级、满 XP 离线。[历史补点](docs/backend/inspection.md#补点规则方案-a)以最后收到的有效报告为基准，保留最近一期给真实报告，只尝试为此前两个周期补写降级或离线状态。恢复后放弃旧缺口。漏跑、队列过载或设备恢复都可能留下空格。补点不改变最后汇报时间，历史点不再保证对应一份报告。
 
 ## 分钟历史
 

@@ -2,7 +2,6 @@ import type { D1Database } from '@cloudflare/workers-types';
 import { categories, type CollectionPolicy, type Peer, type Groups } from '../ingest/catalog.ts';
 import { buildSnapshot, prepareSnapshot, validateEdge, type EdgeObservation, type Snapshot } from '../ingest/snapshot.ts';
 import type { TrafficRow } from '../ingest/traffic.ts';
-import { closeInspection } from './inspection.ts';
 import { readProbeSettings, type SettingsCache } from './settings.ts';
 
 const slots = 30 * 24 * 60;
@@ -160,10 +159,6 @@ export async function commitReport(
 			guardValues.push(settings.revisions.summary_fields, settings.revisions.history_fields,
 				settings.revisions.collection_categories, settings.revisions.collection_blacklist);
 			statements.push(insertHistory(db, uuid, token, state.revision + 1, history));
-			// 保存上一段缺报的截止时间。收包不补点，也不因 ignored 或版本冲突结束巡查。
-			if (state.received_ms !== null) {
-				statements.push(closeInspection(db, uuid, token, state.revision + 1, state.received_ms));
-			}
 		}
 
 		// 在同一 SQL 语句中取一次毫秒时钟，按旧值移动三个名额。
