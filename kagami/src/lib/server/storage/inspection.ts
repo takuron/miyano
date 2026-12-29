@@ -27,12 +27,14 @@ export function closeInspection(db: D1Database, uuid: string, token: string, rev
 }
 
 // 先排除旧规则、已停收和完成的区间。每轮清理也有上限。
-const clean = `DELETE FROM probe_inspections WHERE (device_uuid,received_ms) IN (
+const obsolete = `
 	SELECT i.device_uuid,i.received_ms FROM probe_inspections i JOIN probe_devices d USING(device_uuid)
 	WHERE d.enabled=0 OR i.from_ms<>d.inspection_from_ms
+		OR i.period_ms<>d.expected_report_interval_s*1000 OR i.offline_after<>d.offline_after_periods
 		OR (closed_ms IS NOT NULL AND (i.next_k >= (closed_ms-i.received_ms)/period_ms
 			OR closed_ms < ?1-2592000000))
-	LIMIT ${limit})`;
+	LIMIT ${limit}`;
+const clean = `DELETE FROM probe_inspections WHERE (device_uuid,received_ms) IN (${obsolete})`;
 
 // 仅在进入降级、离线时更新。避免从上一个规则生效前或保留窗口外开始逐点追赶。
 const transitions = `WITH candidates AS (
@@ -44,7 +46,8 @@ const transitions = `WITH candidates AS (
 ), changes_due AS (
 	SELECT c.*, CASE WHEN ?1-c.received_ms>=p*x THEN 0 ELSE 4 END AS observed
 	FROM candidates c LEFT JOIN probe_inspections i USING(device_uuid,received_ms)
-	WHERE i.status IS NULL OR (i.status=4 AND ?1-c.received_ms>=p*x)
+	WHERE i.status IS NULL OR (i.from_ms=c.start AND i.period_ms=c.p AND i.offline_after=c.x
+		AND i.status=4 AND ?1-c.received_ms>=p*x)
 	ORDER BY c.received_ms + p * CASE WHEN i.status IS NULL THEN 2 ELSE x END,c.device_uuid
 	LIMIT ${limit}
 )`;
@@ -101,7 +104,7 @@ export async function inspectDevices(db: D1Database, nowMs?: number) {
 	if (now === null || !Number.isSafeInteger(now) || now < 0) throw new RangeError('无效的巡查时间');
 	const token = crypto.randomUUID();
 	const lower = (Math.floor(now / 60000) - slots + 1) * 60000;
-	const [, changed, progress, history] = await db.batch([
+	const [cleaned, changed, progress, history] = await db.batch([
 		db.prepare(clean).bind(now),
 		db.prepare(discover).bind(now),
 		db.prepare(advance).bind(now, lower, token),
@@ -111,8 +114,9 @@ export async function inspectDevices(db: D1Database, nowMs?: number) {
 	]);
 	const processed = (progress.results as { count: number }[]).reduce((n, row) => n + row.count, 0);
 	// 恰好用完整批时才核对剩余工作，不把没有积压的正常满批误报成降级。
-	const more = (processed === limit || changed.meta.changes === limit) && Boolean(await db.prepare(
-		`SELECT EXISTS(${transitions} SELECT 1 FROM changes_due)
+	const full = cleaned.meta.changes === limit || processed === limit || changed.meta.changes === limit;
+	const more = full && Boolean(await db.prepare(
+		`SELECT EXISTS(${obsolete}) OR EXISTS(${transitions} SELECT 1 FROM changes_due)
 			OR EXISTS(${pending} SELECT 1 FROM due WHERE first_k<stop_k) AS pending`
 	).bind(now, lower).first('pending'));
 	return { changed: changed.meta.changes, written: history.meta.changes, more };

@@ -37,7 +37,7 @@ cargo run --manifest-path suzu/Cargo.toml -- --config suzu/docs/config.example.t
 
 要启用汇报，请复制[配置模板](suzu/docs/config.example.toml)，取消顶层 `device_uuid` 的注释并填写登记值。每个 `[[boards]]` 只需填写 `base_url` 和 `psk_base64`，其余选项可省略，见[最小配置](suzu/docs/config.md#2-单个和多个-board)。旧版只配权限的目标需补齐凭证或移除。每个 Board 有独立异步任务，所有目标共用一个网络工作线程。默认 `use_websocket = true`，WSS 建连遇到可重试错误时立即尝试 HTTPS POST。设为 `false` 时只发 POST。收到验签通过且匹配的确认后不再重发。
 
-Suzu 每次收到 HTTP 403 都会在标准错误中提示检查访问规则，并按[重试策略](protocol/transport.md#8-异常响应和处理)继续尝试。401 仍停止该目标，429 暂停两条通道。此调整兼容现有 v1 面板，无需更改配置。
+Suzu 每次收到 HTTP 403 都会在标准错误中提示检查访问规则，并按[重试策略](protocol/transport.md#8-异常响应和处理)继续尝试。401 仍停止该目标，429 暂停两条通道，升级被限流时保留待发报告。Suzu 接受最长 24 小时的 `Retry-After`，超过上限则忽略该头，仍至少冷却 60 秒。此调整兼容现有 v1 面板，无需更改配置。
 
 默认只接受 HTTPS 父入口。仅在隔离测试中使用 `--insecure-report-debug`，它对所有目标关闭 TLS 证书验证，并允许显式配置 HTTP 父入口。不要使用真实凭证或敏感数据。
 

@@ -50,7 +50,7 @@ function harness() {
 		async batch() {
 			count++;
 			if (fail) throw new Error('临时故障');
-			return [{}, { meta: { changes: 0 } }, { results: [] }, { meta: { changes: 0 } }];
+			return [{ meta: { changes: 0 } }, { meta: { changes: 0 } }, { results: [] }, { meta: { changes: 0 } }];
 		}
 	};
 	const create = () => new InspectionScheduler({ storage }, { DB });
@@ -58,7 +58,7 @@ function harness() {
 	return {
 		storage, calls: () => count, fail: value => { fail = value; }, restart: () => { instance = create(); },
 		change: n => { interval = n; },
-		check: (action = 'check') => instance.fetch(new Request('https://scheduler/' + action, { method: 'POST', body: String(Date.now()) })),
+		check: (action = 'check', body = String(Date.now())) => instance.fetch(new Request('https://scheduler/' + action, { method: 'POST', body })),
 		health: async () => (await instance.fetch(new Request('https://scheduler/health'))).json(),
 		async run() { wake = null; await instance.alarm(); }
 	};
@@ -123,4 +123,24 @@ test('任务失败按周期退避，休眠后保留重试期限，成功后恢�
 	assert.equal(h.calls(), 3);
 	assert.equal((await h.health()).status, 'ok');
 	assert.equal(await h.storage.getAlarm(), 15 * tick);
+});
+
+test('内部时间戳须为非负安全整数，初始化期间如实显示有效租约', async () => {
+	const h = harness();
+	for (const action of ['check', 'refresh']) {
+		for (const body of ['', ' ', '-1', '1.5', '1e3', '9007199254740992']) {
+			assert.equal((await h.check(action, body)).status, 400);
+		}
+	}
+	assert.equal(await h.storage.get(), undefined);
+	await h.check();
+	const plan = await h.storage.get();
+	plan.lease = { id: 'test', until: Date.now() + tick };
+	await h.storage.put('schedule', plan);
+	const health = await h.health();
+	assert.equal(health.status, 'unknown');
+	assert.equal(health.running, true);
+	plan.lease.until = 0;
+	await h.storage.put('schedule', plan);
+	assert.equal((await h.health()).running, false);
 });

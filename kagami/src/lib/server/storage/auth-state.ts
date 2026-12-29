@@ -134,7 +134,7 @@ export async function createSession(env: Bindings, sid: string, session: Session
 	]);
 }
 
-/** 仅轮换已校验且尚未过期的一代，冲突不重试。 */
+/** 仅轮换已校验且尚未过期的一代。返回 rotated、expired 或 conflict，冲突不重试。 */
 export async function rotateSession(db: D1Database, sid: string, revision: number,
 	session: Session & { remember: true }, nextHash: string) {
 	const update = db.prepare(`UPDATE board_settings SET revision=revision+1,updated_at=unixepoch(),
@@ -149,7 +149,11 @@ export async function rotateSession(db: D1Database, sid: string, revision: numbe
 			SELECT key FROM board_settings WHERE category='auth_session'
 			AND (json_extract(value,'$.expires_at')<=unixepoch() OR json_extract(value,'$.credential_version')!=?)
 			LIMIT 5)`).bind(session.credential_version)]);
-	return result.results.length === 1;
+	if (result.results.length === 1) return 'rotated';
+	// 条件更新可能跨过截止秒，仅在未写入时用数据库时钟复核到期状态。
+	const current = await db.prepare('SELECT unixepoch() AS current_s').first<number>('current_s');
+	if (current === null) throw new Error('无法读取会话时间');
+	return current >= session.expires_at ? 'expired' : 'conflict';
 }
 
 /** Access 可撤销已轮换的同一会话，仅凭 Refresh 时须在删除时再次匹配摘要。 */

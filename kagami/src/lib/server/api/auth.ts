@@ -70,13 +70,16 @@ async function refresh(env: App.WorkerEnv, auth: Credentials, mode: Mode, token:
 	if (!row || row.value.credential_version !== auth.version) throw revoked();
 	const session = row.value;
 	if (session.mode !== mode) throw invalid();
-	if (session.expires_at <= now()) throw new ApiError(401, 'SESSION_EXPIRED');
+	const current = now();
+	if (session.expires_at <= current) throw new ApiError(401, 'SESSION_EXPIRED');
 	if (!session.remember || session.expires_at !== exp || generation !== session.generation ||
 		session.refresh_hash !== await tokenHash(token)) throw revoked();
 
-	const tokens = await issue(auth, sid, now(), exp, session.generation + 1);
+	const tokens = await issue(auth, sid, current, exp, session.generation + 1);
 	const hash = await tokenHash(tokens.refresh!);
-	if (!await stored(rotateSession(env.DB, sid, row.revision, session, hash))) {
+	const result = await stored(rotateSession(env.DB, sid, row.revision, session, hash));
+	if (result === 'expired') throw new ApiError(401, 'SESSION_EXPIRED');
+	if (result === 'conflict') {
 		throw new ApiError(409, 'REFRESH_CONFLICT');
 	}
 	return signed(auth, session, tokens);

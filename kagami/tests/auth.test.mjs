@@ -229,3 +229,25 @@ test('刷新提交前注销时返回冲突，不会恢复会话。D1 删除失�
 	assert.equal(await data(await call('refresh', { refresh_token }), 409), 'REFRESH_CONFLICT');
 	await data(await call('refresh', { refresh_token }), 401);
 });
+
+test('页面查询串不进入认证 API，直接 HTTP 仍拒绝查询串', async () => {
+	const response = await apiClient(new Request(origin + '/login?/submit',
+		request('login', user, { origin })), env).login();
+	const cookie = cookies(response);
+	await data(response);
+	await data(await apiClient(new Request(origin + '/admin?tab=1', { headers: { cookie } }), env).me());
+	await data(await call('me?tab=1', undefined, { cookie }), 400);
+	await data(await call('login?/submit', user, { origin }), 400);
+});
+
+test('刷新提交跨过 D1 截止秒时报告过期', async () => {
+	const { refresh_token, session_expires_at } = await data(await call('login', bearer));
+	env.DB = {
+		prepare(sql) {
+			if (sql.includes('AS current_s')) return { first: async () => session_expires_at };
+			return db.prepare(sql);
+		},
+		async batch() { return [{ results: [] }]; }
+	};
+	assert.equal(await data(await call('refresh', { refresh_token }), 401), 'SESSION_EXPIRED');
+});

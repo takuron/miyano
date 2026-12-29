@@ -11,7 +11,9 @@ export interface MasterKey {
 export function masterKey(env: App.WorkerEnv, version: number) {
 	const key = env.PSK_MASTER_KEY_V1;
 	if (version !== 1 || !key || !/^[A-Za-z0-9+/]{43}=$/.test(key)) throw new Error('主密钥不可用');
-	return Uint8Array.from(atob(key), c => c.charCodeAt(0));
+	const raw = atob(key);
+	if (raw.length !== 32 || btoa(raw) !== key) throw new Error('主密钥不可用');
+	return Uint8Array.from(raw, c => c.charCodeAt(0));
 }
 
 function parameters(uuid: string, version: number, revision: number, iv: Uint8Array<ArrayBuffer>) {

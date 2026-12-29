@@ -70,34 +70,50 @@ fn parse(bytes: &[u8]) -> Option<(Status, Option<String>)> {
     Some((status, file.message))
 }
 
-/// Reads one local declaration, degrading invalid content without echoing it.
+/// Reads a local declaration, returning None for invalid content.
 ///
 /// # Errors
 /// Returns an I/O error if the configured file cannot be read.
-// // 读取本轮本地声明，内容非法时降级且不回显原文。
+// // 读取本轮本地声明，内容非法时返回 None。
 // //
 // // # 错误
 // // 无法读取已配置的文件时返回 I/O 错误。
-pub(crate) fn read(path: &Path) -> io::Result<(Status, Option<String>)> {
+pub(crate) fn read(path: &Path) -> io::Result<Option<(Status, Option<String>)>> {
+    let mut options = File::options();
+    // Unix 先以非阻塞方式打开，避免路径被替换为没有写端的管道时卡住采样。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(nix::libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
     if !path.metadata()?.is_file() {
         return Err(io::Error::other("Expected a regular status file"));
     }
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 <= MAX_BYTES
-        && let Some(declaration) = parse(&bytes)
-    {
-        return Ok(declaration);
+    let file = options.read(true).open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("Expected a regular status file"));
     }
-    eprintln!("Invalid status file. Reporting degraded status.");
-    Ok((Status::Degraded, Some("Invalid server status file.".into())))
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Ok(None);
+    }
+    Ok(parse(&bytes))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_fifo_without_waiting_for_a_writer() {
+        let path = std::env::temp_dir().join(format!("suzu-fifo-{}", rand::random::<u64>()));
+        nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRUSR).unwrap();
+        assert!(read(&path).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn version_is_top_level_unique_and_order_independent() {

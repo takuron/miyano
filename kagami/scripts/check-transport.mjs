@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { getPlatformProxy } from 'wrangler';
+import { masterKey } from '../src/lib/server/storage/devices.ts';
 import { registerDevice, deleteDevice } from '../src/lib/server/storage/index.ts';
 import { localClient, client as createClient } from './client.mjs';
 
@@ -76,7 +77,7 @@ async function check() {
 	console.log('本地 WSS 握手、Ping/Pong、验签、载荷拒绝、两种 ACK、跨连接限流均通过。');
 }
 
-async function checkChannels(first) {
+async function checkChannels(first, master) {
 	const id = randomUUID();
 	const key = randomBytes(32);
 	const agent = createClient(id, key, client.url, readFileSync('.local-debug/cert.pem'));
@@ -129,12 +130,12 @@ async function checkChannels(first) {
 
 const proxy = await getPlatformProxy({ configPath: 'wrangler.storage.jsonc', persist: { path: '.local-debug/state/v3' }, remoteBindings: false });
 const { DB, PSK_MASTER_KEY_V1 } = proxy.env;
-const master = { version: 1, bytes: Buffer.from(PSK_MASTER_KEY_V1, 'base64') };
 try {
+	const master = { version: 1, bytes: masterKey({ PSK_MASTER_KEY_V1 }, 1) };
 	await registerDevice(DB, uuid, psk, master);
 	try {
 		await check();
-		for (const first of ['post', 'ws', 'both']) await checkChannels(first);
+		for (const first of ['post', 'ws', 'both']) await checkChannels(first, master);
 		console.log('本地 HTTPS POST 首报、拒绝、双向重传、并发去重和跨通道限流均通过。');
 	} finally {
 		await deleteDevice(DB, uuid);

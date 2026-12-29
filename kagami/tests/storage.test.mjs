@@ -690,3 +690,10 @@ test('三种延迟独立于采集大类，黑名单逐项排除且保留业务�
 		await saveSetting(proxy.env, 'probe', key, values[key], revisions[key] + 2);
 	}
 });
+
+test('主密钥拒绝非规范 Base64 填充位', async () => {
+	const { masterKey } = await import('../src/lib/server/storage/devices.ts');
+	const canonical = Buffer.alloc(32).toString('base64');
+	assert.equal(masterKey({ PSK_MASTER_KEY_V1: canonical }, 1).length, 32);
+	assert.throws(() => masterKey({ PSK_MASTER_KEY_V1: canonical.slice(0, -2) + 'B=' }, 1));
+});

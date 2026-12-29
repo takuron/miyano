@@ -1,5 +1,5 @@
 use super::schedule::Schedule;
-use crate::data::{NetworkOptions, SnapshotStore};
+use crate::data::{NetworkOptions, SnapshotStore, Status};
 use crate::probe;
 use std::num::NonZeroU64;
 use std::path::PathBuf;
@@ -13,6 +13,7 @@ pub(super) struct Sampling {
     sampler: probe::Sampler,
     status_file: Option<PathBuf>,
     ready: bool,
+    warned: bool,
     store: Arc<SnapshotStore>,
 }
 
@@ -36,6 +37,7 @@ impl Sampling {
             schedule: Schedule::new(interval),
             status_file,
             ready: false,
+            warned: false,
             sampler: probe::Sampler::new(started, network),
             store,
         }
@@ -60,13 +62,26 @@ impl Sampling {
             .map(probe::status::read)
             .transpose()
         {
-            Ok(value) => value,
+            Ok(Some(None)) => {
+                if !self.warned {
+                    eprintln!("Invalid status file. Reporting degraded status.");
+                }
+                self.warned = true;
+                Some((Status::Degraded, Some("Invalid server status file.".into())))
+            }
+            Ok(value) => {
+                self.warned = false;
+                value.flatten()
+            }
             Err(error) => {
                 self.ready = false;
-                eprintln!(
-                    "Cannot read status file ({:?}). Skipping sample.",
-                    error.kind()
-                );
+                if !self.warned {
+                    eprintln!(
+                        "Cannot read status file ({:?}). Skipping sample.",
+                        error.kind()
+                    );
+                }
+                self.warned = true;
                 return false;
             }
         };
@@ -109,6 +124,7 @@ mod tests {
         assert!(!sampling.tick(Duration::from_secs(1)));
         assert!(Arc::ptr_eq(&first, &store.latest()));
         assert!(sampling.tick(Duration::from_secs(2)));
+        assert!(sampling.warned);
         let degraded = store.latest();
         assert_eq!(degraded.status, Status::Degraded);
         assert_eq!(
@@ -123,6 +139,7 @@ mod tests {
         fs::remove_dir(&file).unwrap();
         fs::write(&file, r#"{"version":1,"status":8}"#).unwrap();
         assert!(sampling.tick(Duration::from_secs(6)));
+        assert!(!sampling.warned);
         let recovered = sampling.report_store().unwrap().latest();
         assert_eq!(recovered.status, Status::Normal);
         assert!(!recovered.fields().contains_key("message"));

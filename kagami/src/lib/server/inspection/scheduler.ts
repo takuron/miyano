@@ -49,6 +49,10 @@ export class InspectionScheduler {
 		const path = new URL(request.url).pathname;
 		if (path === '/health' && request.method === 'GET') return Response.json(await this.health());
 		if (request.method !== 'POST' || (path !== '/check' && path !== '/refresh')) return new Response(null, { status: 404 });
+		const raw = await request.text();
+		const time = Number(raw);
+		if (!/^(0|[1-9]\d*)$/.test(raw) || !Number.isSafeInteger(time)) return new Response(null, { status: 400 });
+		const window = Math.floor(time / fourHours);
 		// 在修复缺失的唤醒前记录健康判定，保底检查本身不保留历史。
 		if (path === '/check') {
 			const snapshot = await this.health();
@@ -56,8 +60,6 @@ export class InspectionScheduler {
 				console.warn('巡查调度异常', snapshot.reasons);
 			}
 		}
-		const window = Math.floor(Number(await request.text()) / fourHours);
-		if (!Number.isSafeInteger(window)) return new Response(null, { status: 400 });
 		const now = Date.now();
 		await this.state.storage.transaction(async tx => {
 			const plan: Plan = await tx.get<Plan>(key) ?? {
@@ -155,13 +157,13 @@ export class InspectionScheduler {
 		const now = Date.now();
 		const storage = this.state.storage;
 		const [plan, alarm] = await Promise.all([storage.get<Plan>(key), storage.getAlarm()]);
+		const running = !!plan?.lease && plan.lease.until > now;
 		if (!plan || !plan.version) return {
 			observed_at: seconds(now), status: 'unknown', reasons: ['NOT_INITIALIZED'],
 			tick_s: null, alarm_at: seconds(alarm), expected_wake_at: plan ? seconds(expected(plan)) : null,
-			running: false, reconciling: !!plan, tasks: null, budget: null, recent: null
+			running, reconciling: !!plan, tasks: null, budget: null, recent: null
 		};
 		const wake = expected(plan);
-		const running = !!plan.lease && plan.lease.until > now;
 		const ready = plan.tasks.filter(t => Math.max(t.due, t.retryAt) <= now);
 		const lag = ready.map(t => now - t.due);
 		const carried = lag.filter(ms => ms >= plan.tick).length;

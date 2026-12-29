@@ -5,10 +5,21 @@ import { isPlainText } from './fields.ts';
 
 // 在格式校验后排除私网、回环、链路本地、运营商共享及组播保留地址。
 function isPublicV4(ip: string) {
-	const [a, b] = ip.split('.').map(Number);
+	const [a, b, c, d] = ip.split('.').map(Number);
 	return a > 0 && a < 224 && a !== 10 && a !== 127 &&
 		!(a === 169 && b === 254) && !(a === 172 && b >= 16 && b <= 31) &&
-		!(a === 192 && b === 168) && !(a === 100 && b >= 64 && b <= 127);
+		!(a === 192 && (b === 168 || (b === 0 && (c === 2 || (c === 0 && d !== 9 && d !== 10))))) &&
+		!(a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) &&
+		!(a === 203 && b === 0 && c === 113) && !(a === 100 && b >= 64 && b <= 127);
+}
+
+// 仅接受 2000::/3，按数值排除文档及基准测试前缀，兼容前导零与压缩写法。
+function isPublicV6(ip: string) {
+	const [first, second, third] = ip.split(':', 3);
+	const a = parseInt(first, 16);
+	const b = parseInt(second || '0', 16);
+	return a >= 0x2000 && a <= 0x3fff && !(a === 0x2001 && (b === 0xdb8 || (b === 2 && !parseInt(third, 16)))) &&
+		!(a === 0x3fff && b < 0x1000);
 }
 
 /** 从 POST 或 Upgrade 请求提取接入信息。无效字段单独省略，RTT 单位为毫秒。 */
@@ -38,7 +49,7 @@ export function observePeer(request: Request, settings: CollectionPolicy) {
 		const v6 = allowed('network.ipv6');
 		const ip = (v4 || v6) && request.headers.get('CF-Connecting-IP');
 		if (v4 && ip && isIP(ip) === 4 && isPublicV4(ip)) peer['network.ipv4'] = ip;
-		if (v6 && ip && /^[23][0-9a-f]{3}:/i.test(ip) && !ip.includes('%') && isIP(ip) === 6) peer['network.ipv6'] = ip;
+		if (v6 && ip && !ip.includes('%') && isIP(ip) === 6 && isPublicV6(ip)) peer['network.ipv6'] = ip;
 	}
 	return { peer, rtt: typeof rtt === 'number' && Number.isFinite(rtt) && rtt >= 0 ? rtt : undefined };
 }

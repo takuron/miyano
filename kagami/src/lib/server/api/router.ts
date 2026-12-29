@@ -64,11 +64,12 @@ async function readBody(request: CF.Request) {
 	return body as Record<string, unknown>;
 }
 
-async function dispatch(request: CF.Request, env: App.WorkerEnv, path: string) {
+async function dispatch(request: CF.Request, env: App.WorkerEnv, path: string, source: 'http' | 'page' = 'http') {
 	const devicePath = path === devices || path.startsWith(devices + '/');
 	const adminPath = path === adminDevices || path.startsWith(adminDevices + '/');
 	const cache = devicePath || adminPath || path === health ? 'private, no-store' : 'no-store';
 	try {
+		// 页面查询串只供页面路由使用。内部目标由客户端固定，仍校验原始来源、方法和请求体。
 		const url = new URL(request.url);
 		const action = path.slice(prefix.length);
 		const route = devicePath ? matchQuery(path.slice(devices.length)) : null;
@@ -76,7 +77,7 @@ async function dispatch(request: CF.Request, env: App.WorkerEnv, path: string) {
 		const method = management?.method ?? (route || path === health ? 'GET' : path.startsWith(prefix) && routes.get(action));
 		if (!method) throw new ApiError(404, 'NOT_FOUND');
 		if (method !== request.method) throw new ApiError(405, 'METHOD_NOT_ALLOWED', { Allow: method });
-		if (url.protocol !== 'https:' || (!route && request.url.includes('?')) || request.url.includes('#') ||
+		if (url.protocol !== 'https:' || (!route && source === 'http' && request.url.includes('?')) || request.url.includes('#') ||
 			request.url.includes('\\') || url.username || url.password || request.headers.has('Upgrade')) {
 			throw new ApiError(400, 'INVALID_REQUEST');
 		}
@@ -135,7 +136,7 @@ function deviceClient(request: CF.Request, env: App.WorkerEnv) {
 	}
 	// 管理写操作只转交原始请求。公开页面不允许借用随请求携带的管理员凭证。
 	function write(tail: string) {
-		return dispatch(request, env, management ? adminDevices + tail : '/api');
+		return dispatch(request, env, management ? adminDevices + tail : '/api', 'page');
 	}
 	return {
 		schedulerHealth: () => get(null, '', {}, health),
@@ -158,10 +159,10 @@ function deviceClient(request: CF.Request, env: App.WorkerEnv) {
 export function apiClient(request: CF.Request, env: App.WorkerEnv) {
 	return Object.freeze({
 		...deviceClient(request, env),
-		login: () => dispatch(request, env, prefix + 'login'),
-		me: () => dispatch(request, env, prefix + 'me'),
-		refresh: () => dispatch(request, env, prefix + 'refresh'),
-		logout: () => dispatch(request, env, prefix + 'logout')
+		login: () => dispatch(request, env, prefix + 'login', 'page'),
+		me: () => dispatch(request, env, prefix + 'me', 'page'),
+		refresh: () => dispatch(request, env, prefix + 'refresh', 'page'),
+		logout: () => dispatch(request, env, prefix + 'logout', 'page')
 	});
 }
 

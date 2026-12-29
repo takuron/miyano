@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import { getPlatformProxy } from 'wrangler';
+import { masterKey } from '../src/lib/server/storage/devices.ts';
 import { registerDevice, readCredential, deleteDevice } from '../src/lib/server/storage/index.ts';
 
 process.umask(0o077);
@@ -39,7 +40,7 @@ async function provision(action) {
 	const proxy = await getPlatformProxy({ configPath: 'wrangler.storage.jsonc', persist: { path: dir + '/state/v3' }, remoteBindings: false });
 	try {
 		const { DB, PSK_MASTER_KEY_V1 } = proxy.env;
-		const bytes = Buffer.from(PSK_MASTER_KEY_V1, 'base64');
+		const bytes = masterKey({ PSK_MASTER_KEY_V1 }, 1);
 		const psk = Buffer.from(psk_base64, 'base64');
 		const credential = await readCredential(DB, uuid, (v) => {
 			if (v !== 1) throw Error('未知主密钥版本');

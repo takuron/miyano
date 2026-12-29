@@ -81,7 +81,7 @@ test('HTTP 与 SSR 强制鉴权、同源和会话检查，公开页面不能借�
 	await read(page(initial, { ...cookie, origin: 'https://other.test' }).registerDevice(), 403);
 	await read(page(undefined, cookie, '/').deviceConfig(id), 401);
 	assert.equal((await page(initial, { ...cookie, origin }, '/').registerDevice()).status, 404);
-	const editor = page(initial, { ...cookie, origin });
+	const editor = page(initial, { ...cookie, origin }, '/admin/edit?/register');
 	const config = await read(editor.registerDevice());
 	await read(editor.registerDevice(), 400);
 	assert.deepEqual(await read(page(undefined, cookie).deviceConfig(id)), config);

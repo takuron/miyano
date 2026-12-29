@@ -51,6 +51,7 @@ impl Backoff {
 struct Attempt {
     report: Report,
     sent: u32,
+    clock_wait: bool,
     due: Instant,
 }
 
@@ -59,11 +60,19 @@ impl Attempt {
         Self {
             report,
             sent: 0,
+            clock_wait: false,
             due: Instant::now(),
         }
     }
 
+    fn defer_clock(&mut self, time: u64) -> bool {
+        let wait = self.report.at.saturating_sub(time).clamp(1, 60);
+        self.due = Instant::now() + Duration::from_secs(wait);
+        !std::mem::replace(&mut self.clock_wait, true)
+    }
+
     fn begin(&mut self, limit: Duration) {
+        self.clock_wait = false;
         self.sent += 1;
         // 从实际发送时刻计算，第二、三次分别等待 A、2A。
         self.due = Instant::now() + limit * self.sent.min(2);
@@ -84,6 +93,14 @@ impl Delivery {
             active: None,
             cooldown: Instant::now(),
             missed_reports: 0,
+        }
+    }
+
+    fn cool_down(&mut self, delay: Duration, rejected: bool) {
+        self.cooldown = self.cooldown.max(Instant::now() + delay);
+        // 升级拒绝与业务报告无关。空闲连接的关闭也不能丢弃新报告。
+        if rejected && self.active.as_ref().is_some_and(|a| a.sent > 0) {
+            self.active = None;
         }
     }
 
@@ -142,9 +159,12 @@ impl Delivery {
     }
 }
 
-async fn receive(socket: &mut Option<Socket>, endpoint: &Endpoint) -> Result<u64, Failure> {
+async fn receive(socket: &mut Option<Socket>) -> Result<(&mut Socket, transport::Event), Failure> {
     match socket {
-        Some(ws) => ws.receive(endpoint).await,
+        Some(ws) => {
+            let event = ws.next_event().await?;
+            Ok((ws, event))
+        }
         None => pending().await,
     }
 }
@@ -213,19 +233,6 @@ impl Channel {
         }
     }
 
-    async fn send(&mut self, report: &Report, packet: Vec<u8>) -> Result<u64, Failure> {
-        if let Some(ws) = self.socket.as_mut() {
-            ws.send(packet).await?;
-            loop {
-                let echoed = ws.receive(&self.endpoint).await?;
-                if echoed == report.at {
-                    return Ok(echoed);
-                }
-            }
-        }
-        transport::post(self.board, &self.client, &self.endpoint, packet, report.at).await
-    }
-
     async fn deliver(&mut self, state: &mut Delivery, rx: &Input) -> Result<Option<u64>, Failure> {
         // 新报告只替换业务负载，通道选择取决于配置、实际连接和重连期限。
         if self.endpoint.websocket && self.socket.is_none() && self.reconnect.deadline.is_none() {
@@ -244,18 +251,34 @@ impl Channel {
         let Some(attempt) = state.active.as_mut() else {
             return Ok(None);
         };
-        let Some(packet) = attempt.report.packet(&self.endpoint, now()) else {
-            eprintln!(
-                "Board {}: Cannot sign report. Check the system clock.",
-                self.board
-            );
-            return Err(Failure::Drop);
+        let time = now();
+        let Some(packet) = attempt.report.packet(&self.endpoint, time) else {
+            if attempt.defer_clock(time) {
+                eprintln!(
+                    "Board {}: Clock moved backwards. Pausing report until time recovers.",
+                    self.board
+                );
+            }
+            return Ok(None);
         };
+        let deadline = Instant::now() + self.limit;
         attempt.begin(self.limit);
         let via_ws = self.socket.is_some();
-        match timeout(self.limit, self.send(&attempt.report, packet)).await {
-            Ok(Ok(at)) => Ok(Some(at)),
-            Ok(Err(err)) => {
+        let at = attempt.report.at;
+        let result = if let Some(ws) = self.socket.as_mut() {
+            ws.deliver(&self.endpoint, packet, at, deadline).await
+        } else {
+            tokio::time::timeout_at(
+                deadline,
+                transport::post(self.board, &self.client, &self.endpoint, packet, at),
+            )
+            .await
+            .ok()
+            .transpose()
+        };
+        match result {
+            Ok(Some(at)) => Ok(Some(at)),
+            Err(err) => {
                 if via_ws {
                     self.ws_failed(&err).await;
                 } else if err == Failure::Invalid {
@@ -266,7 +289,7 @@ impl Channel {
                 }
                 Err(err)
             }
-            Err(_) => {
+            Ok(None) => {
                 if via_ws {
                     self.ws_ack_timeouts += 1;
                     if self.ws_ack_timeouts >= 2 {
@@ -324,11 +347,16 @@ pub(super) async fn run(board: usize, endpoint: Endpoint, mut rx: Input) -> Resu
                 }
                 continue;
             }
-            response = receive(&mut channel.socket, &channel.endpoint) => {
+            event = receive(&mut channel.socket) => {
+                // select 只取消等待。已选中的控制帧在有界写入完成前不交还连接。
+                let response = match event {
+                    Ok((ws, event)) => ws.handle(event, &channel.endpoint, None).await,
+                    Err(err) => Err(err),
+                };
                 if let Err(err) = &response {
                     channel.ws_failed(err).await;
                 }
-                response.map(Some)
+                response
             }
             _ = state.wait() => channel.deliver(&mut state, &rx).await,
             _ = channel.reconnect.wait(state.cooldown) => {
@@ -361,17 +389,12 @@ pub(super) async fn run(board: usize, endpoint: Endpoint, mut rx: Input) -> Resu
             Failure::Stop => {
                 return Err(());
             }
-            Failure::Cooldown(delay) => {
-                let Some(until) = Instant::now().checked_add(delay) else {
-                    eprintln!("Board {board}: Reporting stopped. Invalid cooldown.");
-                    return Err(());
-                };
+            Failure::UpgradeCooldown(delay) | Failure::Cooldown(delay) => {
+                state.cool_down(delay, matches!(failure, Failure::Cooldown(_)));
                 eprintln!(
                     "Board {board}: Cooling down both channels for {}s.",
                     delay.as_secs()
                 );
-                state.cooldown = until;
-                state.active = None;
             }
             Failure::Retry => state.retry(board),
             Failure::Invalid => state.invalid_ack(),
@@ -626,5 +649,38 @@ mod tests {
             state.retry(1);
         }
         assert!(state.active.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn upgrade_preserves_pending_and_retrying_reports() {
+        let mut state = Delivery::new();
+        state.replace(sample(100));
+        let start = Instant::now();
+        state.cool_down(Duration::from_secs(300), false);
+        state.cool_down(Duration::from_secs(60), false);
+        assert_eq!(state.active.as_ref().unwrap().sent, 0);
+        state.wait().await;
+        assert_eq!(Instant::now() - start, Duration::from_secs(300));
+        begin(&mut state);
+        state.cool_down(Duration::from_secs(60), false);
+        assert_eq!(state.active.as_ref().unwrap().sent, 1);
+        state.cool_down(Duration::from_secs(60), true);
+        assert!(state.active.is_none());
+        assert_eq!(state.missed_reports, 0);
+        state.replace(sample(160));
+        state.cool_down(Duration::from_secs(60), true);
+        assert_eq!(state.active.unwrap().report.at, 160);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn clock_wait_preserves_budget_and_limits_recheck_delay() {
+        let mut attempt = Attempt::new(sample(200));
+        attempt.begin(Duration::from_secs(30));
+        assert!(attempt.defer_clock(1));
+        assert_eq!(attempt.due - Instant::now(), Duration::from_secs(60));
+        assert!(!attempt.defer_clock(198));
+        assert_eq!(attempt.due - Instant::now(), Duration::from_secs(2));
+        assert_eq!(attempt.sent, 1);
+        assert_eq!(attempt.report.at, 200);
     }
 }

@@ -127,3 +127,18 @@ test('规则变化后先恢复再巡查，同一接收起点仅按新周期补�
 	await run(19);
 	assert.deepEqual(await rows(), [[0, 8], [5, 4], [12, 0], [14, 0], [16, 0], [18, 8]]);
 });
+
+test('旧规则清理恰好满批不误报，超过一批持续提示且不更新残留旧行', async () => {
+	for (const count of [29, 30, 31, 61]) {
+		await db.prepare('DELETE FROM probe_inspections').run();
+		await db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?)
+			INSERT INTO probe_inspections(device_uuid,received_ms,from_ms,period_ms,offline_after,status,next_k)
+			SELECT ?,?+i,1,300000,3,4,1 FROM n`).bind(count, id, start).run();
+		await db.prepare('UPDATE probe_latest SET received_ms=?,reported_at=?,status=8').bind(start + count, start / 1000).run();
+		await db.prepare('UPDATE probe_devices SET inspection_from_ms=?').bind(start + 20 * minute).run();
+		assert.deepEqual(await run(20), { changed: count <= 30 ? 1 : 0, written: 0, more: count > 30 });
+		assert.equal(await db.prepare('SELECT count(*) AS n FROM probe_inspections WHERE from_ms=1 AND status=0').first('n'), 0);
+		if (count > 30) assert.equal((await run(20)).more, count > 60);
+		if (count > 60) assert.equal((await run(20)).more, false);
+	}
+});

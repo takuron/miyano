@@ -126,14 +126,16 @@ Vite 开发页面不注入后端绑定。Wrangler 预览直接运行 Worker，�
 |---|---|
 | `DB` | D1，保存最新快照、历史点、加密凭证、配置、管理员会话和限流记录 |
 | `PROBE_PATH` | Worker Secret，带前导斜杠的随机父路径。每段仅用英文字母、数字、下划线或短横线。初始化使用 24 个随机字节的无填充 Base64URL |
-| `PSK_MASTER_KEY_V1` | Worker Secret，版本 1 的 AES-256-GCM 主密钥，32 个随机字节的标准 Base64 |
+| `PSK_MASTER_KEY_V1` | Worker Secret，版本 1 的 AES-256-GCM 主密钥，32 个随机字节的规范 Base64，包含末尾 `=` 且填充位为零。本地调试脚本使用相同校验 |
 | `ADMIN_USERNAME` | 管理员用户名 |
 | `ADMIN_PASSWORD_PHC` | 管理员 PBKDF2-HMAC-SHA256 密码记录 |
 | `ADMIN_JWT_SECRET` | 独立随机的 32 字节 JWT 根密钥，标准 Base64 |
 | `SCHEDULER` | SQLite Durable Object，保存声明、调度进度与下一次 Alarm |
 | `ASSETS` | Workers 静态资源绑定，由适配器处理 |
 
-[平台绑定](src/app.d.ts)由 Worker 后端使用。遵守 [SSR 访问边界](docs/api/http.md#11-ssr-访问边界)，页面只能通过与 HTTP API 等价的内部函数获取数据，禁止直接访问任何后端数据源。开发密钥可放在 Git 忽略的 `.dev.vars` 中。
+[平台绑定](src/app.d.ts)由 Worker 后端使用。遵守 [SSR 访问边界](docs/api/http.md#11-ssr-访问边界)，页面只能通过与 HTTP API 等价的内部函数获取数据，禁止直接访问任何后端数据源。浏览器用 HttpOnly Cookie 保存 JWT。SSR 只在请求到达时读取已授权的数据并生成 HTML，每次读取都由 API 独立鉴权。登录、刷新、注销和设备写操作由浏览器显式提交同源 JSON POST。
+
+开发密钥可放在 Git 忽略的 `.dev.vars` 中。
 
 ### 后端收集与存储
 
