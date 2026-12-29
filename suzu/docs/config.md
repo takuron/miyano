@@ -1,4 +1,4 @@
-# MiyaNoSuzu 配置文件草案
+# MiyaNoSuzu 配置文件
 
 [首版探针参数](probe.md) · [配置模板](config.example.toml) · [状态文件示例](status.example.json) · [传输规范](../../protocol/transport.md) · [Report 负载规范](../../protocol/report.md)
 
@@ -10,7 +10,7 @@ config_version = 1
 
 当前允许省略 `boards`。本地缓存启动信息，按周期采集动态字段并发布[完整快照](probe.md)。`permissions`、`whitelist`、`blacklist` 仅控制该目标接收的内容。[目标控制器](../src/controller/board.rs)启动时及各自周期到期时调用[字段组装](../src/report/builder.rs)，按目标补充获准的 `agent.interval_s`，只保留本目标最近一次准备的字段。每个目标一个[异步投递任务](../src/controller/worker.rs)，共享一个网络工作线程。旧配置中的每个目标都需要补全入口和密钥，并在顶层填写设备 UUID。仅采集时删除或注释所有目标。
 
-主线程休眠到最近的采样或汇报期限，跳过错过的周期。网络任务等待消息或最近的心跳、拨号、重试、冷却等期限。可按第 4 节启用状态文件。区间流量与往返耗时仍为设计目标。
+主线程休眠到最近的采样或汇报期限，跳过错过的周期。网络任务等待消息或最近的心跳、拨号、重试、冷却等期限。可按第 4 节启用状态文件。区间流量与往返耗时尚未实现。
 
 ## 1. 文件位置和加载
 
@@ -116,7 +116,7 @@ private_ip_address = ""
 | `psk_base64` | 字符串 | 必填 | 独立随机 32 字节 PSK 的标准 Base64，带填充、无空白。按解码后的字节检查，跨 Board 不得复用 |
 | `use_websocket` | 布尔 | `true` | 优先 WSS，建连遇到可重试错误时立即尝试 HTTPS POST。设为 `false` 后只使用 POST，不拨号也不发心跳 |
 | `report_interval_secs` | 整数 | `300` | 本目标生成新 Report 的周期 T，至少 60 秒。重试不受此周期限制 |
-| `ack_timeout_secs` | 整数 | `30` | 本目标发送至收齐 ACK 的总期限 A，单位秒。本草案采用协议建议，只允许 ≥ 30 |
+| `ack_timeout_secs` | 整数 | `30` | 本目标发送至收齐 ACK 的总期限 A，单位秒。本设置采用协议建议，只允许 ≥ 30 |
 | `permissions` | 字符串 | `"default"` | 本目标的权限模板，只接受 `all`、`default`、`none` |
 | `whitelist` | 字符串数组 | `[]` | 在模板基础上额外允许的键 |
 | `blacklist` | 字符串数组 | `[]` | 从允许集合中排除的键，优先级最高 |
@@ -169,7 +169,7 @@ blacklist = ["swap.used_pct", "os.version"]
 - `response_ms` 只取本目标最近一次未重传且收到有效匹配 ACK 的业务往返时间，首次或归属不明时省略。不得使用其他 Board 的耗时或 Ping 延迟。
 - 名单控制直接发送的键。按[字段解释与展示](../../protocol/fields.md)第 5 节，Board 仍可用容量数据计算使用率。例如禁止 `mem.used_pct` 却允许 `mem.used_bytes` 和 `mem.total_bytes` 时，面板仍可显示内存使用率。
 
-**区间计数授权（待实现）。** `default` 和 `none` 下，如需汇报距上次确认以来的收发字节数，把以下三个键加入该目标的白名单。只允许单向时去掉另一方向。可按需加入 `net.tx_errors`、`net.rx_errors`、`net.tx_dropped`、`net.rx_dropped`。六项分别授权，共用 `net.window_start`。原白名单只有计数项时需补上起点。若起点未获授权则整组省略，若无计数项也不发起点。速率字段单独授权。
+**区间计数授权（未实现）。** `default` 和 `none` 下，如需汇报距上次确认以来的收发字节数，把以下三个键加入该目标的白名单。只允许单向时去掉另一方向。可按需加入 `net.tx_errors`、`net.rx_errors`、`net.tx_dropped`、`net.rx_dropped`。六项分别授权，共用 `net.window_start`。原白名单只有计数项时需补上起点。若起点未获授权则整组省略，若无计数项也不发起点。速率字段单独授权。
 
 ```toml
 whitelist = ["net.window_start", "net.tx_bytes", "net.rx_bytes"]
@@ -218,7 +218,7 @@ directory = "/run/miyano"
 
 **各 Board 的汇报时钟。** 传输规范第 2、7 节的 T 对应各自的 `report_interval_secs`。当前进程启动后立即生成首份 Report，不持久化上次时间。请避免在 60 秒内频繁重启，过密首报会被 Board 拒绝并触发冷却。此后从各自首轮起每 T 秒生成新报告。暂停恢复时跳过错过的周期，只生成最新一份。重连、ACK 和重试不重置周期。
 
-**各目标的流量进度（待实现）。** Suzu 只在内存中为每个目标保存最近一次取得有效 `stored` 的区间报告时间及所用读数。重复读取同一版快照时暂缓区间组，其他指标正常汇报。进程退出即丢弃所有进度。断线期间新报告替代尚未开始重试的旧报告，起点保持不变。恢复后按原有时钟与退避规则发送，区间可以长于 T。另一目标的确认不改变本目标的进度。详见[流量统计设计](architecture.md)第 6 节。
+**各目标的流量进度（未实现）。** Suzu 只在内存中为每个目标保存最近一次取得有效 `stored` 的区间报告时间及所用读数。重复读取同一版快照时暂缓区间组，其他指标正常汇报。进程退出即丢弃所有进度。断线期间新报告替代尚未开始重试的旧报告，起点保持不变。恢复后按原有时钟与退避规则发送，区间可以长于 T。另一目标的确认不改变本目标的进度。详见[流量统计设计](architecture.md#4-agent-如何向多个-board-汇报流量本地计数已实现报告尚未实现)。
 
 `agent.sampled_at` 取本地快照采集完成时间，`reported_at` 取该目标生成新报告的时间，`signed_at` 取每次发送前的签发时间，三者均使用 UTC Unix 秒。前两个值随报告冻结。同一 Board 的相邻新报告必须满足 `reported_at` 至少递增 60 秒。若因调度延迟或时钟回拨不足 60 秒，推迟到满足条件时再读取缓存生成新报告。若签发时间早于汇报时间，暂停发送并校时。
 

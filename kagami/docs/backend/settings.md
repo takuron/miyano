@@ -1,10 +1,10 @@
 # MiyaNoKagami 分类配置与临时状态
 
-[配置表与本地重建](database.md#82-分类配置与本地重建)及 [probe、display 和 scheduler 读写](../src/lib/server/storage/settings.ts)已实现。[认证状态模块](../src/lib/server/storage/auth-state.ts)提供[管理员认证](authentication.md)专用的会话读写与限流裁决。
+**实现状态：已实现。** [配置表与本地重建](database.md#82-分类配置与本地重建)及 [probe、display 和 scheduler 读写](../../src/lib/server/storage/settings.ts)已接入。[认证状态模块](../../src/lib/server/storage/auth-state.ts)提供[管理员认证](../api/authentication.md)专用的会话读写与限流裁决。
 
 ## 1. 类别注册表
 
-服务端在 [settings.ts](../src/lib/server/storage/settings.ts) 的 `settingsCachePolicy` 中按类别写死缓存粒度和 TTL。只有整类和单项两种缓存粒度。设为 `{ mode: 'none' }` 或不登记时直读 D1。新增类别无需修改表结构或编写 SQL。服务端可以读取任意类别，严禁直接将 HTTP 参数当作类别和键向页面暴露数据。
+服务端在 [settings.ts](../../src/lib/server/storage/settings.ts) 的 `settingsCachePolicy` 中按类别写死缓存粒度和 TTL。只有整类和单项两种缓存粒度。设为 `{ mode: 'none' }` 或不登记时直读 D1。新增类别无需修改表结构或编写 SQL。服务端可以读取任意类别，严禁直接将 HTTP 参数当作类别和键向页面暴露数据。
 
 | category | 键和内容 | 默认策略 | Cache API TTL |
 |---|---|---|---|
@@ -76,7 +76,7 @@
 
 ## 3. 缓存策略
 
-[后端缓存](../src/lib/server/storage/edge-cache.ts)使用独立命名空间 `kagami-backend-v1`。删除只影响当前来源和数据中心。其他节点可能保留旧配置直至过期或淘汰。管理读取使用 Fresh 接口，上报提交按 D1 版本检查。
+[后端缓存](../../src/lib/server/storage/edge-cache.ts)使用独立命名空间 `kagami-backend-v1`。删除只影响当前来源和数据中心。其他节点可能保留旧配置直至过期或淘汰。管理读取使用 Fresh 接口，上报提交按 D1 版本检查。
 
 | 策略 | 类别读取 | 单键读取 | 写入成功后 |
 |---|---|---|---|
@@ -84,12 +84,12 @@
 | category | 先读整类缓存，未命中从 D1 取整类并回填 | 优先从整类缓存 提取，未命中只查 D1 单键，不用局部值覆盖整类 | 删除本地类别缓存 |
 | entry | 直接查该类别的 D1 行 | 优先读单项缓存，未命中查单行并按白名单回填 | 删除或更新对应单项 |
 
-整类缓存使用 `settings:v2:<category>`，与旧 `probe:v1:settings` 隔离。模式绑定与会话失效语义见[统一会话验证](authentication.md#4-统一会话验证)。不因一次 Cache API 失败中止已确认的 D1 提交。缓存损坏时回源，禁止将缓存故障解释为缺省配置或授权成功。
+整类缓存使用 `settings:v2:<category>`，与旧 `probe:v1:settings` 隔离。模式绑定与会话失效语义见[统一会话验证](../api/authentication.md#4-统一会话验证)。不因一次 Cache API 失败中止已确认的 D1 提交。缓存损坏时回源，禁止将缓存故障解释为缺省配置或授权成功。
 
 ### 探针接收兼容性
 
-- [协议认证](../src/lib/server/protocol/auth.ts)并行读取凭证密文、限流提示和 probe 类别缓存。握手仍只预读设备凭证。
-- [报告提交](../src/lib/server/storage/reports.ts)只有在需要写入新快照时才读取 probe 类别。所有配置版本子查询同时限定 `category='probe'` 和类别内的键。缺行版本仍为 0。
+- [协议认证](../../src/lib/server/protocol/auth.ts)并行读取凭证密文、限流提示和 probe 类别缓存。握手仍只预读设备凭证。
+- [报告提交](../../src/lib/server/storage/reports.ts)只有在需要写入新快照时才读取 probe 类别。所有配置版本子查询同时限定 `category='probe'` 和类别内的键。缺行版本仍为 0。
 - 保留提交时对 summary_fields、history_fields、collection_categories、collection_blacklist 的原子版本检查，冲突后跳过缓存重读并重算。修改摘要字段仍须同步清空旧摘要、递增设备版本。认证状态更新不得使 probe 缓存失效。
 - 同步修改配置调用点、测试夹具和类型，禁止将新表行直接交给旧版解码器。Agent 线上字段、签名与 ACK 均不变。
 

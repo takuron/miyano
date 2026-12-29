@@ -190,7 +190,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 
 ## 04　云平台与地理
 
-本组标记 ✅ 的五项和第 14 组的 `network.ipv4`、`network.ipv6` 仅由 Board 按大类开启后从接入请求观察，默认关闭。它们可能描述 NAT 或代理出口，不能据此推断实际机房或云服务商。来源和禁用方式见[接入观测](../kagami/docs/settings.md#接入观测黑名单)。
+本组标记 ✅ 的五项和第 14 组的 `network.ipv4`、`network.ipv6` 仅由 Board 按大类开启后从接入请求观察，默认关闭。它们可能描述 NAT 或代理出口，不能据此推断实际机房或云服务商。来源和禁用方式见[接入观测](../kagami/docs/backend/settings.md#接入观测黑名单)。
 
 | ID | 数据含义 | 单位或形式 | 级别 | 准备实现 | Suzu（Agent）最低版本 | Kagami（Board）最低版本 |
 |---|---|---|---|---|---|---|
@@ -449,7 +449,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 
 收发字节、错误和丢弃计数共用汇报区间。六项分别授权，共同覆盖 `(net.window_start, reported_at]`。上次汇报以 Agent 收到匹配的 `stored` 为准。断线时允许区间延长，重叠部分按[业务规则第 6 节](fields.md)去重。暂时缺少已支持且获授权的项时，整组暂缓。
 
-**Board 本地统计。** `net.tx_total_bytes` 和 `net.rx_total_bytes` 分别由 Kagami 对 `net.tx_bytes` 和 `net.rx_bytes` 的有效增量求累计，供历史两点差分。两项仅在此登记字段含义、单位和公开级别，计算与存储见 [Kagami 数据库规范第 3.4、5.3 节](../kagami/docs/database.md)。
+**Board 本地统计。** `net.tx_total_bytes` 和 `net.rx_total_bytes` 分别由 Kagami 对 `net.tx_bytes` 和 `net.rx_bytes` 的有效增量求累计，供历史两点差分。两项仅在此登记字段含义、单位和公开级别，计算与存储见 [Kagami 数据库规范第 3.4、5.3 节](../kagami/docs/backend/database.md)。
 
 | ID | 数据含义 | 单位或形式 | 级别 | 准备实现 | Suzu（Agent）最低版本 | Kagami（Board）最低版本 |
 |---|---|---|---|---|---|---|

@@ -1,13 +1,13 @@
 # miyano
 
-miyano 是一套服务器探针与监控面板。探针已实现启动信息缓存、周期采样和分目标签名上报。面板后端已实现 WSS 和 HTTPS POST 接收、签名 ACK 和 D1 存储。[数据查询 API](kagami/docs/query-api.md) 已支持列表、详情、权限发现、最近历史、趋势和状态点图。[后台巡查](kagami/docs/inspection.md)会为持续缺报的设备补写历史状态，管理员可查询调度健康度。展示页面仍待实现。
+miyano 是一套服务器探针与监控面板。探针已实现启动信息缓存、周期采样和分目标签名上报；区间流量统计和往返耗时指标尚未实现。面板后端已实现 WSS 和 HTTPS POST 接收、签名 ACK 和 D1 存储。[数据查询 API](kagami/docs/api/query.md) 已支持列表、详情、权限发现、最近历史、趋势和状态点图。[后台巡查](kagami/docs/backend/inspection.md)会为持续缺报的设备补写历史状态，管理员可查询调度健康度。登录、管理和展示页面尚未实现。
 
 | 项目 | 角色 | 技术栈 |
 |---|---|---|
 | [MiyaNoSuzu](suzu/) | Agent，负责采集和上报设备快照 | Rust 2024、Cargo |
 | [MiyaNoKagami](kagami/README.md) | Board，负责接收快照和展示状态 | SvelteKit、TypeScript、Cloudflare Workers、Durable Objects、D1、Cache API |
 
-双方按 [miyano 通信协议 v1（草案）](protocol/README.md) 交互。
+双方按 [miyano 通信协议 v1](protocol/README.md) 交互。各项目的文档分类和实现状态见 [Suzu 文档](suzu/docs/README.md)、[Kagami 文档](kagami/docs/README.md)；通信契约见[协议总览](protocol/README.md)。
 
 ## 部署 MiyaNoKagami
 
@@ -25,7 +25,7 @@ cargo run --manifest-path suzu/Cargo.toml -- --config suzu/docs/config.example.t
 
 启动时缓存静态信息，每轮尝试读取全部已实现的动态指标。即使没有配置 Board 或权限为 `none`，也会生成一份完整的[进程内快照](suzu/src/data/snapshot.rs)。各 Board 的权限只控制发送内容。
 
-**升级前请检查 `permissions = "all"`。** 该模板现在授权全部可用字段，包括主机名、私网地址和状态公告。若不希望目标收到主机名和私网地址，请设置 `blacklist = ["system.hostname", "network.private_ip"]`。若允许发送，请检查面板的公开策略。按[展示策略](kagami/docs/display.md)，L2 默认隐藏，管理员可以授权公开。
+**升级前请检查 `permissions = "all"`。** 该模板现在授权全部可用字段，包括主机名、私网地址和状态公告。若不希望目标收到主机名和私网地址，请设置 `blacklist = ["system.hostname", "network.private_ip"]`。若允许发送，请检查面板的公开策略。按[展示策略](kagami/docs/backend/display.md)，L2 默认隐藏，管理员可以授权公开。
 
 省略 `permissions` 或设为 `"default"` 时，默认发送所有可用的 L0 字段。升级后会多发系统家族、CPU 架构、探针自检结果和 inode 使用率，并停止默认发送 Swap 总量零值。配置格式和 v1 协议不变。需要限制共享范围时，见[权限配置与升级说明](suzu/docs/config.md#3-每个-board-能看到什么)。
 
@@ -51,15 +51,15 @@ cargo run --manifest-path suzu/Cargo.toml -- --sample-debug --config suzu/docs/c
 
 [实时采集](suzu/docs/probe.md)覆盖主机运行时间、探针自身、CPU、负载、内存、Swap、磁盘和网络。Linux 还采集 PSI 和 cgroup v2。可用 `[network]` 指定网卡及主要私网地址。快照记录本地采样完成时间 `agent.sampled_at`，生成报告时另取 `reported_at`。
 
-详见 [Suzu 项目结构设计](suzu/docs/architecture.md)、[TOML 配置草案](suzu/docs/config.md)、[配置模板](suzu/docs/config.example.toml)和[首版探针参数](suzu/docs/probe.md)。
+详见 [Suzu 文档索引](suzu/docs/README.md)、[项目结构](suzu/docs/structure.md)、[架构设计](suzu/docs/architecture.md)、[TOML 配置](suzu/docs/config.md)、[配置模板](suzu/docs/config.example.toml)和[首版探针参数](suzu/docs/probe.md)。
 
 ## 开发 MiyaNoKagami
 
 Board 默认只补入接入延迟。地理与自治系统信息、公网地址均须按大类显式开启。三种连接延迟可逐项屏蔽，见[采集大类、黑名单与公开范围](kagami/README.md#接入观测与采集黑名单)。
 
-[HTTP API v1](kagami/docs/api.md) 已支持单管理员登录、刷新、身份查询和注销。[单机管理 API](kagami/docs/device-admin-api.md) 支持登记机器、读取和修改管理参数、轮换 PSK 及永久删除。认证、管理和查询路径统一使用 `/api/v1/`。例如 `GET /api/v1/devices?all=true` 默认只列公开设备，传有效管理员 Access JWT 可列出全部设备。按[管理员配置说明](kagami/README.md#管理员认证-api)设置三个独立 Secret。升级前将占用 `/api` 或其子路径的探针入口迁出，并同步 Agent。
+[HTTP API v1](kagami/docs/api/http.md) 已支持单管理员登录、刷新、身份查询和注销。[单机管理 API](kagami/docs/api/device-admin.md) 支持登记机器、读取和修改管理参数、轮换 PSK 及永久删除。认证、管理和查询路径统一使用 `/api/v1/`。例如 `GET /api/v1/devices?all=true` 默认只列公开设备，传有效管理员 Access JWT 可列出全部设备。按[管理员配置说明](kagami/README.md#管理员认证-api)设置三个独立 Secret。升级前将占用 `/api` 或其子路径的探针入口迁出，并同步 Agent。
 
-使用 Node.js 24 或 26 和 pnpm 12。首次安装后启动支持热更新的开发服务器。设备主表和分钟历史已合入[初始建表](kagami/migrations/0001_board.sql)，已有该版五表的数据库可直接追加[巡查迁移](kagami/migrations/0002_inspection.sql)。升级时先迁移目标 D1，再切换带有 DO 绑定和 Cron 的 Worker。更早的开发库见[本地重建说明](kagami/docs/database.md#82-分类配置与本地重建)。
+使用 Node.js 24 或 26 和 pnpm 12。首次安装后启动支持热更新的开发服务器。设备主表和分钟历史已合入[初始建表](kagami/migrations/0001_board.sql)，已有该版五表的数据库可直接追加[巡查迁移](kagami/migrations/0002_inspection.sql)。升级时先迁移目标 D1，再切换带有 DO 绑定和 Cron 的 Worker。更早的开发库见[本地重建说明](kagami/docs/backend/database.md#82-分类配置与本地重建)。
 
 ```sh
 cd kagami

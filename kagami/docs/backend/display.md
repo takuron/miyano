@@ -1,17 +1,17 @@
 # MiyaNoKagami 机器展示与公开权限
 
-设备主表与[接收和存储](database.md)已实现。[读取 API](query-api.md) 已按此策略执行过滤，管理界面尚未实现。公开权限只限制公开读取，不改变 Agent 的发送授权、Board 的接收、历史写入或 ACK。
+**实现状态：公开策略和读取过滤已实现，管理界面尚未实现。** 设备主表与[接收和存储](database.md)已接入。[读取 API](../api/query.md) 已按此策略执行过滤。公开权限只限制公开读取，不改变 Agent 的发送授权、Board 的接收、历史写入或 ACK。
 
 ## 1. 设备主表 `probe_devices`
 
-每台已登记机器一行。数据库默认私有且启用接收。[单机管理 API](device-admin-api.md) 登记时要求明确提交名称、接收开关和可见性，不自动使用主机名。隐藏设备不修改 `enabled`。上报和重传均不改写主表。
+每台已登记机器一行。数据库默认私有且启用接收。[单机管理 API](../api/device-admin.md) 登记时要求明确提交名称、接收开关和可见性，不自动使用主机名。隐藏设备不修改 `enabled`。上报和重传均不改写主表。
 
 | 列 | D1 类型与默认值 | 含义 |
 |---|---|---|
 | `device_uuid` | TEXT 主键，必填 | 登记时确定的规范小写 UUID，快照、历史、巡查区间和凭证均以它为外键，删除时级联 |
 | `enabled` | INTEGER，默认 1 | 1 接收上报，0 停止接收，独立于可见性 |
 | `expected_report_interval_s` | INTEGER，默认 300 | 期望汇报周期，单位秒，至少 60 |
-| `offline_after_periods` | INTEGER，默认 3 | 离线周期数，至少 3，见[巡查规则](query-api.md#展示状态与巡查) |
+| `offline_after_periods` | INTEGER，默认 3 | 离线周期数，至少 3，见[巡查规则](../api/query.md#展示状态与巡查) |
 | `inspection_from_ms` | INTEGER，默认 0 | 内部补点起点，UTC 毫秒，不进入管理表单 |
 | `history_revision` | INTEGER，默认 0 | 内部历史缓存修订号，独立于配置版本 |
 | `name` | TEXT，可空 | 私有时可暂不命名，公开和非列表公开均要求非空名称 |
@@ -51,7 +51,7 @@
 
 ## 3. 当前值与历史共用一套规则
 
-首页、详情、字段权限、最近历史、趋势和状态点图共用[数据查询 API](query-api.md)。不传 Access JWT 时按公开策略过滤。携带有效管理员 Access JWT 且会话通过验证时，按所请求的字段和范围读取任意机器，跳过可见性、模板和名单。无效凭证返回错误。单机字段权限接口只返回可查询的当前和历史 ID，不读取指标、摘要或历史来判断有无数据。取数接口的 `field_status` 数组只列被拒绝的字段 ID，缺值直接返回 null。全量机器列表固定为风格 0，分页列表默认使用风格 0，每行仅含 UUID、名称、简介和展示状态。内部摘要不能整行直接返回。遵守 [SSR 访问边界](api.md#11-ssr-访问边界)，公开页面调用查询接口时不转发管理员凭证。
+首页、详情、字段权限、最近历史、趋势和状态点图共用[数据查询 API](../api/query.md)。不传 Access JWT 时按公开策略过滤。携带有效管理员 Access JWT 且会话通过验证时，按所请求的字段和范围读取任意机器，跳过可见性、模板和名单。无效凭证返回错误。单机字段权限接口只返回可查询的当前和历史 ID，不读取指标、摘要或历史来判断有无数据。取数接口的 `field_status` 数组只列被拒绝的字段 ID，缺值直接返回 null。全量机器列表固定为风格 0，分页列表默认使用风格 0，每行仅含 UUID、名称、简介和展示状态。内部摘要不能整行直接返回。遵守 [SSR 访问边界](../api/http.md#11-ssr-访问边界)，公开页面调用查询接口时不转发管理员凭证。
 
 [字段总表](https://github.com/takuron/miyano/blob/main/protocol/field-registry.md)在原组内为有历史的变量登记同名 `.trend` 权限。当前值和曲线互不授权。趋势为 L1，默认隐藏。授权趋势可能通过最新历史点暴露当前读数，管理界面应提示这一点。
 
@@ -66,7 +66,7 @@
 
 ## 配置示例
 
-仅在受信任的后端代码中调用[存储方法](../src/lib/server/storage/index.ts)。页面仍须经请求专属 API 客户端，单机配置可通过[管理接口](device-admin-api.md)写入，全局配置尚未开放 HTTP 写接口。以下示例中的 `uuid` 和 `revision` 分别取自已登记设备的 UUID 和主表版本。
+仅在受信任的后端代码中调用[存储方法](../../src/lib/server/storage/index.ts)。页面仍须经请求专属 API 客户端，单机配置可通过[管理接口](../api/device-admin.md)写入，全局配置尚未开放 HTTP 写接口。以下示例中的 `uuid` 和 `revision` 分别取自已登记设备的 UUID 和主表版本。
 
 ```ts
 import { readCategoryFresh, saveDisplayPolicy, saveDeviceDisplay } from './src/lib/server/storage/index.ts';

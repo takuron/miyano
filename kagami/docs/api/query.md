@@ -1,6 +1,6 @@
 # MiyaNoKagami 数据查询 API v1
 
-六个 GET 接口共用可选管理员 Access JWT。仅接受 `/api/v1/*`，无版本和其他版本的路径返回 404。`{uuid}` 代表设备 UUID。
+**实现状态：已实现。** 六个 GET 接口共用可选管理员 Access JWT，展示页面尚未实现。仅接受 `/api/v1/*`，无版本和其他版本的路径返回 404。`{uuid}` 代表设备 UUID。
 
 | 路径 | 用途 | 主要参数 |
 |---|---|---|
@@ -15,7 +15,7 @@
 
 ## 1. 身份与请求边界
 
-沿用 [HTTP API v1](api.md) 的 HTTPS、同源校验、响应封装与[认证模式](api.md#22-传递凭证)。浏览器可用 Access Cookie，独立客户端可用 `Authorization: Bearer <access-jwt>`。不接受 URL 令牌、请求体或指定身份的参数。
+沿用 [HTTP API v1](http.md) 的 HTTPS、同源校验、响应封装与[认证模式](http.md#22-传递凭证)。浏览器可用 Access Cookie，独立客户端可用 `Authorization: Bearer <access-jwt>`。不接受 URL 令牌、请求体或指定身份的参数。
 
 | 请求情况 | 处理 |
 |---|---|
@@ -28,13 +28,13 @@
 
 每次请求独立判定身份，GET 不刷新令牌。成功时 `data.scope` 固定返回 `public` 或 `admin`。管理页面如收到 `public`，应处理登录状态，不能将结果当作完整数据。所有查询响应含错误均设置 `Cache-Control: private, no-store`，不进入共享缓存。
 
-**公开页面如何保持公开视角。** 浏览器查询使用 `credentials: 'omit'` 且不设置 Authorization。按 [SSR 访问边界](api.md#11-ssr-访问边界)，Worker 为公开页面绑定不转发认证凭证的查询客户端，管理页面绑定沿用原请求凭证的客户端。两者保留真实来源并走相同分派，页面只传业务参数，不能指定角色、凭证或内部目标。直接请求 HTTP 数据接口时，携带有效管理员凭证即返回管理员结果。
+**公开页面如何保持公开视角。** 浏览器查询使用 `credentials: 'omit'` 且不设置 Authorization。按 [SSR 访问边界](http.md#11-ssr-访问边界)，Worker 为公开页面绑定不转发认证凭证的查询客户端，管理页面绑定沿用原请求凭证的客户端。两者保留真实来源并走相同分派，页面只传业务参数，不能指定角色、凭证或内部目标。直接请求 HTTP 数据接口时，携带有效管理员凭证即返回管理员结果。
 
 ## 2. 机器可见性和字段选择
 
-不带 Access JWT 时，列表先按[展示策略](display.md)排除私有、未配置及非列表公开的机器，再统计和分页。其余五个接口允许按 UUID 访问非列表公开机器。私有、未配置和不存在的机器对访客一律返回 404 `NOT_FOUND`。有效管理员可访问所有已登记机器，包括尚未命名或已停收的机器，跳过公开模板、黑白名单及 L2 限制。两种身份均遵守字段选择、分页、点数、时间窗口和留存限制。当前未另设查询频率配额。
+不带 Access JWT 时，列表先按[展示策略](../backend/display.md)排除私有、未配置及非列表公开的机器，再统计和分页。其余五个接口允许按 UUID 访问非列表公开机器。私有、未配置和不存在的机器对访客一律返回 404 `NOT_FOUND`。有效管理员可访问所有已登记机器，包括尚未命名或已停收的机器，跳过公开模板、黑白名单及 L2 限制。两种身份均遵守字段选择、分页、点数、时间窗口和留存限制。当前未另设查询频率配额。
 
-只接受各接口约定的查询参数。UUID 为小写 8-4-4-4-12 格式。整数为十进制非负安全整数，时间为 UTC Unix 整数秒。重复参数、空值、未知参数、格式错误和超限均返回 400 `INVALID_REQUEST`。沿用[错误契约](api.md#3-错误契约)，不回显原始输入。
+只接受各接口约定的查询参数。UUID 为小写 8-4-4-4-12 格式。整数为十进制非负安全整数，时间为 UTC Unix 整数秒。重复参数、空值、未知参数、格式错误和超限均返回 400 `INVALID_REQUEST`。沿用[错误契约](http.md#3-错误契约)，不回显原始输入。
 
 ### 2.1 三种选法
 
@@ -48,7 +48,7 @@
 
 - 详情只返回最新值，不查历史，不接受 `.trend`。设备资料、声明状态和汇报时间独立于指标选择。
 - 最近历史和趋势只接受有历史映射的 `.trend` ID，即使只读取一个历史点也检查趋势权限。`status.trend` 可用于最近历史和状态点图，数值趋势接口只接受其余 15 项。权限互不推导。
-- 大类采用 [Board 分类](database.md#2-共用分类表)中的 `sys`、`platform`、`agent`、`cpu`、`mem`、`disk`、`net`、`latency`、`gpu`、`power`、`runtime`、`service`、`virt`、`web`、`data_services`、`ops`、`extra`。按目录映射，不能截取 ID 前缀。负载归 `cpu`，三种延迟归 `latency`，`status.trend` 归 `sys`。趋势沿用来源分类。合法分类暂无支持项时返回空结果。
+- 大类采用 [Board 分类](../backend/database.md#2-共用分类表)中的 `sys`、`platform`、`agent`、`cpu`、`mem`、`disk`、`net`、`latency`、`gpu`、`power`、`runtime`、`service`、`virt`、`web`、`data_services`、`ops`、`extra`。按目录映射，不能截取 ID 前缀。负载归 `cpu`，三种延迟归 `latency`，`status.trend` 归 `sys`。趋势沿用来源分类。合法分类暂无支持项时返回空结果。
 - 明确指定 ID 时区分大小写。逗号分隔，禁止重复、空项、空白、通配符及混用 `all`。未知、未实现或不属于该接口的 ID 返回 400。合法但无权的 ID 进入拒绝列表，不使整批查询失败。
 
 ### 2.2 拒绝列表与空值
@@ -153,7 +153,7 @@ Authorization: Bearer <access-jwt>
 
 ### 展示状态与巡查
 
-每次查询根据[设备主表](display.md)中的周期即时计算展示结果，无需等待后台巡查。令 P 为 `expected_report_interval_s`（秒），X 为 `offline_after_periods`（周期数）。从 Board 最近一次成功保存的 `received_ms` 起计算已过毫秒，握手、心跳、重复或被拒的报告不重置计时。
+每次查询根据[设备主表](../backend/display.md)中的周期即时计算展示结果，无需等待后台巡查。令 P 为 `expected_report_interval_s`（秒），X 为 `offline_after_periods`（周期数）。从 Board 最近一次成功保存的 `received_ms` 起计算已过毫秒，握手、心跳、重复或被拒的报告不重置计时。
 
 | 距上次保存的时间 | 巡查状态 `inspection_status` |
 |---|---|
@@ -164,15 +164,15 @@ Authorization: Bearer <access-jwt>
 
 `declared_status` 保留设备声明。列表和详情的 `status` 取声明与巡查两者中较严重的一项（0 优先于 4，4 优先于 8），首次汇报前为 null。后台巡查只补写历史状态，保留最新快照中的设备声明。收到新的有效报告后重新计时，设备主动声明的降级或离线仍然生效。
 
-按[补点规则](inspection.md#补点规则方案-a)，Board 在满 2P 时补写第一个缺报点（R + P）的降级状态，R 为最后成功接收时间。第 X 个缺报点在满 (X+1)P 时补写离线状态。恢复后不追补最近一期。固定汇报周期不保证每期都有记录。历史接口的 `reported_at` 也可以是补点计划时间，响应结构保持兼容。
+按[补点规则](../backend/inspection.md#补点规则方案-a)，Board 在满 2P 时补写第一个缺报点（R + P）的降级状态，R 为最后成功接收时间。第 X 个缺报点在满 (X+1)P 时补写离线状态。恢复后不追补最近一期。固定汇报周期不保证每期都有记录。历史接口的 `reported_at` 也可以是补点计划时间，响应结构保持兼容。
 
 默认 P=300、X=3，满 600 秒降级，满 900 秒离线。只将 P 调为 60 秒时，降级和离线自动变为 120 秒和 180 秒。全局 `probe.offline_timeout_s` 只描述快照新鲜度，不参与单机巡查。
 
 ### 当前指标
 
-- `metrics` 以完整字段 ID 为键，使用[最新快照的业务类型](database.md#32-分类数据与摘要)。保留 0、false 和数组。累计字节数用十进制字符串。有权但缺失时保留 null，未授权则省略。已获授权的容量使用率若明确不可用则为 null。公告只作纯文本。只返回本次快照可提供或计算的值。
+- `metrics` 以完整字段 ID 为键，使用[最新快照的业务类型](../backend/database.md#32-分类数据与摘要)。保留 0、false 和数组。累计字节数用十进制字符串。有权但缺失时保留 null，未授权则省略。已获授权的容量使用率若明确不可用则为 null。公告只作纯文本。只返回本次快照可提供或计算的值。
 - 使用率按[容量规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md#5-容量和使用率的判定)计算，返回使用率不附带隐藏的容量原值。详情直接读取所选的最新分类，按需计算使用率。当前 `summary_fields` 默认为空，不能以摘要缺键判定设备未提供数据。
-- `platform` 可查询 `location.country`、`location.region`、`location.city`、`network.asn`（整数）、`network.as_name`。`net` 可查询 `network.ipv4`、`network.ipv6`。除 ASN 外均为字符串。这些[接入观测](settings.md#接入观测黑名单)仅有当前值，独立于管理员维护的位置和服务商。默认模板仅公开其中的国家代码。
+- `platform` 可查询 `location.country`、`location.region`、`location.city`、`network.asn`（整数）、`network.as_name`。`net` 可查询 `network.ipv4`、`network.ipv6`。除 ASN 外均为字符串。这些[接入观测](../backend/settings.md#接入观测黑名单)仅有当前值，独立于管理员维护的位置和服务商。默认模板仅公开其中的国家代码。
 - 返回 `edge.rtt_ms` 时同时在机器对象中附 `edge_source`（`post` 或 `upgrade`）及 `edge_at`（观测毫秒向下取整到秒）。该指标为空或被过滤时一并省略这两项。
 
 ## 5. 单机可查询字段
@@ -224,10 +224,10 @@ GET /api/v1/devices/00000000-0000-4000-8000-000000000001/history?at=1798128030&f
 }
 ```
 
-1. 按[分钟槽位规则](database.md#51-时间范围与保留规则)排除过期行。只在至少包含一个本次获准查询值的记录中选取，不能利用隐藏指标探测汇报时间。无可读字段时直接返回空对象和 `reported_at=null`。
+1. 按[分钟槽位规则](../backend/database.md#51-时间范围与保留规则)排除过期行。只在至少包含一个本次获准查询值的记录中选取，不能利用隐藏指标探测汇报时间。无可读字段时直接返回空对象和 `reported_at=null`。
 2. 在目标两侧比较 `abs(reported_at - at)`，完全命中优先，等距选较早记录。例中两份记录分别在 1798128000 和 1798128060，距离均为 30 秒。目标在留存区间外也只取仍有效的最近候选，客户端可据实显示时间差。
 3. 所选记录缺少某字段时返回 null，不拼接别的时刻。无候选时 `reported_at=null`，获准的键全部为 null。设备存在时返回 200。
-4. 按[历史映射](database.md#52-默认历史指标)读取 13 项可选指标、2 项累计流量和 Board 历史状态。有权且请求 `status.trend` 时可能命中纯状态点，其他字段保持 null。`load.avg.trend` 取 1 分钟分量，累计字节用十进制字符串。历史未保存资源不可用原因时不推测。
+4. 按[历史映射](../backend/database.md#52-默认历史指标)读取 13 项可选指标、2 项累计流量和 Board 历史状态。有权且请求 `status.trend` 时可能命中纯状态点，其他字段保持 null。`load.avg.trend` 取 1 分钟分量，累计字节用十进制字符串。历史未保存资源不可用原因时不推测。
 
 ## 7. 趋势采样
 
@@ -302,7 +302,7 @@ times[i] = floor((boundary(i) + boundary(i + 1)) / 2)
 
 - 每次先验证身份、可见性和字段权限。按请求来源、接口、设备、窗口秒数、点数、对齐后的结束时间及排序后的获准字段集合区分缓存。相同字段改变顺序可复用，拒绝项始终按本次请求顺序计算。无获准字段时跳过缓存和历史表。
 - 只保存内部曲线和校验信息。凭证轮换、同一 UUID 重新登记、窗口内新增报告会使旧结果失效。缓存代次包含设备的 `history_revision`，巡查推进补点时同步递增，其他数据中心读取新修订后也会拒绝旧缓存。最新汇报越过窗口末端后，后续正常汇报不会继续使该窗口失效。命中时按当前留存范围清空过期点，部分过期的第一格单独重算。
-- [缓存实现](../src/lib/server/storage/series-cache.ts)不保存最终 HTTP 响应、JWT 或鉴权结论。对外保持 `Cache-Control: private, no-store`。最近历史接口仍按精确的 `at` 查询，不参与对齐和缓存。
+- [缓存实现](../../src/lib/server/storage/series-cache.ts)不保存最终 HTTP 响应、JWT 或鉴权结论。对外保持 `Cache-Control: private, no-store`。最近历史接口仍按精确的 `at` 查询，不参与对齐和缓存。
 
 ## 8. 状态点图
 
@@ -343,7 +343,7 @@ GET /api/v1/devices/00000000-0000-4000-8000-000000000001/status-dots?range=7d&po
 
 ## 9. 实现与验收
 
-[API 路由](../src/lib/server/api/router.ts) 只对[设备查询](../src/lib/server/api/query.ts)开放约定参数。认证接口继续拒绝查询串。复用 [me 的凭证与会话验证](../src/lib/server/api/auth.ts)，HTTP 与请求专属内部客户端走同一分派。字段 ID 和大类按本地固定目录映射，禁止把请求参数直接拼入 SQL。[历史读取](../src/lib/server/storage/queries.ts)先检查权限，缓存未命中时交给[趋势采样](../src/lib/server/storage/trends.ts)用一条 D1 语句处理全部获准曲线。大区间按设备和分钟槽位主键定位，按实际汇报秒排除过期记录。区间不超过 180 秒时，按最小汇报间隔最多只有三份报告，直接按槽位范围读取。返回给 Worker 的样本最多 3N 份，D1 读取行数还包括中间结果、排重和跳过过期槽位的开销。回归用例见[查询测试](../tests/query.test.mjs)。
+[API 路由](../../src/lib/server/api/router.ts) 只对[设备查询](../../src/lib/server/api/query.ts)开放约定参数。认证接口继续拒绝查询串。复用 [me 的凭证与会话验证](../../src/lib/server/api/auth.ts)，HTTP 与请求专属内部客户端走同一分派。字段 ID 和大类按本地固定目录映射，禁止把请求参数直接拼入 SQL。[历史读取](../../src/lib/server/storage/queries.ts)先检查权限，缓存未命中时交给[趋势采样](../../src/lib/server/storage/trends.ts)用一条 D1 语句处理全部获准曲线。大区间按设备和分钟槽位主键定位，按实际汇报秒排除过期记录。区间不超过 180 秒时，按最小汇报间隔最多只有三份报告，直接按槽位范围读取。返回给 Worker 的样本最多 3N 份，D1 读取行数还包括中间结果、排重和跳过过期槽位的开销。回归用例见[查询测试](../../tests/query.test.mjs)。
 
 | 验收场景 | 预期 |
 |---|---|

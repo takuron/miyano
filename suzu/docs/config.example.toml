@@ -1,4 +1,4 @@
-# MiyaNoSuzu 配置草案。复制到系统默认位置或程序同目录的 config.toml，替换所有占位符。
+# MiyaNoSuzu 配置模板。复制到系统默认位置或程序同目录的 config.toml，替换所有占位符。
 # 依次查找 --config 指定路径、系统默认位置、程序目录，仅文件缺失时回退。
 # 仅本地采集只需 config_version。启用上报时取消 device_uuid 注释并换成登记值。
 config_version = 1

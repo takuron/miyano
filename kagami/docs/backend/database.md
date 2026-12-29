@@ -1,12 +1,12 @@
 # MiyaNoKagami · D1 数据库字段规范 v1
 
-本文定义 [Board 接收与分析核心](ingestion.md) 的六张表。第 9 节给出[迁移目录](../migrations/)和本地验证步骤。现阶段已实现服务端收集与存储，已支持[设备与历史读取](query-api.md)，展示界面和端点差分为后续设计。账号、探针入口和独立 HTTP 请求任务不在本规范内。
+**实现状态：六张表和迁移已实现，服务端收集、存储与[设备及历史读取](../api/query.md)已接入。** 第 9 节给出[迁移目录](../../migrations/)和本地验证步骤。展示界面、独立 HTTP 请求任务和[端点流量差分](#53-任意两个历史点的流量差分后续读取规则)仍为后续设计。账号和探针入口不在本规范内。
 
 依据 [Report v1](https://github.com/takuron/miyano/blob/main/protocol/report.md)、[传输规范第 6 节](https://github.com/takuron/miyano/blob/main/protocol/transport.md)、[字段规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md) 和[字段总表修订 10](https://github.com/takuron/miyano/blob/main/protocol/field-registry.json)。线上格式不变。数据库的类型转换、摘要和历史短键仅在 Board 内使用。
 
 ## 1. 核心模型
 
-`device_uuid` 是唯一设备标识。登记、上报、展示、查询和凭证关联均使用同一个规范小写 UUID。数据库采用 TEXT，线上二进制包仍使用 UUID16。UUID 可以公开，知道 UUID 不授予任何读写权限。同一 Suzu 的各 Board 共用设备 UUID，分别[登记](device-admin-api.md)并使用独立 PSK。注销后禁止将旧 UUID 分给另一台设备。
+`device_uuid` 是唯一设备标识。登记、上报、展示、查询和凭证关联均使用同一个规范小写 UUID。数据库采用 TEXT，线上二进制包仍使用 UUID16。UUID 可以公开，知道 UUID 不授予任何读写权限。同一 Suzu 的各 Board 共用设备 UUID，分别[登记](../api/device-admin.md)并使用独立 PSK。注销后禁止将旧 UUID 分给另一台设备。
 
 | 表 | 主键 | 行数与职责 |
 |---|---|---|
@@ -81,7 +81,7 @@
 
 其余设备列见[设备主表完整字段](display.md)。名称、分组、标签、地区、服务商、排序、可见性、模板、名单和预留资产信息都保存在主表。配置版本 `revision` 从 1 开始，更新时递增并设置 `updated_at`。快照版本和凭证版本各自独立。
 
-**查询时状态。** 期望汇报周期和离线周期数按设备独立配置。接收报告不改写配置，不据此改变限流或 Agent 调度。[查询接口](query-api.md#展示状态与巡查)从最后一次已存报告的 `received_ms` 起，满 2P 秒标记降级，满 XP 秒标记离线。X 指自上次接收起的总周期数。未汇报时保持未知。[定时巡查](inspection.md)只补历史状态。最新快照和设备声明仍只按有效报告刷新。
+**查询时状态。** 期望汇报周期和离线周期数按设备独立配置。接收报告不改写配置，不据此改变限流或 Agent 调度。[查询接口](../api/query.md#展示状态与巡查)从最后一次已存报告的 `received_ms` 起，满 2P 秒标记降级，满 XP 秒标记离线。X 指自上次接收起的总周期数。未汇报时保持未知。[定时巡查](inspection.md)只补历史状态。最新快照和设备声明仍只按有效报告刷新。
 
 **最新快照表 `probe_latest`**
 
@@ -393,15 +393,15 @@ const rxBytes = a.d != null && b.d != null && a.ds != null && a.ds === b.ds
 
 ### 8.2 分类配置与本地重建
 
-[初始建表 SQL](../migrations/0001_board.sql) 使用联合主键，支持按 category 读取整类及按 (category, key) 定位单行。例如旧键 `probe.summary_fields` 拆成类别 `probe` 和键 `summary_fields`。值结构、缓存与版本策略见[分类配置](settings.md)。
+[初始建表 SQL](../../migrations/0001_board.sql) 使用联合主键，支持按 category 读取整类及按 (category, key) 定位单行。例如旧键 `probe.summary_fields` 拆成类别 `probe` 和键 `summary_fields`。值结构、缓存与版本策略见[分类配置](settings.md)。
 
-已使用当前 0001 结构的五表库直接追加 0002。**仅早于该结构的旧开发库需要重建。** 重跑已登记的初始迁移不会修改旧表。设备主表、分类配置和分钟历史直接定义在初始建表中，没有额外升级脚本。停服并确认数据可丢弃后，仅删除 kagami 下 `.wrangler/state/v3/`、`.local-debug/state/v3/` 以及旧版 `.local-debug/state/` 内的 d1 和 kv 子目录。此操作会清空本地设备、历史和配置。保留 `.dev.vars`、调试客户端配置和证书。普通库执行 `pnpm db:migrate`，隔离库按[本地调试流程](../README.md#本地上报调试)执行 `pnpm debug:seed`。`pnpm debug:clear` 只注销调试设备。
+已使用当前 0001 结构的五表库直接追加 0002。**仅早于该结构的旧开发库需要重建。** 重跑已登记的初始迁移不会修改旧表。设备主表、分类配置和分钟历史直接定义在初始建表中，没有额外升级脚本。停服并确认数据可丢弃后，仅删除 kagami 下 `.wrangler/state/v3/`、`.local-debug/state/v3/` 以及旧版 `.local-debug/state/` 内的 d1 和 kv 子目录。此操作会清空本地设备、历史和配置。保留 `.dev.vars`、调试客户端配置和证书。普通库执行 `pnpm db:migrate`，隔离库按[本地调试流程](../../README.md#本地上报调试)执行 `pnpm debug:seed`。`pnpm debug:clear` 只注销调试设备。
 
 ## 9. 建表与验证
 
-[0001_board.sql](../migrations/0001_board.sql) 一次创建五张表，直接采用分钟槽位。五表使用 STRICT 和 WITHOUT ROWID，在数据库中约束 UUID 格式、分类 JSON 类型、累计列与 JSON 一致性、历史槽位和累计短键配对。字段来源、值转换与业务关系由 [ingest](../src/lib/server/ingest/) 校验。
+[0001_board.sql](../../migrations/0001_board.sql) 一次创建五张表，直接采用分钟槽位。五表使用 STRICT 和 WITHOUT ROWID，在数据库中约束 UUID 格式、分类 JSON 类型、累计列与 JSON 一致性、历史槽位和累计短键配对。字段来源、值转换与业务关系由 [ingest](../../src/lib/server/ingest/) 校验。
 
-[0002_inspection.sql](../migrations/0002_inspection.sql) 为主表增加巡查起点和历史修订号，新增 `probe_inspections`。设备注销时通过外键级联清除。表中时间为 UTC 毫秒，周期为毫秒。
+[0002_inspection.sql](../../migrations/0002_inspection.sql) 为主表增加巡查起点和历史修订号，新增 `probe_inspections`。设备注销时通过外键级联清除。表中时间为 UTC 毫秒，周期为毫秒。
 
 | 字段 | 作用 |
 |---|---|

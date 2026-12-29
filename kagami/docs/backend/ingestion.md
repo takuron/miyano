@@ -2,7 +2,7 @@
 
 面向个人自部署、每台设备通常 300 秒上报一次的场景。首版沿用一个 SvelteKit Worker 和一个 D1 数据库。范围限于 Agent 周期上报接收、Board 定时 HTTP 请求、数据分析与轮换。HTTP 请求暂按 Board 主动拉取预先配置的外部数据设计，具体来源和格式待定。Cache API 缓存加密凭证、解禁时间和全局设置。Worker 可提前拒绝超额报告，只有 D1 可以批准提交。现有接收路径不依赖调度器。[定时巡查](inspection.md)使用单个 Durable Object（DO）和 Alarm，通知队列预留。
 
-**当前进度。** 已实现 [D1 六表建库](../migrations/)、业务字段转换、按设备裁决、流量累计和历史槽位写入。入口为服务端 [commitReport](../src/lib/server/storage/reports.ts)，调用边界见[开发说明](../README.md)。第 2 节已实现 WSS 和 HTTPS POST 接入、验签、签名 ACK 和[本地联调](../README.md#本地上报调试)。定时对外请求和独立分析任务仍属计划，已提供[数据查询 API](query-api.md)。
+**实现状态：接收与存储已实现。** 已实现 [D1 六表建库](../../migrations/)、业务字段转换、按设备裁决、流量累计和历史槽位写入。入口为服务端 [commitReport](../../src/lib/server/storage/reports.ts)，调用边界见[开发说明](../../README.md)。第 2 节已实现 WSS 和 HTTPS POST 接入、验签、签名 ACK 和[本地联调](../../README.md#本地上报调试)。定时对外请求、独立分析轮换和清理仍属计划，已提供[数据查询 API](../api/query.md)。
 
 协议依据为 [v1 总览](https://github.com/takuron/miyano/blob/main/protocol/README.md)、[传输规范](https://github.com/takuron/miyano/blob/main/protocol/transport.md) 第 5～9 节、[Report 封装](https://github.com/takuron/miyano/blob/main/protocol/report.md) 和[字段规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md)。下文的表名、保留期、调度周期和部署步骤均为 Board 设计选择，不改变 v1 报文。
 
@@ -22,15 +22,14 @@ DO Alarm → 按预算分派 → 设备巡查模块 → D1 状态检查与批量
                      → 分析模块 → 重算已结束的窗口 → 提交汇总与分批清理（预留）
 ```
 
-| 位置（相对 kagami） | 职责 |
-|---|---|
-| [src/worker.ts](../src/worker.ts) | 优先路由 WSS 和 HTTPS POST，普通页面交给 SvelteKit |
-| `src/lib/server/protocol/` | [路由](../src/lib/server/protocol/router.ts)分派 [WSS](../src/lib/server/protocol/socket.ts) 和 [HTTPS POST](../src/lib/server/protocol/http.ts)，[共用处理](../src/lib/server/protocol/report.ts)负责验签、解析、提交与签发 ACK |
-| `src/lib/server/fields/` | 后续按需扩展字段定义与展示权限 |
-| `src/lib/server/ingest/` | 已实现字段目录、值校验、容量计算、流量去重和候选快照生成 |
-| `src/lib/server/storage/`、`migrations/` | 已实现设备和凭证管理、全局设置、D1 原子配额判定、条件写入与历史槽位轮换 |
-| `src/lib/server/inspection/` | DO 调度器和代码注册的任务模块，见[定时巡查](inspection.md) |
-| `src/lib/server/analysis/` | 时间分桶、缺口标记、聚合、清理 |
+| 位置（相对 kagami） | 状态 | 职责 |
+|---|---|---|
+| [src/worker.ts](../../src/worker.ts) | 已实现 | 优先路由 WSS 和 HTTPS POST，普通页面交给 SvelteKit |
+| `src/lib/server/protocol/` | 已实现 | [路由](../../src/lib/server/protocol/router.ts)分派 [WSS](../../src/lib/server/protocol/socket.ts) 和 [HTTPS POST](../../src/lib/server/protocol/http.ts)，[共用处理](../../src/lib/server/protocol/report.ts)负责验签、解析、提交与签发 ACK |
+| `src/lib/server/ingest/` | 已实现 | [字段目录](../../src/lib/server/ingest/catalog.ts)、值校验、容量计算、流量去重和候选快照生成；未另设 `src/lib/server/fields/` 目录 |
+| `src/lib/server/storage/`、`migrations/` | 已实现 | 设备和凭证管理、全局设置、D1 原子配额判定、条件写入与历史槽位轮换 |
+| `src/lib/server/inspection/` | 已实现 | DO 调度器和代码注册的任务模块，见[定时巡查](inspection.md) |
+| `src/lib/server/analysis/` | 未实现 | 规划中的时间分桶、缺口标记、聚合和清理 |
 
 构建与运行只依赖 `kagami/`。在仓库维护阶段将支持的字段定义和测试向量同步到面板内，记录来源修订号，仓库级检查对照协议。部署按钮复制子目录后仍能独立测试和构建。字段总表修订 10 排除 16 个只供读取的趋势 ID 后，余下的 612 个 ID 中，计划项为 71 个 Agent 字段、8 个 Board 观测项和 2 个 Board 本地统计项。按实际支持的键解释，不能用计划清单限制通用封装。
 
@@ -43,9 +42,9 @@ DO Alarm → 按预算分派 → 设备巡查模块 → D1 状态检查与批量
 5. **业务。** 在值转换前丢弃未知键和 Board 专属键，不记录其原文。已知 Agent 字段先按完整字符串精确判界，再转换。计数上限为 2⁵³−1，小数最多八位。校验私网地址、容量关系和区间起点。消息按字段规则第 7 节检查解码后的单行纯文本、禁用字符、1～512 个 Unicode 标量与 2,048 字节上限。任一已知字段非法则整包拒绝，不占配额。
 6. **提交与回复。** 按第 4 节提交，确认结果后以 Board 当前时间、设备 UUID 和 `probe/v1/board-ack` 签发二进制 ACK。始终回显请求的 `reported_at`。POST 成功返回 200、二进制媒体类型和 `Cache-Control: no-store`。WSS 在原连接回复。错误不带 ACK，具体映射沿用传输规范第 8 节。
 
-**运行时边界。** [Worker 入口](../src/worker.ts) 在适配器之前检查可见 URL。在 HTTPS 上处理升级和上报请求，精确匹配 `PROBE_PATH` 和子路径，拒绝查询串和未知升级路径。Workers [WebSocketPair](https://developers.cloudflare.com/workers/runtime-apis/websockets/) 在 `accept()` 前设置 `binaryType = 'arraybuffer'`，控制帧由运行时处理。SvelteKit 构建输出路径见 [wrangler.adapter.jsonc](../wrangler.adapter.jsonc)。线上入口仍需核验代理和边缘 URL 规范化行为。
+**运行时边界。** [Worker 入口](../../src/worker.ts) 在适配器之前检查可见 URL。在 HTTPS 上处理升级和上报请求，精确匹配 `PROBE_PATH` 和子路径，拒绝查询串和未知升级路径。Workers [WebSocketPair](https://developers.cloudflare.com/workers/runtime-apis/websockets/) 在 `accept()` 前设置 `binaryType = 'arraybuffer'`，控制帧由运行时处理。SvelteKit 构建输出路径见 [wrangler.adapter.jsonc](../../wrangler.adapter.jsonc)。线上入口仍需核验代理和边缘 URL 规范化行为。
 
-**对端属性。** [接入观测模块](../src/lib/server/ingest/observations.ts)只从 Cloudflare 请求提取[允许的字段](settings.md#接入观测黑名单)。POST 在通过认证和时序检查后按本轮设置读取。WSS 验签后从 D1 一次读取 probe 配置，按采集大类和黑名单筛选，按 UUID 和凭证 nonce 绑定允许的属性。每次提交都按当前大类和黑名单重新过滤，并与摘要、历史配置一起原子检查版本。对端属性不覆盖设备主表。
+**对端属性。** [接入观测模块](../../src/lib/server/ingest/observations.ts)只从 Cloudflare 请求提取[允许的字段](settings.md#接入观测黑名单)。POST 在通过认证和时序检查后按本轮设置读取。WSS 验签后从 D1 一次读取 probe 配置，按采集大类和黑名单筛选，按 UUID 和凭证 nonce 绑定允许的属性。每次提交都按当前大类和黑名单重新过滤，并与摘要、历史配置一起原子检查版本。对端属性不覆盖设备主表。
 
 三种连接延迟不受采集大类限制，默认全部保留。黑名单中的 Agent 延迟在完成业务校验后过滤，不进入快照、摘要和历史。黑名单中的接入 RTT 不从请求或旧值补入。
 
@@ -53,7 +52,7 @@ DO Alarm → 按预算分派 → 设备巡查模块 → D1 状态检查与批量
 
 **POST 接入延迟。** 请求到达时记录观测时刻，使用运行时提供的 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicRtt`，只接受有限非负毫秒值。收齐请求体后另取时间检查签发窗口。只有 `stored` 才在同一批次写入新观测、快照及相应历史，不额外执行独立的 RTT 写入。发生并发冲突后重新比较观测时刻，保留较新的读数。缺少本次 RTT 时保留已有读数，禁采 RTT 时清除。
 
-**接收缓存。** [认证模块](../src/lib/server/protocol/auth.ts)握手时只查设备密文，WSS 和 POST 报告并行查下列三项。[后端缓存](../src/lib/server/storage/edge-cache.ts)在 [Workers Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/) 中使用独立命名空间 `kagami-backend-v1`。键只含当前请求的 origin、固定前缀和编码后的业务键，不含探针路径、请求头或原始报文。只有同一来源、同一数据中心的请求能复用结果。缓存丢失、损坏或不可用时回源，后台写失败不改变 ACK。不会为未知设备创建负缓存。
+**接收缓存。** [认证模块](../../src/lib/server/protocol/auth.ts)握手时只查设备密文，WSS 和 POST 报告并行查下列三项。[后端缓存](../../src/lib/server/storage/edge-cache.ts)在 [Workers Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/) 中使用独立命名空间 `kagami-backend-v1`。键只含当前请求的 origin、固定前缀和编码后的业务键，不含探针路径、请求头或原始报文。只有同一来源、同一数据中心的请求能复用结果。缓存丢失、损坏或不可用时回源，后台写失败不改变 ACK。不会为未知设备创建负缓存。
 
 - `probe:v1:credential:<UUID>` 只缓存 D1 密文、nonce、主密钥版本和凭证修订号，TTL 900 秒。命中时在 Worker 内解封后逐包验签。握手检查 D1 启用状态、修订号和 nonce。所有获准的报告在原子更新内再次匹配身份。缓存过旧或验签失败时重新读取 D1，重新封装同一 PSK 后也可继续上报。
 - `probe:v1:rate:<UUID>` 仅在 D1 获准且满额后回填绝对解禁时间 `t3 + 60000`，TTL 65 秒。验签、封装及业务校验通过后再用 Worker 当前 Unix 毫秒计算剩余时间。仅在 `1000 < 剩余毫秒 ≤ 60000` 时直接返回 `rate`。命中不更新配额、缓存或快照。剩余恰好一秒、已过期、缺失、超出窗口或格式无效时均交给 D1。时间值决定是否拒绝，TTL 只负责清理。
@@ -155,7 +154,7 @@ CREATE TABLE dirty_hours (
 
 `source_key` 仅使用内部别名。凭证由业务模块从 Worker Secret 取用，不进入任务声明、观测表或日志。移除数据源时撤销对应声明，并清理该来源的待分析记录与历史。
 
-### 执行规则（待实现）
+### 执行规则（未实现）
 
 1. **分派。** DO 按到期时间、等待时长、类型和剩余预算选取有界批次，携带计划槽位及执行代次调用相应模块。服务检查初始建议并发 3、超时 5 秒，优先只看响应状态并取消未读响应体。
 2. **请求。** 只允许管理员预置的支持幂等读取的 HTTPS GET 地址。固定域名、端口和路径，凭证从 Worker Secret 按别名读取。禁用自动重定向，禁止从 Agent 指标拼接请求目标。每个来源定义响应类型、字节上限、字段映射、单位和值域。外部指标拉取首版只接受预先约定的数值型 JSON 数据，限制解码后字节数，不保存原始响应。没有配置时不发出任何请求。

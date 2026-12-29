@@ -1,83 +1,26 @@
-# MiyaNoSuzu 项目结构设计
+# MiyaNoSuzu 架构设计
 
-[配置](config.md) · [采集口径](probe.md) · [通信协议](../../protocol/README.md)
+[文档索引](README.md) · [项目结构](structure.md) · [配置](config.md) · [采集口径](probe.md) · [通信协议](../../protocol/README.md)
 
-**当前进度。** 已按下文划分配置、控制器、数据模型、采集和字段组装模块。本地时钟驱动全量动态采样，目标时钟只读最新快照。已实现协议编解码、连接管理及网络上报。已支持按本地采样周期读取状态文件，区间流量汇报仍待实现。
+**实现状态：** 已按下文划分配置、控制器、数据模型、采集和字段组装模块。本地时钟驱动全量动态采样，目标时钟只读最新快照。已实现协议编解码、连接管理及网络上报。已支持按本地采样周期读取状态文件，区间流量汇报尚未实现。
 
 ## 1. 职责划分
 
 Suzu 借用 MVC 的模型与控制器分工，以及 MVP 中由 Presenter 为接收方准备数据的做法。探针没有图形界面，面向每个 Board 的输出是一份 Report。代码按业务职责命名，保留现有的 `data/` 和 `probe/`。
 
-| 角色 | 目录 | 负责回答的问题 |
+| 角色 | 模块 | 负责回答的问题 |
 |---|---|---|
 | Model | `data/` | 一轮本机观测包含什么，怎样发布和读取一致的快照？ |
 | Controller | `controller/` | 什么时候采集，哪个目标该发送，超时、限流和重连如何处理？ |
 | Presenter | `report/` | 对指定 Board，哪些字段能发，哪些值要从该连接补充？ |
 | 输入适配 | `config/`、`probe/` | 如何读取配置、状态文件和不同操作系统的指标？ |
-| 协议与传输 | `protocol/`、`transport/` | 如何编码、签发和验证消息，如何通过 WSS 或 HTTPS 收发字节？ |
+| 协议与传输 | `protocol.rs`、`transport.rs` | 如何编码、签发和验证消息，如何通过 WSS 或 HTTPS 收发字节？ |
 
 **一个采样控制器维护一份全量快照，每个 Board 由一个独立的目标控制器负责。** 任务在同一进程内运行。任务划分不要求每个目标占用一个操作系统线程。
 
-## 2. 目标目录
+目录、文件职责和模块入口见[项目结构](structure.md)。
 
-以 `suzu/` 为根，保留一个 Cargo 包。下图省略常规模块入口 `mod.rs` 和已有文档文件名。没有对应功能时不创建空目录或占位实现。
-
-```text
-suzu/
-├── Cargo.toml
-├── Cargo.lock
-├── docs/
-├── src/
-│   ├── main.rs                  启动、组装依赖、返回退出码
-│   ├── console.rs               本地采集调试，原样输出完整快照
-│   ├── config/
-│   │   ├── cli.rs               命令行参数
-│   │   ├── path.rs              配置路径优先级与平台默认位置
-│   │   ├── network.rs           网卡选择和私网地址校验
-│   │   └── settings.rs          TOML 解析、校验和运行设置
-│   ├── data/
-│   │   ├── snapshot.rs          Snapshot、Fields 和设备声明状态 Status
-│   │   ├── store.rs             SnapshotStore 与进程内读写锁
-│   │   ├── network.rs           网卡范围和内部累计读数
-│   │   └── value.rs             文本、计数等通用值约束
-│   ├── probe/
-│   │   ├── os.rs                系统与内核
-│   │   ├── host.rs              主机身份与运行时间
-│   │   ├── agent.rs             探针自身
-│   │   ├── cpu.rs               CPU 拓扑、计数器和使用率
-│   │   ├── memory.rs            物理内存
-│   │   ├── swap.rs              交换空间
-│   │   ├── load.rs              调度与负载
-│   │   ├── pressure.rs          资源压力
-│   │   ├── linux.rs             共享的内核表和挂载信息解析
-│   │   ├── disk/                文件系统与块设备，含 Linux 与跨平台适配
-│   │   ├── network/             网络计数与接口信息，含 Linux 拓扑读取
-│   │   ├── cgroup.rs            Linux 资源控制组
-│   │   └── status.rs            读取并校验本地状态 JSON
-│   ├── controller/
-│   │   ├── runtime.rs           管理任务生命周期与退出
-│   │   ├── schedule.rs          单调时钟、到期判断与跳过错过的周期
-│   │   ├── sampling.rs          按本地周期采集，唯一快照写者
-│   │   ├── board.rs             单个 Board 的连接和投递状态机
-│   │   └── retry.rs             尝试预算、退避与冷却计算
-│   ├── report/
-│   │   ├── policy.rs            字段分级表、权限模板、白名单、黑名单
-│   │   ├── suppression.rs       上位屏蔽表与冗余百分比筛选
-│   │   └── builder.rs           构造目标专属 Report
-│   ├── protocol/
-│   │   ├── payload.rs           Report JSON 编码与 ACK 载荷解析
-│   │   ├── packet.rs            包头、方向、长度和时间窗
-│   │   └── auth.rs              握手签名、逐包签发与验签
-│   └── transport/
-│       ├── endpoint.rs          父入口校验、子路径和 TLS 约束
-│       ├── wss.rs               Upgrade、二进制消息、Ping/Pong 与关闭
-│       └── https.rs             POST、响应体和错误响应
-└── tests/                       通过可执行文件验证配置和端到端行为
-```
-
-当某类采集器需要多套平台实现时，再把单文件拆成同名目录。例如 `probe/cpu/mod.rs` 保留公共计算，`linux.rs` 和 `windows.rs` 只读取平台特有的数据。优先复用跨平台接口。单元测试跟随所属模块，协议测试使用[传输规范第 9 节](../../protocol/transport.md)的测试向量。
-
-## 3. 数据流与依赖边界
+## 2. 数据流与依赖边界
 
 下图表示一次新快照的流向。每个目标分别执行右侧的步骤。
 
@@ -95,13 +38,13 @@ flowchart LR
 
 - **启动。** `main.rs` 加载配置、创建快照存储并启动控制器。运行时把采样设置交给采集任务，把各目标的策略、入口和凭证分别交给对应连接任务。配置解析器负责发现非法输入，权限规则集中在 `report/policy.rs`。
 - **采集。** `probe` 只依赖本机数据源和 `data`，不读取 Board 列表。仅由本地时钟触发采集。汇报时直接读取最新已发布的完整快照，不等待进行中的观测，不改变采集基线。写者在锁外构造完整快照，持写锁替换引用。读者在读锁内克隆 `Arc<Snapshot>` 后立即释放锁。
-- **输出。** `report` 消费只读快照、目标策略和连接观测，生成只含获准字段的 Report。目标专属字段也要经过相同策略。建议为输出定义独立的 `Report` 类型，构造入口限于 `report` 模块，编码器只接受该类型，避免误传完整本机快照。
+- **输出。** `report` 消费只读快照和目标策略，生成只含获准字段的 `Fields`。`protocol::Report` 冻结本次报告的原始 JSON，编码与签名只接受该类型，避免误传完整快照；重试复用冻结的 JSON。
 - **协议。** `protocol` 处理字节和验签。接收时先检查包头与时间窗，再按原始字节验签，最后解析 ACK。控制器匹配当前目标、UUID、汇报时间及确认状态。协议模块不安排重试。
 - **网络。** `transport` 接收目标端点、握手材料或已签业务包，返回网络事件和原始响应。它不读取快照、不解释指标，也不自行切换通道。连接控制器根据事件决定下一步动作。
 
 底层模块不回调控制器。控制器调用各模块并消费返回值或事件。以后替换网络库时，采集器和字段权限无需跟着变更。
 
-## 4. 状态由谁维护
+## 3. 状态由谁维护
 
 | 状态 | 唯一维护者 | 约束 |
 |---|---|---|
@@ -111,33 +54,13 @@ flowchart LR
 | 最新完整本机快照 | 采样任务写，连接任务读 | 快照只保存本机数据。凭证、连接和重试状态留在目标任务内 |
 | 设备声明状态和消息 | 采样控制器 | 每次采样先[校验状态文件版本并读取声明](../src/probe/status.rs)，不可读时跳过采样并暂停生成新报告。消息按目标筛选 |
 | 汇报周期、业务 RTT、心跳 RTT | 对应 Board 控制器 | `agent.interval_s`、`response_ms`、`agent.heartbeat_rtt_ms` 不写回公共快照 |
-| 流量起点和汇报时读取的计数 | 对应 Board 控制器 | 每目标独立保存，只推进到已确认报告的汇报时间及对应缓存读数。见第 6 节 |
+| 流量起点和汇报时读取的计数 | 对应 Board 控制器 | 每目标独立保存，只推进到已确认报告的汇报时间及对应缓存读数。见第 4 节 |
 | 在途包、最新待发包、ACK 期限、重试与冷却 | 对应 Board 控制器 | 每目标最多一份在途和一份最新待发。重试保留原始 JSON，每次重新签发 |
 | 套接字和 HTTP 请求 | 对应连接任务的传输实例 | 同一目标的 WSS 和 POST 不并发投递。一个目标阻塞不拖延其他目标 |
 
 例如本地每 7 秒采样，甲每 60 秒汇报，乙每 90 秒汇报。第 180 秒两者同时到期，若第 175 秒的观测已发布，两者直接读这一版，下一次本地观测仍在第 182 秒。甲可以选择 CPU 型号，乙可以只报状态。甲重试时复用甲原来的 JSON，即使此时共享快照已经更新。乙的 ACK 不能结束甲的重试。
 
-## 5. 当前模块入口
-
-| 入口 | 已实现的职责 |
-|---|---|
-| [main.rs](../src/main.rs) | 加载配置、创建共享存储、启动控制器或返回失败退出码 |
-| [console.rs](../src/console.rs) | 启用 `--sample-debug` 后由主循环在发布完成时传入只读快照，锁外原样输出全部本地字段和独立网络读数，不修改快照 |
-| [config](../src/config/mod.rs) | [解析参数](../src/config/cli.rs)、[依次读取候选路径](../src/config/path.rs)、[校验设置](../src/config/settings.rs)。输出本地周期、[网络范围](../src/config/network.rs)和每目标的周期、权限策略 |
-| [controller/runtime.rs](../src/controller/runtime.rs) | 按最近的采样或汇报期限唤醒，使用[通用周期调度器](../src/controller/schedule.rs)，先检查本地采样，再让到期的目标读取最新快照 |
-| [controller/sampling.rs](../src/controller/sampling.rs) | 独占[采集器](../src/probe/mod.rs)，启动及本地周期到期时向[快照存储](../src/data/store.rs)发布新版本 |
-| [controller/board.rs](../src/controller/board.rs) | 每个目标独立维护汇报时钟和最新筛选结果，新一轮覆盖旧结果，不排队 |
-| [controller/worker.rs](../src/controller/worker.rs) | 每个目标用独立任务处理在途报告、确认期限、重试、降级和重连 |
-| [protocol.rs](../src/protocol.rs)、[transport.rs](../src/transport.rs) | v1 编码、签名、ACK 验证、WSS 心跳和 POST 请求 |
-| [report](../src/report/mod.rs) | [权限策略](../src/report/policy.rs)决定哪些字段可发，[组装器](../src/report/builder.rs)按策略选取字段并补充本目标的汇报周期，最后按[上位屏蔽表](../src/report/suppression.rs)省略冗余使用率。只依赖数据模型与传入的策略，不依赖 TOML 或网络 |
-
-`Sampling::tick` 是唯一写入入口。`Sampler` 首轮缓存静态字段，每轮以此构造新快照，动态项读取失败时不会沿用旧值。`prepare_due` 只持有存储的读取入口，同一轮到期的目标共享一次 `latest()` 返回的引用。主线程负责采样和字段筛选，网络任务共用一个 Tokio 工作线程。采集耗时会推迟同轮字段准备。
-
-汇报任务从 `watch` 通道取得该目标的最新授权字段。每次投递只保留一份在途报告，重签时复用原始 JSON。默认模板允许所有可用的 L0 字段，黑名单优先。重启等待和区间流量仍待实现。
-
-目录迁移未改变配置文件格式或线上 v1 报文。代码验证使用 `cargo fmt --check`、`cargo clippy --all-targets` 和 `cargo test`。
-
-## 6. Agent 如何向多个 Board 汇报流量（已实现本地计数）
+## 4. Agent 如何向多个 Board 汇报流量（本地计数已实现，报告尚未实现）
 
 [业务协议第 6 节](../../protocol/fields.md)定义一对 Agent 与 Board 的流量区间。多个目标只影响 Suzu 如何保存进度和组装报告。同一设备沿用固定 UUID，各目标的密钥、权限、确认和退避各自独立。
 
