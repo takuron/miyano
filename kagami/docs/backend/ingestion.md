@@ -44,7 +44,7 @@ DO Alarm → 按预算分派 → 设备巡查模块 → D1 状态检查与批量
 
 **运行时边界。** [Worker 入口](../../src/worker.ts) 在适配器之前检查可见 URL。在 HTTPS 上处理升级和上报请求，精确匹配 `PROBE_PATH` 和子路径，拒绝查询串和未知升级路径。Workers [WebSocketPair](https://developers.cloudflare.com/workers/runtime-apis/websockets/) 在 `accept()` 前设置 `binaryType = 'arraybuffer'`，控制帧由运行时处理。SvelteKit 构建输出路径见 [wrangler.adapter.jsonc](../../wrangler.adapter.jsonc)。线上入口仍需核验代理和边缘 URL 规范化行为。
 
-**对端属性。** [接入观测模块](../../src/lib/server/ingest/observations.ts)只从 Cloudflare 请求提取[允许的字段](settings.md#接入观测黑名单)。POST 在通过认证和时序检查后按本轮设置读取。WSS 验签后从 D1 一次读取 probe 配置，按采集大类和黑名单筛选，按 UUID 和凭证 nonce 绑定允许的属性。每次提交都按当前大类和黑名单重新过滤，并与摘要、历史配置一起原子检查版本。对端属性不覆盖设备主表。
+**对端属性。** [接入观测模块](../../src/lib/server/ingest/observations.ts)只从 Cloudflare 请求提取[允许的字段](settings.md#接入观测黑名单)。POST 在通过认证和时序检查后按本轮设置读取。WSS 验签后复用预读的 probe 配置，缺失或损坏才回源。按该配置筛选的属性绑定握手 UUID 和凭证 nonce。若边缘缓存仍是旧版本，握手可能暂存当前已禁采的属性，详见[配置时效](settings.md#接入观测黑名单)。每次提交都按当前大类和黑名单重新过滤，并与摘要、历史配置一起原子检查版本。对端属性不覆盖设备主表。
 
 三种连接延迟不受采集大类限制，默认全部保留。黑名单中的 Agent 延迟在完成业务校验后过滤，不进入快照、摘要和历史。黑名单中的接入 RTT 不从请求或旧值补入。
 
@@ -52,7 +52,7 @@ DO Alarm → 按预算分派 → 设备巡查模块 → D1 状态检查与批量
 
 **POST 接入延迟。** 请求到达时记录观测时刻，使用运行时提供的 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicRtt`，只接受有限非负毫秒值。收齐请求体后另取时间检查签发窗口。只有 `stored` 才在同一批次写入新观测、快照及相应历史，不额外执行独立的 RTT 写入。发生并发冲突后重新比较观测时刻，保留较新的读数。缺少本次 RTT 时保留已有读数，禁采 RTT 时清除。
 
-**接收缓存。** [认证模块](../../src/lib/server/protocol/auth.ts)握手时只查设备密文，WSS 和 POST 报告并行查下列三项。[后端缓存](../../src/lib/server/storage/edge-cache.ts)在 [Workers Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/) 中使用独立命名空间 `kagami-backend-v1`。键只含当前请求的 origin、固定前缀和编码后的业务键，不含探针路径、请求头或原始报文。只有同一来源、同一数据中心的请求能复用结果。缓存丢失、损坏或不可用时回源，后台写失败不改变 ACK。不会为未知设备创建负缓存。
+**接收缓存。** [认证模块](../../src/lib/server/protocol/auth.ts)握手时并行预读设备密文和 probe 类别缓存，WSS 和 POST 报告并行查下列三项。[后端缓存](../../src/lib/server/storage/edge-cache.ts)在 [Workers Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/) 中使用独立命名空间 `kagami-backend-v1`。键只含当前请求的 origin、固定前缀和编码后的业务键，不含探针路径、请求头或原始报文。只有同一来源、同一数据中心的请求能复用结果。缓存丢失、损坏或不可用时回源，后台写失败不改变 ACK。不会为未知设备创建负缓存。
 
 - `probe:v1:credential:<UUID>` 只缓存 D1 密文、nonce、主密钥版本和凭证修订号，TTL 900 秒。命中时在 Worker 内解封后逐包验签。握手检查 D1 启用状态、修订号和 nonce。所有获准的报告在原子更新内再次匹配身份。缓存过旧或验签失败时重新读取 D1，重新封装同一 PSK 后也可继续上报。
 - `probe:v1:rate:<UUID>` 仅在 D1 获准且满额后回填绝对解禁时间 `t3 + 60000`，TTL 65 秒。验签、封装及业务校验通过后再用 Worker 当前 Unix 毫秒计算剩余时间。仅在 `1000 < 剩余毫秒 ≤ 60000` 时直接返回 `rate`。命中不更新配额、缓存或快照。剩余恰好一秒、已过期、缺失、超出窗口或格式无效时均交给 D1。时间值决定是否拒绝，TTL 只负责清理。

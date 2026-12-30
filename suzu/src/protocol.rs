@@ -3,7 +3,7 @@ use crate::data::{Fields, Status};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::hmac;
 use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
-use serde_json::Value;
+use serde::{Serialize, Serializer};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{collections::HashSet, fmt};
 
@@ -29,21 +29,40 @@ pub(crate) struct Report {
     json: String,
 }
 
+#[derive(Serialize)]
+struct Payload<'a> {
+    version: u8,
+    status: u8,
+    reported_at: u64,
+    #[serde(serialize_with = "serialize_fields")]
+    data: &'a Fields,
+}
+
+// 按字段表的稳定顺序直接写入数组，键值均借用原数据。
+fn serialize_fields<S: Serializer>(fields: &Fields, serializer: S) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Field<'a> {
+        k: &'a str,
+        v: &'a str,
+    }
+    serializer.collect_seq(fields.iter().map(|(k, v)| Field { k, v }))
+}
+
 impl Report {
     /// Encodes authorized fields within the v1 packet size limit.
     // // 在 v1 包长限制内编码已授权字段。
     pub(crate) fn encode(at: u64, status: Status, fields: &Fields) -> Option<Self> {
-        let data: Vec<_> = fields
-            .iter()
-            .map(|(k, v)| serde_json::json!({"k":k,"v":v.as_ref()}))
-            .collect();
-        let status = status as u8;
-        let json = format!(
-            r#"{{"version":1,"status":{status},"reported_at":{at},"data":{}}}"#,
-            Value::Array(data)
-        );
-        (json.len() <= LIMIT - 58 && (1..=9_007_199_254_740_991).contains(&at))
-            .then_some(Self { at, json })
+        if !(1..=9_007_199_254_740_991).contains(&at) {
+            return None;
+        }
+        let json = serde_json::to_string(&Payload {
+            version: 1,
+            status: status as u8,
+            reported_at: at,
+            data: fields,
+        })
+        .ok()?;
+        (json.len() <= LIMIT - 58).then_some(Self { at, json })
     }
 
     /// Signs the original payload unless the wall clock has moved backwards.
@@ -64,8 +83,7 @@ impl Report {
 }
 
 fn sign(endpoint: &Endpoint, context: &[u8], data: &[u8]) -> hmac::Tag {
-    let key = hmac::Key::new(hmac::HMAC_SHA256, &endpoint.key);
-    let mut mac = hmac::Context::with_key(&key);
+    let mut mac = hmac::Context::with_key(&endpoint.key);
     mac.update(context);
     mac.update(data);
     mac.sign()
@@ -184,9 +202,8 @@ pub(crate) fn ack(endpoint: &Endpoint, packet: &[u8], time: u64) -> Option<u64> 
         return None;
     }
     let (body, tag) = packet.split_at(packet.len() - 32);
-    let key = hmac::Key::new(hmac::HMAC_SHA256, &endpoint.key);
     hmac::verify(
-        &key,
+        &endpoint.key,
         &[b"probe/v1/board-ack".as_slice(), body].concat(),
         tag,
     )
@@ -200,6 +217,22 @@ pub(crate) fn ack(endpoint: &Endpoint, packet: &[u8], time: u64) -> Option<u64> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
+
+    #[test]
+    fn borrowed_fields_preserve_wire_bytes() {
+        let fields = Fields::from([
+            ("message", "维护\n\"x\"".into()),
+            ("cpu.used_pct", "0".into()),
+        ]);
+        let report = Report::encode(123, Status::Normal, &fields).unwrap();
+        drop(fields);
+        assert_eq!(
+            report.json,
+            r#"{"version":1,"status":8,"reported_at":123,"data":[{"k":"cpu.used_pct","v":"0"},{"k":"message","v":"维护\n\"x\""}]}"#
+        );
+    }
+
     #[test]
     fn status_survives_filtering_and_retries_but_message_requires_authorization() {
         use crate::data::Snapshot;
@@ -266,7 +299,10 @@ mod tests {
         Endpoint {
             base: String::new(),
             uuid: "00112233-4455-4677-8899-aabbccddeeff".parse().unwrap(),
-            key: std::array::from_fn(|i| i as u8),
+            key: hmac::Key::new(
+                hmac::HMAC_SHA256,
+                &std::array::from_fn::<_, 32, _>(|i| i as u8),
+            ),
             websocket: true,
             insecure: false,
             timeout: 30,

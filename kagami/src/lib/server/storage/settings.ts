@@ -173,7 +173,7 @@ export async function readCategory({ DB, cache: edge }: Bindings, category: stri
 		edge?.put(cache.key, raw, cache.ttl));
 }
 
-/** 复用报告预读结果，禁止为同一报告再次请求缓存。冲突重试仅允许回填。 */
+/** 复用握手或报告预读结果，避免重复请求缓存。冲突重试仅允许回填。 */
 export async function readProbeSettings(db: D1Database, cache?: SettingsCache) {
 	if (!cache || !categoryCache('probe')) return readCategoryFresh(db, 'probe');
 	return (cachedCategory('probe', cache.raw) ?? await loadCategory(db, 'probe', raw => cache.store(raw))) as ProbeGroup;

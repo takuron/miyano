@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { migrate } from './migrate.mjs';
 import { getPlatformProxy } from 'wrangler';
 import { canRejectFromCache } from '../src/lib/server/storage/reports.ts';
-import { categoryCache } from '../src/lib/server/storage/settings.ts';
+import { categoryCache, readProbeSettings } from '../src/lib/server/storage/settings.ts';
 import { authenticate } from '../src/lib/server/protocol/auth.ts';
 import { client } from '../scripts/client.mjs';
 import { handshake } from '../src/lib/server/protocol/packet.ts';
@@ -352,7 +352,7 @@ test('缓存满额直接拒绝，仍先验签和校验业务值，凭证变更�
 	const credential = 'probe:v1:credential:' + id;
 	const rate = 'probe:v1:rate:' + id;
 	await flush();
-	assert.deepEqual(operations, [['get', credential], ['put', credential, 900]]);
+	assert.deepEqual(operations, [['get', credential], ['get', settingsKey], ['put', credential, 900]]);
 	const sealed = JSON.parse(entries.get(credential));
 	assert.deepEqual(Object.keys(sealed).sort(), ['key_version', 'nonce', 'psk_encrypted', 'revision']);
 	assert.equal(sealed.psk_encrypted.length, 48);
@@ -696,4 +696,45 @@ test('主密钥拒绝非规范 Base64 填充位', async () => {
 	const canonical = Buffer.alloc(32).toString('base64');
 	assert.equal(masterKey({ PSK_MASTER_KEY_V1: canonical }, 1).length, 32);
 	assert.throws(() => masterKey({ PSK_MASTER_KEY_V1: canonical.slice(0, -2) + 'B=' }, 1));
+});
+
+test('WSS 握手复用 probe 缓存，身份仍复核，过期策略暂存的观测不能绕过入库校验', async () => {
+	const psk = randomKey();
+	const id = await device(psk);
+	const { binding, calls } = traceDatabase();
+	const origin = 'https://board.test';
+	const { ctx, flush, entries } = memoryCache(origin);
+	const env = { DB: binding, PSK_MASTER_KEY_V1: Buffer.from(master.bytes).toString('base64') };
+	const input = handshake(new Headers(client(id, psk).headers()), Date.now());
+	async function connect() {
+		const auth = await authenticate(env, ctx, input, 'upgrade', origin);
+		const settings = await readProbeSettings(binding, auth.settings);
+		await flush();
+		return { auth, settings };
+	}
+	const { settings } = await connect();
+	assert.deepEqual(calls.splice(0), ['state', 'settings']);
+	assert.ok(entries.has(settingsKey));
+	const key = 'collection_blacklist';
+	const revision = settings.revisions[key];
+	assert.ok(await saveSetting(proxy.env, 'probe', key, ['edge.rtt_ms'], revision));
+	try {
+		const stale = await connect();
+		assert.deepEqual(calls.splice(0), ['state']);
+		assert.equal(stale.settings.revisions[key], revision);
+		const session = connection(id, stale.auth, 7);
+		const hints = await authenticate(env, ctx, input, 'report', origin);
+		assert.equal(await commitReport(binding, id, 1, report(), hints, session), 'stored');
+		await flush();
+		assert.deepEqual(calls.splice(0), ['state', 'batch', 'state', 'settings', 'batch']);
+		assert.equal((await latest(id)).edge_at_ms, null);
+		assert.equal((await history(id))[0].latency, null);
+		assert.equal((await connect()).settings.revisions[key], revision + 1);
+		assert.deepEqual(calls.splice(0), ['state']);
+		entries.set(settingsKey, '{');
+		await connect();
+		assert.deepEqual(calls, ['state', 'settings']);
+	} finally {
+		await saveSetting(proxy.env, 'probe', key, settings.values[key], revision + 1);
+	}
 });

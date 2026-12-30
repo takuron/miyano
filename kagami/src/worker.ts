@@ -12,7 +12,8 @@ export default {
 		await schedulerRequest(env, 'check', controller.scheduledTime);
 	},
 	fetch(request, env, ctx) {
-		return apiRequest(request, env) ?? probeRequest(request, env, ctx) ??
-			adapter.fetch(request, { ASSETS: env.ASSETS, api: apiClient(request, env) }, ctx);
+		const defer = (task: Promise<void>) => ctx.waitUntil(task);
+		return apiRequest(request, env, defer) ?? probeRequest(request, env, ctx) ??
+			adapter.fetch(request, { ASSETS: env.ASSETS, api: apiClient(request, env, defer) }, ctx);
 	}
 } satisfies ExportedHandler<App.WorkerEnv>;

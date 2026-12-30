@@ -1,4 +1,5 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
+use ring::hmac;
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 use std::path::PathBuf;
@@ -51,9 +52,9 @@ pub(crate) struct Endpoint {
     /// Registered device identity.
     // // 已登记的设备标识。
     pub(crate) uuid: Uuid,
-    /// Decoded signing key.
-    // // 解码后的签名密钥。
-    pub(crate) key: [u8; 32],
+    /// Reusable HMAC key for signing and verification.
+    // // 用于签名与验签的可复用 HMAC 密钥。
+    pub(crate) key: hmac::Key,
     /// Prefer WebSocket when enabled.
     // // 启用时优先使用 WebSocket。
     pub(crate) websocket: bool,
@@ -92,7 +93,12 @@ fn parent_url(raw: &str, insecure: bool) -> Option<String> {
 }
 
 impl BoardSettings {
-    fn parse(table: &toml::Table, uuid: Uuid, insecure: bool) -> Result<Self, &'static str> {
+    fn parse(
+        table: &toml::Table,
+        uuid: Uuid,
+        insecure: bool,
+        keys: &mut BTreeSet<[u8; 32]>,
+    ) -> Result<Self, &'static str> {
         let report_interval = interval(table, "report_interval_secs", 300, 60)
             .ok_or("report_interval_secs must be an integer of at least 60 seconds")?;
         let permissions = match table.get("permissions") {
@@ -125,12 +131,15 @@ impl BoardSettings {
             .and_then(toml::Value::as_str)
             .and_then(|s| parent_url(s, insecure))
             .ok_or("Invalid base_url (expected an HTTPS parent URL)")?;
-        let key = table
+        let key: [u8; 32] = table
             .get("psk_base64")
             .and_then(toml::Value::as_str)
             .and_then(|s| STANDARD.decode(s).ok())
             .and_then(|v| v.try_into().ok())
             .ok_or("psk_base64 must encode 32 bytes")?;
+        if !keys.insert(key) {
+            return Err("Duplicate Board endpoint or PSK");
+        }
         let websocket = table
             .get("use_websocket")
             .map_or(Some(true), toml::Value::as_bool)
@@ -146,7 +155,7 @@ impl BoardSettings {
         Ok(Self {
             endpoint: Endpoint {
                 base,
-                key,
+                key: hmac::Key::new(hmac::HMAC_SHA256, &key),
                 uuid,
                 websocket,
                 insecure,
@@ -253,6 +262,8 @@ pub(super) fn parse_with_transport(source: &str, insecure: bool) -> Result<Confi
         .ok_or("sample_interval_secs must be a positive integer in seconds")?;
 
     let mut names = BTreeSet::new();
+    // 原始密钥只在配置解析期间用于跨目标查重。
+    let mut keys = BTreeSet::new();
     let mut boards = Vec::new();
     if let Some(value) = table.get("boards") {
         let error = "boards must be an array of tables";
@@ -277,10 +288,11 @@ pub(super) fn parse_with_transport(source: &str, insecure: bool) -> Result<Confi
                     return Err("Invalid or duplicate Board name");
                 }
             }
-            let board = BoardSettings::parse(fields, uuid, insecure)?;
-            if boards.iter().any(|b: &BoardSettings| {
-                b.endpoint.base == board.endpoint.base || b.endpoint.key == board.endpoint.key
-            }) {
+            let board = BoardSettings::parse(fields, uuid, insecure, &mut keys)?;
+            if boards
+                .iter()
+                .any(|b: &BoardSettings| b.endpoint.base == board.endpoint.base)
+            {
                 return Err("Duplicate Board endpoint or PSK");
             }
             boards.push(board);

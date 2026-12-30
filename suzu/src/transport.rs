@@ -57,9 +57,8 @@ enum Request {
 
 impl Request {
     fn classify(self, status: u16, retry_after: Option<u64>) -> Failure {
-        // 403 可由代理临时拒绝。401 表示认证失败，429 冷却覆盖两个通道。
+        // 401 和 403 都可能是临时拒绝。429 冷却覆盖两个通道。
         match status {
-            401 => Failure::Stop,
             429 => {
                 // 超出一天的指示无效，仍须遵守两条通道共用的最低冷却。
                 let seconds = retry_after.filter(|&s| s <= 86400).unwrap_or(60).max(60);
@@ -69,7 +68,7 @@ impl Request {
                     Self::Post => Failure::Cooldown(delay),
                 }
             }
-            403 | 408 | 500..=599 => Failure::Retry,
+            401 | 403 | 408 | 500..=599 => Failure::Retry,
             _ if self == Self::Upgrade => Failure::Retry,
             400 | 404 | 405 | 413 | 415 | 426 => Failure::Drop,
             _ => Failure::Stop,
@@ -358,12 +357,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ring::hmac;
 
     fn endpoint() -> Endpoint {
         Endpoint {
             base: String::new(),
             uuid: "00112233-4455-4677-8899-aabbccddeeff".parse().unwrap(),
-            key: std::array::from_fn(|i| i as u8),
+            key: hmac::Key::new(
+                hmac::HMAC_SHA256,
+                &std::array::from_fn::<_, 32, _>(|i| i as u8),
+            ),
             websocket: false,
             insecure: false,
             timeout: 30,
@@ -395,10 +398,9 @@ mod tests {
     #[test]
     fn upgrade_and_post_have_distinct_rejection_policies() {
         for request in [Request::Upgrade, Request::Post] {
-            for code in [403, 408, 500, 503] {
+            for code in [401, 403, 408, 500, 503] {
                 assert_eq!(request.classify(code, None), Failure::Retry);
             }
-            assert_eq!(request.classify(401, None), Failure::Stop);
             for seconds in [10, 60, 105, 86400, 86401, u64::MAX] {
                 let delay = Duration::from_secs(if seconds > 86400 { 60 } else { seconds.max(60) });
                 assert_eq!(
@@ -514,7 +516,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn ws_ignores_stale_ack_and_handles_ping_before_matching_ack() {
-        use ring::hmac;
         let (mut ws, mut peer) = pair(1024).await;
         let endpoint = endpoint();
         let at = now();
@@ -523,8 +524,10 @@ mod tests {
             bytes.extend(endpoint.uuid.as_bytes());
             bytes.extend(at.to_be_bytes());
             bytes.extend(format!(r#"{{"reported_at":{echo},"status":"ignored"}}"#).as_bytes());
-            let key = hmac::Key::new(hmac::HMAC_SHA256, &endpoint.key);
-            let tag = hmac::sign(&key, &[b"probe/v1/board-ack".as_slice(), &bytes].concat());
+            let tag = hmac::sign(
+                &endpoint.key,
+                &[b"probe/v1/board-ack".as_slice(), &bytes].concat(),
+            );
             bytes.extend(tag.as_ref());
             Message::Binary(bytes.into())
         };

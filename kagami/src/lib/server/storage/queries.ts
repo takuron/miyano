@@ -4,10 +4,10 @@ import { capacity } from '../ingest/snapshot.ts';
 import { currentIds, historyFields, historyIds, publicFields } from './display.ts';
 import { decodeDisplay } from './settings.ts';
 import { type alignedGrid, sampleWindow } from './trends.ts';
-import { cachedSeries } from './series-cache.ts';
+import { cachedSeries, type Defer } from './series-cache.ts';
 
 type Base = { admin: boolean; now: number };
-type Window = ReturnType<typeof alignedGrid> & { kind: 'trends' | 'status-dots'; origin: string };
+type Window = ReturnType<typeof alignedGrid> & { kind: 'trends' | 'status-dots'; origin: string; defer?: Defer };
 type HistoryRequest = { kind: 'history'; at: number } | Window;
 type QueryBase = Base & { uuid: string; ids: string[]; explicit: boolean };
 type DeviceQuery = QueryBase & ({ kind: 'detail' } | { kind: 'fields' } | HistoryRequest);

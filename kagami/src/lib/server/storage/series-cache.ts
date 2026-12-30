@@ -1,5 +1,8 @@
 import type { alignedGrid } from './trends.ts';
 
+/** 请求专属的后台任务提交函数，未提供时同步等待缓存回填。 */
+export type Defer = (task: Promise<void>) => void;
+
 type Grid = ReturnType<typeof alignedGrid>;
 type Column = (number | string | null)[];
 type Series = Record<string, Column>;
@@ -20,7 +23,7 @@ function validColumn(id: string, values: unknown, points: number): values is Col
  * @param latest 最新已保存汇报的 Unix 秒，用于识别窗口内新增的报告
  * @param load 在指定结束秒之前读取历史，按本次字段顺序写入各列
  */
-export async function cachedSeries(grid: Grid & { origin: string; kind: 'trends' | 'status-dots' },
+export async function cachedSeries(grid: Grid & { defer?: Defer; origin: string; kind: 'trends' | 'status-dots' },
 	ids: string[], from: number, generation: string | null, latest: number | null,
 	load: (to: number, columns: Column[]) => Promise<void>): Promise<Series> {
 	const { origin, uuid, kind, start, end, points, boundary, indexAt } = grid;
@@ -59,9 +62,11 @@ export async function cachedSeries(grid: Grid & { origin: string; kind: 'trends'
 	const series = Object.fromEntries(ids.map((id, j) => [id, columns[j]]));
 	if (cache) {
 		try {
-			await cache.put(key, Response.json({ generation, through, from, series }, {
+			const writing = cache.put(key, Response.json({ generation, through, from, series }, {
 				headers: { 'Cache-Control': `max-age=${ttl}` }
-			}));
+			})).catch(() => {});
+			if (grid.defer) grid.defer(writing);
+			else await writing;
 		} catch {
 			// 回填失败不影响本次查询。
 		}

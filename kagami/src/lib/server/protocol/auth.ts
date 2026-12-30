@@ -17,7 +17,7 @@ export async function authenticate(
 	const [encoded, deadline, raw] = await Promise.all([
 		mode !== 'refresh' ? edge.get(credentialKey) : null,
 		mode === 'report' ? edge.get(rateKey) : null,
-		mode === 'report' && settings ? edge.get(settings.key) : null
+		mode !== 'refresh' && settings ? edge.get(settings.key) : null
 	]);
 	const verify = async (row: SealedCredential) => {
 		const key = await openCredential(uuid, row, v => masterKey(env, v));

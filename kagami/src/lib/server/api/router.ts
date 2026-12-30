@@ -1,3 +1,4 @@
+import type { Defer } from '../storage/series-cache.ts';
 import type * as CF from '@cloudflare/workers-types';
 import { schedulerRequest } from '../inspection/client.ts';
 import { authenticateRequest, queryScope } from './auth.ts';
@@ -64,7 +65,7 @@ async function readBody(request: CF.Request) {
 	return body as Record<string, unknown>;
 }
 
-async function dispatch(request: CF.Request, env: App.WorkerEnv, path: string, source: 'http' | 'page' = 'http') {
+async function dispatch(request: CF.Request, env: App.WorkerEnv, path: string, source: 'http' | 'page' = 'http', defer?: Defer) {
 	const devicePath = path === devices || path.startsWith(devices + '/');
 	const adminPath = path === adminDevices || path.startsWith(adminDevices + '/');
 	const cache = devicePath || adminPath || path === health ? 'private, no-store' : 'no-store';
@@ -88,7 +89,7 @@ async function dispatch(request: CF.Request, env: App.WorkerEnv, path: string, s
 			if (await queryScope(request, env) !== 'admin') throw new ApiError(401, 'AUTH_REQUIRED');
 			data = await stored(schedulerRequest(env, 'health'));
 		} else if (management) data = await manageDevice(request, env, management, body);
-		else if (route) data = await query(request, env, route, url.searchParams);
+		else if (route) data = await query(request, env, route, url.searchParams, defer);
 		else return await authenticateRequest(request, env, action, body);
 		return Response.json({ ok: true, data }, { headers: { 'Cache-Control': cache } });
 	} catch (error) {
@@ -100,17 +101,17 @@ async function dispatch(request: CF.Request, env: App.WorkerEnv, path: string, s
 }
 
 /** 保留整个 /api 命名空间，其他请求交由探针或页面处理。 */
-export function apiRequest(request: CF.Request, env: App.WorkerEnv) {
+export function apiRequest(request: CF.Request, env: App.WorkerEnv, defer?: Defer) {
 	const path = new URL(request.url).pathname;
 	if (path !== '/api' && !path.startsWith('/api/')) return null;
 	const raw = request.url.slice(request.url.indexOf('/', request.url.indexOf('://') + 3)).split(/[?#]/, 1)[0];
-	return dispatch(request, env, raw === path ? path : '/api');
+	return dispatch(request, env, raw === path ? path : '/api', 'http', defer);
 }
 
 type Selector = { fields?: string; category?: string };
 type WindowParams = { range: '24h' | '1d' | '7d' | '30d'; points: number; end?: number };
 
-function deviceClient(request: CF.Request, env: App.WorkerEnv) {
+function deviceClient(request: CF.Request, env: App.WorkerEnv, defer?: Defer) {
 	const page = new URL(request.url);
 	const management = page.pathname === '/admin' || page.pathname.startsWith('/admin/');
 	function segment(uuid: string | null) {
@@ -132,7 +133,7 @@ function deviceClient(request: CF.Request, env: App.WorkerEnv) {
 			child.headers.delete('Cookie');
 			child.headers.delete('Authorization');
 		}
-		return dispatch(child, env, url.pathname);
+		return dispatch(child, env, url.pathname, 'http', defer);
 	}
 	// 管理写操作只转交原始请求。公开页面不允许借用随请求携带的管理员凭证。
 	function write(tail: string) {
@@ -156,9 +157,9 @@ function deviceClient(request: CF.Request, env: App.WorkerEnv) {
 }
 
 /** 绑定原始请求，不允许页面覆盖方法、来源、凭证或请求体。POST 只在对应的页面提交中调用。 */
-export function apiClient(request: CF.Request, env: App.WorkerEnv) {
+export function apiClient(request: CF.Request, env: App.WorkerEnv, defer?: Defer) {
 	return Object.freeze({
-		...deviceClient(request, env),
+		...deviceClient(request, env, defer),
 		login: () => dispatch(request, env, prefix + 'login', 'page'),
 		me: () => dispatch(request, env, prefix + 'me', 'page'),
 		refresh: () => dispatch(request, env, prefix + 'refresh', 'page'),

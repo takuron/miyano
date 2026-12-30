@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { base64url, decodeProtectedHeader, jwtVerify, SignJWT, errors } from 'jose';
 import { ApiError } from './errors.ts';
 
@@ -37,42 +37,66 @@ function passwordParams(phc: string) {
 	return { iterations, salt, digest };
 }
 
-/** 从当前部署的独立管理员密钥派生用途隔离的工作密钥。 */
-export async function credentials(env: App.WorkerEnv) {
-	try {
-		const { ADMIN_USERNAME: username, ADMIN_PASSWORD_PHC: phc, ADMIN_JWT_SECRET: secret } = env;
-		if (!validText(username, 128) || !phc || !secret) throw invalidConfig();
-		const password = passwordParams(phc);
-		const bytes = decode(secret, true);
-		if (bytes.length !== 32) throw invalidConfig();
-		const root = await crypto.subtle.importKey('raw', bytes, 'HKDF', false, ['deriveKey']);
-		function key(...context: string[]) {
-			const info = utf8.encode(JSON.stringify([issuer, 'v1', ...context]));
-			return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(), info },
-				root, { name: 'HMAC', hash: 'SHA-256', length: 256 }, false, ['sign', 'verify']);
-		}
-		async function mac(label: string, value: string) {
-			return base64url.encode(new Uint8Array(await crypto.subtle.sign('HMAC', await key(label), utf8.encode(value))));
-		}
-		const version = await mac('credential', JSON.stringify([username, phc]));
-		return {
-			username, version,
-			source: (ip: string) => mac('source', ip),
-			signingKey: (purpose: Purpose, kid: string) => key(purpose, version, kid),
-			async matches(name: string, input: string) {
-				try {
-					// 即使用户名不匹配也执行派生和摘要比较。
-					const { salt, iterations, digest } = password;
-					const material = await crypto.subtle.importKey('raw', utf8.encode(input), 'PBKDF2', false, ['deriveBits']);
-					const result = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations },
-						material, digest.length * 8);
-					return timingSafeEqual(new Uint8Array(result), digest) && name === username;
-				} catch {
-					throw invalidConfig();
-				}
+async function deriveCredentials(username: string, phc: string, secret: string) {
+	const password = passwordParams(phc);
+	const bytes = decode(secret, true);
+	if (bytes.length !== 32) throw invalidConfig();
+	const root = await crypto.subtle.importKey('raw', bytes, 'HKDF', false, ['deriveKey']);
+	const keys = new Map<string, Promise<CryptoKey>>();
+	function key(...context: string[]) {
+		const id = JSON.stringify([issuer, 'v1', ...context]);
+		const hit = keys.get(id);
+		if (hit) return hit;
+		const info = utf8.encode(id);
+		const pending = crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(), info },
+			root, { name: 'HMAC', hash: 'SHA-256', length: 256 }, false, ['sign', 'verify']);
+		// 并发请求共用同一次派生。旧任务失败时不能删掉已经替换的新条目。
+		if (keys.size >= 16) keys.delete(keys.keys().next().value!);
+		keys.set(id, pending);
+		pending.catch(() => {
+			if (keys.get(id) === pending) keys.delete(id);
+		});
+		return pending;
+	}
+	async function mac(label: string, value: string) {
+		return base64url.encode(new Uint8Array(await crypto.subtle.sign('HMAC', await key(label), utf8.encode(value))));
+	}
+	const version = await mac('credential', JSON.stringify([username, phc]));
+	return {
+		username, version,
+		source: (ip: string) => mac('source', ip),
+		signingKey: (purpose: Purpose, kid: string) => key(purpose, version, kid),
+		async matches(name: string, input: string) {
+			try {
+				// 即使用户名不匹配也执行派生和摘要比较。
+				const { salt, iterations, digest } = password;
+				const material = await crypto.subtle.importKey('raw', utf8.encode(input), 'PBKDF2', false, ['deriveBits']);
+				const result = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations },
+					material, digest.length * 8);
+				return timingSafeEqual(new Uint8Array(result), digest) && name === username;
+			} catch {
+				throw invalidConfig();
 			}
-		};
+		}
+	};
+}
+
+// 每个实例只保留一组配置的上下文，不用原始 Secret 作缓存键。
+let cached: { fingerprint: string; value: ReturnType<typeof deriveCredentials> } | undefined;
+
+/** 按完整部署配置复用不可导出的工作密钥，凭证变化或初始化失败时重新派生。 */
+export async function credentials(env: App.WorkerEnv) {
+	const { ADMIN_USERNAME: username, ADMIN_PASSWORD_PHC: phc, ADMIN_JWT_SECRET: secret } = env;
+	if (!validText(username, 128) || !phc || !secret) throw invalidConfig();
+	const fingerprint = createHash('sha256').update(JSON.stringify([username, phc, secret])).digest('hex');
+	if (cached?.fingerprint !== fingerprint) {
+		cached = { fingerprint, value: deriveCredentials(username, phc, secret) };
+	}
+	const entry = cached;
+	try {
+		return await entry.value;
 	} catch {
+		if (cached === entry) cached = undefined;
 		throw invalidConfig();
 	}
 }

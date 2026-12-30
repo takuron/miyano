@@ -42,7 +42,7 @@ $pbkdf2-sha256$i=10000,l=32$<salt>$<digest>
 使用成熟 JOSE 实现，固定 HS256，拒绝其他算法。根密钥长期保存在 Secret，**每天自动变化的是签名工作密钥**。不保存周期密钥，不需要定时任务、D1 密钥行或 Worker 启动钩子。
 
 1. 以解码后的根密钥为输入，按 [HKDF-SHA256](https://www.rfc-editor.org/rfc/rfc5869.html) 用不同用途标签分离凭证版本、来源限流、Access 和 Refresh 密钥。凭证版本用独立密钥对用户名与完整 PHC 的无歧义编码做 HMAC-SHA256。绑定根密钥和凭证，避免把密码摘要直接用作签名密钥。
-2. 周期为 `floor(iat / 86400)`。签名派生上下文绑定服务名、版本、凭证版本、用途和周期。所有实例采用相同编码，输出 32 字节。编码见下文和[独立测试向量](../../tests/auth.test.mjs)。可在实例内按完整上下文缓存不可导出的 CryptoKey。
+2. 周期为 `floor(iat / 86400)`。签名派生上下文绑定服务名、版本、凭证版本、用途和周期。所有实例采用相同编码，输出 32 字节。编码见下文和[独立测试向量](../../tests/auth.test.mjs)。每个 Worker 实例按用户名、密码 PHC 和 JWT Secret 的联合指纹复用一组凭证上下文。任一配置变化时重新初始化。按完整派生上下文缓存最多 16 项不可导出的工作密钥，满时淘汰最早插入项。并发派生共享 Promise，失败后移除以允许重试。缓存不保存登录结果、请求密码、JWT 或会话有效性，密码验证、验签、限流和会话复核照常执行。
 3. Header 的 `kid` 为规范十进制周期，`typ` 分别为 `at+jwt` 和 `rt+jwt`。固定 `iss=miyanokagami`、`sub=admin`，`aud` 分别为 `miyanokagami-api` 和 `miyanokagami-refresh`。两种令牌均包含随机 UUID 会话标识 `sid`、每次签发独立随机的 `jti`、整数秒 `iat` 和 `exp`，Refresh 另含轮换代数 `generation`。不放设备数据和密码材料。
 4. 由接口决定可接受用途，先限制长度和候选周期，再验签、核对类型、受众、签发者、身份、字段类型、签发时间、有效期和周期匹配。Access 只候选当日及前一日，Refresh 候选当日及前七日。拒绝未来签发、超长寿命和 `now >= exp`。禁止依据任意外部地址取钥。参见 [JWT 分类验证建议](https://www.rfc-editor.org/rfc/rfc8725.html#section-3.12)。
 

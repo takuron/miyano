@@ -1,3 +1,4 @@
+import type { Defer } from '../storage/series-cache.ts';
 import type { Request } from '@cloudflare/workers-types';
 import { catalog, categories } from '../ingest/catalog.ts';
 import { currentIds, historyFields, historyIds } from '../storage/display.ts';
@@ -52,7 +53,7 @@ function selection(params: URLSearchParams, kind: keyof typeof keys) {
 
 /** 六个查询共用凭证、参数校验和错误映射，时间在请求内固定。 */
 export async function query(request: Request, env: App.WorkerEnv,
-	route: NonNullable<ReturnType<typeof matchQuery>>, params: URLSearchParams) {
+	route: NonNullable<ReturnType<typeof matchQuery>>, params: URLSearchParams, defer?: Defer) {
 	const { kind, uuid } = route;
 	const scope = await queryScope(request, env);
 	const admin = scope === 'admin';
@@ -84,7 +85,7 @@ export async function query(request: Request, env: App.WorkerEnv,
 		const duration = days * 86400;
 		const end = integer(params.get('end') ?? String(seconds), duration, seconds);
 		const points = integer(params.get('points'), 1, days * 1440);
-		input = { ...base, ...select, kind, origin: new URL(request.url).origin, ...alignedGrid(uuid, end, duration, points) };
+		input = { ...base, ...select, kind, defer, origin: new URL(request.url).origin, ...alignedGrid(uuid, end, duration, points) };
 	} else if (kind === 'history') {
 		input = { ...base, ...select, kind, at: integer(params.get('at')) };
 	} else {

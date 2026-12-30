@@ -251,3 +251,35 @@ test('刷新提交跨过 D1 截止秒时报告过期', async () => {
 	};
 	assert.equal(await data(await call('refresh', { refresh_token }), 401), 'SESSION_EXPIRED');
 });
+
+test('并发复用管理员密钥，隔离用途、周期和部署配置，超过容量后重新派生', async () => {
+	const [first, second] = await Promise.all([credentials(env), credentials({ ...env })]);
+	assert.equal(first, second);
+	const [a, b] = await Promise.all([first.signingKey('access', '1'), second.signingKey('access', '1')]);
+	assert.equal(a, b);
+	assert.equal(a.extractable, false);
+	assert.notEqual(a, await first.signingKey('refresh', '1'));
+	for (let i = 2; i <= 17; i++) assert.notEqual(a, await first.signingKey('access', String(i)));
+	assert.notEqual(a, await first.signingKey('access', '1'));
+	for (const changed of [
+		{ ADMIN_USERNAME: 'other' }, { ADMIN_PASSWORD_PHC: phc(11000) },
+		{ ADMIN_JWT_SECRET: Buffer.alloc(32, 9).toString('base64') }
+	]) {
+		const current = await credentials(env);
+		const next = await credentials({ ...env, ...changed });
+		assert.notEqual(current.version, next.version);
+		assert.notEqual(await current.signingKey('access', '1'), await next.signingKey('access', '1'));
+	}
+});
+
+test('密钥派生失败不污染后续请求', async t => {
+	const local = { ...env, ADMIN_USERNAME: 'retry' };
+	const failure = () => Promise.reject(new Error('temporary'));
+	const mock = t.mock.method(crypto.subtle, 'deriveKey');
+	mock.mock.mockImplementationOnce(failure);
+	await assert.rejects(credentials(local), { code: 'AUTH_NOT_CONFIGURED' });
+	const current = await credentials(local);
+	mock.mock.mockImplementationOnce(failure);
+	await assert.rejects(current.signingKey('access', '12'));
+	assert.equal((await current.signingKey('access', '12')).extractable, false);
+});

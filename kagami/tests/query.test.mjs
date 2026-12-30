@@ -357,7 +357,7 @@ test('显式模板隔离全局名单，授权收紧立即影响已有数据与�
 });
 
 // Wrangler 的 getPlatformProxy 只提供空的 Cache API，测试用独立副本模拟命名缓存。
-function trackCache(t) {
+function trackCache(t, beforePut) {
 	const entries = new Map();
 	const calls = { history: 0, matches: 0, puts: 0, entries };
 	const original = Object.getOwnPropertyDescriptor(globalThis, 'caches');
@@ -375,6 +375,7 @@ function trackCache(t) {
 				},
 				async put(key, response) {
 					calls.puts++;
+					if (beforePut) await beforePut();
 					entries.set(key, response);
 				}
 			};
@@ -515,4 +516,42 @@ test('补点单独失效状态缓存，历史查询按权限选点，纯状态�
 	assert.equal((await get(history + status)).reported_at, base + 1200);
 	const trend = await get(path + '/trends?range=24h&points=288&end=' + now + '&fields=' + cpu);
 	assert.deepEqual(trend.series[cpu].filter(v => v !== null), [42]);
+});
+
+test('HTTP 和 SSR 趋势回填不阻塞响应，迟到的旧缓存无法覆盖新历史语义', { timeout: 8000 }, async t => {
+	await device(id, { whitelist: [status] });
+	const gate = Promise.withResolvers();
+	const tasks = [];
+	const defer = task => tasks.push(task);
+	const counts = trackCache(t, () => counts.puts === 1 ? gate.promise : undefined);
+	const url = path + '/status-dots?range=24h&points=1440&end=' + now;
+	const first = await read(apiRequest(new Request(origin + url), env, defer));
+	assert.equal(tasks.length, 1);
+	assert.equal(counts.entries.size, 0);
+	assert.ok(first.series[status].every(v => v === null));
+	await point(now - 120, 4, 1, 1);
+	await db.prepare('UPDATE probe_devices SET history_revision=history_revision+1 WHERE device_uuid=?').bind(id).run();
+	const page = apiClient(new Request(origin + '/'), env, defer);
+	const current = await read(page.statusDots(id, { range: '24h', points: 1440, end: now }));
+	assert.equal(tasks.length, 2);
+	await tasks[1];
+	assert.ok(current.series[status].includes(4));
+	gate.resolve();
+	await tasks[0];
+	assert.deepEqual(await get(url), current);
+	assert.equal(counts.history, 3);
+});
+
+test('后台回填异常不改变 HTTP 和 SSR 的已授权结果', async t => {
+	await device(id, { whitelist: [cpu] });
+	const counts = trackCache(t, async () => { throw new Error('put failed'); });
+	const tasks = [];
+	const defer = task => tasks.push(task);
+	const params = { range: '24h', points: 288, fields: cpu, end: now };
+	const url = path + '/trends?' + new URLSearchParams(params);
+	const response = await read(apiRequest(new Request(origin + url), env, defer));
+	assert.deepEqual(await read(apiClient(new Request(origin + '/'), env, defer).trends(id, params)), response);
+	assert.equal(counts.puts, 2);
+	assert.equal(tasks.length, 2);
+	await Promise.all(tasks);
 });
