@@ -102,7 +102,7 @@ test('登记严格校验必填项及类型，D1 故障回滚，重复登记不�
 	for (const patch of [
 		{ device_uuid: 'bad' }, { psk_base64: 'bad' }, { name: '  ' }, { name: null }, { enabled: 1 },
 		{ visibility: '2' }, { tags: ['a', ' a'] }, { tags: [{}] }, { name: '汉'.repeat(43) },
-		{ tags: Array(17).fill('a') }, { permissions: 4 }, { blacklist: ['cpu.bad'] },
+		{ tags: Array(17).fill('a') }, { permissions: 7 }, { blacklist: ['cpu.bad'] },
 		{ whitelist: ['cpu.arch', 'cpu.arch'] }, { sort_order: 2147483648 }, { offline_after_periods: 2 },
 		{ expected_report_interval_s: 59 }, { expected_report_interval_s: 3002399751581 },
 		{ revision: 1 }, { asset_metadata: {} }, { preview: true }
@@ -267,4 +267,118 @@ test('登记、巡查规则变化和删除通知对应的设备，展示修改�
 	const changed = await call(path + '/update', { ...version(active), expected_report_interval_s: 90 });
 	await call(path + '/delete', { ...version(changed), confirm_uuid: id });
 	assert.deepEqual(notified, [id, id, id, id]);
+});
+
+const settings = '/api/v1/admin/settings';
+
+test('面板配置只向管理员开放固定项，单项和整类读取隔离会话、密钥与部署路径', async () => {
+	const cookie = await login('cookie');
+	await call(settings, undefined, 401, {});
+	await read(page(undefined, cookie, '/').setting('readonly', 'admin_username'), 401);
+	await read(page(undefined, cookie, '/').settings({ include_readonly: true }), 401);
+	for (const suffix of ['/auth_session', '/auth_limit/global', '/readonly/ADMIN_PASSWORD_PHC',
+		'/readonly/__proto__', '/probe/offline_timeout_s', '/probe/constructor', '/display/templates/7']) {
+		await call(settings + suffix, undefined, 404);
+	}
+	for (const suffix of ['?include_readonly=1', '?include_readonly=true&include_readonly=false',
+		'?other=true', '/display?include_readonly=true']) await call(settings + suffix, undefined, 400);
+	await call(settings + '/readonly/admin_username', {}, 405);
+	const all = await call(settings);
+	assert.deepEqual(Object.keys(all).sort(), ['display', 'http_check', 'probe', 'scheduler']);
+	assert.equal(Object.values(all).flatMap(group => Object.keys(group.values)).length, 10);
+	assert.deepEqual(await call(settings + '?include_readonly=false'), all);
+	env.PROBE_PATH = '/' + randomUUID();
+	env.HTTP_CHECK_ALLOWED_URLS = '["https://example.com/test","https://example.com/test"]';
+	const client = page(undefined, cookie);
+	const full = await read(client.settings({ include_readonly: true }));
+	assert.deepEqual(full.readonly, {
+		admin_username: 'admin', probe_path_configured: true, psk_master_key_configured: true,
+		http_check_allowed_url_count: 1, api_version: 'v1', protocol_version: 1,
+		field_registry_revision: 10, permission_templates_revision: 1
+	});
+	assert.deepEqual(await call(settings + '/readonly'), full.readonly);
+	assert.deepEqual(await read(client.setting('readonly', 'admin_username')),
+		{ category: 'readonly', key: 'admin_username', value: 'admin', readonly: true });
+	env.PROBE_PATH = '/api';
+	env.PSK_MASTER_KEY_V1 = 'invalid';
+	const info = await call(settings + '/readonly');
+	assert.equal(info.probe_path_configured, false);
+	assert.equal(info.psk_master_key_configured, false);
+});
+
+test('面板单键保存与重置核对版本，单项直读不受同组坏行影响', async () => {
+	const edit = { key: 'collection_categories', value: ['platform'], revision: 0 };
+	const cookie = await login('cookie');
+	await read(page(edit, cookie).updateSettings('probe'), 403);
+	await call(settings + '/probe/update', { ...edit, value: ['platform', 'platform'] }, 400);
+	await call(settings + '/probe/update', { ...edit, key: 'offline_timeout_s' }, 400);
+	await call(settings + '/probe/update', { ...edit, extra: 'bad' }, 400);
+	const saved = await read(page(edit, { ...cookie, origin }).updateSettings('probe'));
+	assert.deepEqual(saved, { ...edit, revision: 1 });
+	assert.equal(await call(settings + '/probe/update', edit, 409), 'SETTING_CONFLICT');
+	assert.deepEqual(await call(settings + '/probe/' + edit.key),
+		{ ...saved, category: 'probe', default: [], readonly: false });
+	assert.deepEqual(await read(page({ key: edit.key, revision: 1 }).resetSettings('probe')),
+		{ key: edit.key, value: [], revision: 2 });
+	await db.prepare("INSERT INTO board_settings(category,key,value,updated_at) VALUES ('probe','history_fields','42',0)").run();
+	await call(settings + '/probe', undefined, 503);
+	assert.equal((await call(settings + '/probe/' + edit.key)).revision, 2);
+	const tick = { key: 'tick_s', value: 30, revision: 0 };
+	await call(settings + '/scheduler/update', tick);
+	assert.deepEqual(await read(page().setting('scheduler', 'tick_s')),
+		{ ...tick, category: 'scheduler', revision: 1, default: 60, readonly: false });
+});
+
+test('六种模板的预览、单机选择和继承共用公开字段规则，黑名单优先且组冲突不部分保存', async () => {
+	const client = page();
+	const { templates } = await read(client.displayTemplates());
+	assert.deepEqual(templates.map(t => t.name), ['none', 'default', 'all', 'minimal', 'standard', 'monitoring']);
+	const { fields } = await read(client.displayFields());
+	assert.deepEqual(templates[2].fields, fields.map(f => f.id).sort());
+	assert.deepEqual(templates[1].fields, fields.filter(f => f.level === 0).map(f => f.id).sort());
+	assert.deepEqual(templates[3].fields, ['agent.healthy', 'cpu.used_pct', 'disk.used_pct', 'mem.used_pct', 'swap.used_pct']);
+	assert.ok(templates[4].fields.includes('net.rx_bytes_per_s'));
+	assert.equal(templates[4].includes_trends, false);
+	assert.ok(templates[5].fields.includes('status.trend'));
+	let device = await call(root, { ...initial, visibility: 2, whitelist: [], blacklist: [] });
+	const guest = async () => {
+		const data = await call(detail + '/fields', undefined, 200, {});
+		return [...data.current, ...data.history].sort();
+	};
+	for (const template of templates) {
+		assert.deepEqual(await read(client.displayTemplate(template.id)), template);
+		const policy = { permissions: template.id, whitelist: [], blacklist: [] };
+		const preview = await read(page(policy).previewDisplay());
+		assert.deepEqual(preview.effective_fields, template.fields);
+		assert.equal(preview.sensitive_fields.length, template.id === 3 ? 4 : 0);
+		device = await call(path + '/update', { ...version(device), ...policy });
+		assert.deepEqual(await guest(), template.fields);
+	}
+	await call(path + '/update', { ...version(device), permissions: 0 });
+	const policy = { permissions: 4, whitelist: ['system.hostname', 'cpu.used_pct.trend'], blacklist: ['cpu.used_pct.trend'] };
+	const preview = await read(page(policy).previewDisplay());
+	assert.deepEqual(preview.trend_fields, []);
+	assert.deepEqual(preview.sensitive_fields, ['system.hostname']);
+	for (const permissions of [0, 7, '4']) await read(page({ ...policy, permissions }).previewDisplay(), 400);
+	const versions = { permissions_revision: 0, whitelist_revision: 0, blacklist_revision: 0 };
+	const saved = await read(page({ ...policy, ...versions }).updateSettings('display'));
+	assert.deepEqual(await guest(), preview.effective_fields);
+	await read(page({ ...versions, whitelist_revision: 1, blacklist_revision: 1 }).resetSettings('display'), 409);
+	assert.deepEqual(await read(client.settingsCategory('display')), saved);
+	await read(page({ permissions_revision: 1, whitelist_revision: 1, blacklist_revision: 1 }).resetSettings('display'));
+	assert.deepEqual(await guest(), templates[1].fields);
+});
+
+test('HTTP 阈值可一次跨越旧超时，并发提交仅一组生效', async () => {
+	const edit = { degrade_ms: 6000, timeout_ms: 8000, degrade_ms_revision: 0, timeout_ms_revision: 0 };
+	const url = settings + '/http_check/update';
+	for (const timeout_ms of [6000, 25001, '7000']) await call(url, { ...edit, timeout_ms }, 400);
+	const results = await Promise.all([edit, { ...edit, degrade_ms: 7000, timeout_ms: 9000 }]
+		.map(body => apiRequest(request(url, body), env)));
+	assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+	const saved = await read(results.find(r => r.ok));
+	assert.equal(saved.values.timeout_ms - saved.values.degrade_ms, 2000);
+	assert.deepEqual(await call(settings + '/http_check'), saved);
+	const reset = await call(settings + '/http_check/reset', { degrade_ms_revision: 1, timeout_ms_revision: 1 });
+	assert.deepEqual(reset, { values: { degrade_ms: 500, timeout_ms: 5000 }, revisions: { degrade_ms: 2, timeout_ms: 2 } });
 });

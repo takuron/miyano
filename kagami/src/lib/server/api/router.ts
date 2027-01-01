@@ -2,6 +2,7 @@ import type { Defer } from '../storage/series-cache.ts';
 import type * as CF from '@cloudflare/workers-types';
 import { schedulerRequest } from '../inspection/client.ts';
 import { authenticateRequest, queryScope } from './auth.ts';
+import { matchSettings, settingsApi } from './settings.ts';
 import { matchQuery, query } from './query.ts';
 import { manageDevice, matchAdminDevice } from './device-admin.ts';
 import { httpCheckApi, matchHttpCheck } from './http-checks.ts';
@@ -14,6 +15,7 @@ const prefix = version + 'auth/';
 const devices = version + 'devices';
 const checks = version + 'http-checks';
 const adminChecks = version + 'admin/http-checks';
+const settings = version + 'admin/settings';
 const health = version + 'admin/scheduler/health';
 const adminDevices = version + 'admin/devices';
 const routes = new Map([['login', 'POST'], ['refresh', 'POST'], ['me', 'GET'], ['logout', 'POST']]);
@@ -72,24 +74,27 @@ async function dispatch(request: CF.Request, env: App.WorkerEnv, path: string, s
 	const devicePath = path === devices || path.startsWith(devices + '/');
 	const adminPath = path === adminDevices || path.startsWith(adminDevices + '/');
 	const check = matchHttpCheck(path);
-	const cache = check || devicePath || adminPath || path === health ? 'private, no-store' : 'no-store';
+	const setting = matchSettings(path);
+	const cache = path === settings || path.startsWith(settings + '/') || check || devicePath || adminPath || path === health ? 'private, no-store' : 'no-store';
 	try {
 		// 页面查询串只供页面路由使用。内部目标由客户端固定，仍校验原始来源、方法和请求体。
 		const url = new URL(request.url);
 		const action = path.slice(prefix.length);
 		const route = devicePath ? matchQuery(path.slice(devices.length)) : null;
 		const management = adminPath ? matchAdminDevice(path.slice(adminDevices.length)) : null;
-		const method = check?.method ?? management?.method ?? (route || path === health ? 'GET' : path.startsWith(prefix) && routes.get(action));
+		const method = setting?.method ?? check?.method ?? management?.method ?? (route || path === health ? 'GET' : path.startsWith(prefix) && routes.get(action));
 		if (!method) throw new ApiError(404, 'NOT_FOUND');
 		if (method !== request.method) throw new ApiError(405, 'METHOD_NOT_ALLOWED', { Allow: method });
-		if (url.protocol !== 'https:' || (!route && !(check && (!check.admin || check.action === 'logs')) && source === 'http' && request.url.includes('?')) || request.url.includes('#') ||
+		const acceptsQuery = path === settings || route || (check && (!check.admin || check.action === 'logs'));
+		if (url.protocol !== 'https:' || (!acceptsQuery && source === 'http' && request.url.includes('?')) || request.url.includes('#') ||
 			request.url.includes('\\') || url.username || url.password || request.headers.has('Upgrade')) {
 			throw new ApiError(400, 'INVALID_REQUEST');
 		}
 		if (request.bodyUsed) throw new ApiError(400, 'INVALID_REQUEST');
 		const body = await readBody(request);
 		let data;
-		if (check) data = await httpCheckApi(request, env, check, source === 'page' ? new URLSearchParams() : url.searchParams, body, defer);
+		if (setting) data = await settingsApi(request, env, setting, body);
+		else if (check) data = await httpCheckApi(request, env, check, source === 'page' ? new URLSearchParams() : url.searchParams, body, defer);
 		else if (path === health) {
 			if (await queryScope(request, env) !== 'admin') throw new ApiError(401, 'AUTH_REQUIRED');
 			data = await stored(schedulerRequest(env, 'health'));
@@ -113,6 +118,7 @@ export function apiRequest(request: CF.Request, env: App.WorkerEnv, defer?: Defe
 	return dispatch(request, env, raw === path ? path : '/api', 'http', defer);
 }
 
+type Category = 'probe' | 'display' | 'scheduler' | 'http_check';
 type Selector = { fields?: string; category?: string };
 type WindowParams = { range: '24h' | '1d' | '7d' | '30d'; points: number; end?: number };
 
@@ -144,7 +150,21 @@ function deviceClient(request: CF.Request, env: App.WorkerEnv, defer?: Defer) {
 	function write(tail: string, base = adminDevices) {
 		return dispatch(request, env, management ? base + tail : '/api', 'page');
 	}
+	// 仅允许单段配置名，避免页面参数切换内部目标路径。
+	function settingPart(part: string) {
+		return typeof part === 'string' && /^[a-z_]+$/.test(part) ? part : 'invalid';
+	}
 	return {
+		settings: (params: { include_readonly?: boolean } = {}) => get(null, '', params, settings),
+		settingsCategory: (category: Category | 'readonly') => get(null, '', {}, settings + '/' + settingPart(category)),
+		setting: (category: Category | 'readonly', key: string) =>
+			get(null, '', {}, settings + '/' + settingPart(category) + '/' + settingPart(key)),
+		displayTemplates: () => get(null, '', {}, settings + '/display/templates'),
+		displayTemplate: (id: number) => get(null, '', {}, settings + '/display/templates/' + (Number.isSafeInteger(id) ? id : 0)),
+		displayFields: () => get(null, '', {}, settings + '/display/fields'),
+		previewDisplay: () => write('/display/preview', settings),
+		updateSettings: (category: Category) => write('/' + settingPart(category) + '/update', settings),
+		resetSettings: (category: Category) => write('/' + settingPart(category) + '/reset', settings),
 		httpChecks: (page = 1) => get(null, '', { page }, checks),
 		httpCheck: (id: string) => get(id, '', {}, checks),
 		httpCheckDots: (id: string, params: WindowParams | { start: number; end?: number; points: number }) =>

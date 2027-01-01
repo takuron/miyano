@@ -382,7 +382,6 @@ const rxBytes = a.d != null && b.d != null && a.ds != null && a.ds === b.ds
 
 | probe 类别内的键 | JSON 类型及缺省值 | 作用与边界 |
 |---|---|---|
-| `offline_timeout_s` | 正整数，900 | 距最近存储的 `received_ms` 超过该秒数时标记数据过期。未汇报单独判断，不改写 status |
 | `summary_fields` | 字符串数组，`[]` | 摘要候选完整 ID，空数组不缓存业务指标。只接受支持且不重复的键 |
 | `collection_categories` | 字符串数组，`[]` | 显式启用 `platform` 或 `net` 的 Board 对端属性，三项延迟独立于大类 |
 | `collection_blacklist` | 字符串数组，`[]` | [禁止保留的对端属性和延迟](settings.md#接入观测黑名单)，仅影响后续成功存储 |
@@ -398,7 +397,7 @@ const rxBytes = a.d != null && b.d != null && a.ds != null && a.ds === b.ds
 
 [初始建表 SQL](../../migrations/0001_board.sql) 使用联合主键，支持按 category 读取整类及按 (category, key) 定位单行。例如旧键 `probe.summary_fields` 拆成类别 `probe` 和键 `summary_fields`。值结构、缓存与版本策略见[分类配置](settings.md)。
 
-开发阶段仅维护一份初始建表。旧开发库若缺少 HTTP 探测两表、`inspection_from_ms` 或 `history_revision`，应先备份再重建。 重跑已登记的初始迁移不会修改旧表。设备主表、分类配置和分钟历史直接定义在初始建表中，没有额外升级脚本。停服并确认数据可丢弃后，仅删除 kagami 下 `.wrangler/state/v3/`、`.local-debug/state/v3/` 以及旧版 `.local-debug/state/` 内的 d1 和 kv 子目录。此操作会清空本地设备、历史和配置。保留 `.dev.vars`、调试客户端配置和证书。普通库执行 `pnpm db:migrate`，隔离库按[本地调试流程](../../README.md#本地上报调试)执行 `pnpm debug:seed`。`pnpm debug:clear` 只注销调试设备。
+开发阶段仅维护一份初始建表。设备表 `permissions` 已放宽至 0～6，移除了未被查询或巡查使用的 `probe.offline_timeout_s`。旧行会导致 probe 整类校验失败。旧开发库若仍有该行、权限约束仅允许 0～3，或缺少 HTTP 探测两表、`inspection_from_ms` 或 `history_revision`，应先备份再重建。重跑已登记的初始迁移不会修改旧表。设备主表、分类配置和分钟历史直接定义在初始建表中，没有额外升级脚本。停服并确认数据可丢弃后，仅删除 kagami 下 `.wrangler/state/v3/`、`.local-debug/state/v3/` 以及旧版 `.local-debug/state/` 内的 d1 和 kv 子目录。此操作会清空本地设备、历史和配置。保留 `.dev.vars`、调试客户端配置和证书。普通库执行 `pnpm db:migrate`，隔离库按[本地调试流程](../../README.md#本地上报调试)执行 `pnpm debug:seed`。`pnpm debug:clear` 只注销调试设备。
 
 ## 9. 建表与验证
 

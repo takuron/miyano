@@ -13,6 +13,7 @@
 | 设备状态、汇报时间、开放键值结构 | [Report 封装](report.md) |
 | 来源判定、字段值校验、单位、隐私和展示 | [字段解释与展示](fields.md) · [值格式库](field-values.schema.json) |
 | 按分组查询字段含义、公开级别、实现计划和两端最低版本 | [字段总表](field-registry.md) · [JSON 总表](field-registry.json) |
+| 选择可选字段的基础权限范围 | [权限模板](permission-templates.md) · [参考 JSON](permission-templates.json) |
 | 校验解析后的 Report 对象 | [JSON Schema Draft 2020-12](report-v1.schema.json) 及[封装规范](report.md)第 4 节的额外检查 |
 | 联调和验收 | [传输规范](transport.md)第 9 节的握手和四个完整包、[封装验收](report.md)和[业务用例](fields.md) |
 

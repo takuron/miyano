@@ -20,6 +20,58 @@ const lowRisk = [
 	'location.country', 'cpu.arch', 'cpu.used_pct', 'mem.used_pct', 'swap.used_pct', 'disk.used_pct', 'disk.inode_used_pct'
 ];
 
+const sensitive = new Set(['network.ipv4', 'network.ipv6', 'network.private_ip', 'system.hostname']);
+
+// 本地手工维护，调整时核对公共模板及字段分级。监控模板只显式开放已审查的趋势。
+const minimal = ['agent.healthy', 'cpu.used_pct', 'mem.used_pct', 'swap.used_pct', 'disk.used_pct'];
+const standard = [
+	...lowRisk, 'uptime_s', 'cpu.cores', 'load.avg', 'mem.total_bytes', 'mem.used_bytes',
+	'swap.total_bytes', 'swap.used_bytes', 'disk.total_bytes', 'disk.used_bytes',
+	'net.rx_bytes_per_s', 'net.tx_bytes_per_s'
+];
+const monitoring = [
+	...standard, 'cpu.user_pct', 'cpu.system_pct', 'cpu.iowait_pct', 'cpu.steal_pct',
+	'disk.read_bytes_per_s', 'disk.write_bytes_per_s', 'disk.read_iops', 'disk.write_iops',
+	'net.rx_total_bytes', 'net.tx_total_bytes', 'status.trend', 'cpu.used_pct.trend',
+	'cpu.steal_pct.trend', 'load.avg.trend', 'mem.used_pct.trend', 'swap.used_pct.trend',
+	'disk.used_pct.trend', 'disk.read_bytes_per_s.trend', 'disk.write_bytes_per_s.trend',
+	'net.rx_bytes_per_s.trend', 'net.tx_bytes_per_s.trend', 'net.rx_total_bytes.trend',
+	'net.tx_total_bytes.trend', 'response_ms.trend', 'edge.rtt_ms.trend', 'agent.heartbeat_rtt_ms.trend'
+];
+
+/** 展示字段的公开风险级别，当前趋势均为 L1。 */
+export function displayLevel(id: string) {
+	return sensitive.has(id) ? 2 : lowRisk.includes(id) ? 0 : 1;
+}
+
+/** 全局与单机共用的基础模板，编号 0 单独表示单机继承。 */
+export const displayTemplates = [
+	{ id: 1, name: 'none', fields: [] },
+	{ id: 2, name: 'default', fields: lowRisk },
+	{ id: 3, name: 'all', fields: [...supported] },
+	{ id: 4, name: 'minimal', fields: minimal },
+	{ id: 5, name: 'standard', fields: standard },
+	{ id: 6, name: 'monitoring', fields: monitoring }
+].map(({ id, name, fields }) => ({
+	id, name, fields: [...fields].sort(),
+	max_level: fields.length ? Math.max(...fields.map(displayLevel)) : null,
+	includes_trends: fields.some(field => historyFields.has(field))
+}));
+
+const templates = new Map(displayTemplates.map(template => [template.id, template.fields]));
+
+/** 可供权限编辑的字段目录，历史状态没有可编辑的当前值权限。 */
+export const displayFields = [
+	...currentIds.map(id => ({
+		id, category: catalog[id][0], level: displayLevel(id), kind: 'current',
+		trend_id: historyFields.has(id + '.trend') ? id + '.trend' : undefined
+	})),
+	...historyIds.map(id => ({
+		id, category: historyFields.get(id)!.category, level: displayLevel(id), kind: 'trend',
+		current_id: id === 'status.trend' ? undefined : id.slice(0, -6)
+	}))
+];
+
 /** 公开策略，模板 0 仅供单机继承。 */
 export type DisplayPolicy = {
 	permissions: number;
@@ -30,23 +82,28 @@ export type DisplayPolicy = {
 /** 校验全局或单机展示配置的单项值，拒绝未知 ID 和重复项。 */
 export function validateDisplay(key: string, value: unknown, device = false) {
 	if (key === 'permissions') {
-		if (typeof value === 'number' && Number.isInteger(value) && value >= (device ? 0 : 1) && value <= 3) return;
+		if (typeof value === 'number' && ((device && value === 0) || templates.has(value))) return;
 	} else if ((key === 'whitelist' || key === 'blacklist') && Array.isArray(value) &&
 		value.every(id => supported.has(id)) && value.length === new Set(value).size) return;
 	throw new TypeError('无效的展示策略');
 }
 
 function apply(policy: DisplayPolicy, inherited?: Set<string>) {
-	const base = policy.permissions === 0 ? inherited :
-		policy.permissions === 3 ? supported : policy.permissions === 2 ? lowRisk : [];
+	const base = policy.permissions === 0 ? inherited : templates.get(policy.permissions);
 	const allowed = new Set(base);
 	for (const id of policy.whitelist) allowed.add(id);
 	for (const id of policy.blacklist) allowed.delete(id);
 	return allowed;
 }
 
+/** 计算全局策略的公开集合，预览和单机继承共用。 */
+export function globalFields(policy: DisplayPolicy) {
+	for (const key of ['permissions', 'whitelist', 'blacklist'] as const) validateDisplay(key, policy[key]);
+	return apply(policy);
+}
+
 /** 计算单机最终公开集合，只有继承模板才使用全局策略，同层黑名单优先。 */
 export function publicFields(device: DisplayPolicy, global: DisplayPolicy) {
 	for (const key of ['permissions', 'whitelist', 'blacklist'] as const) validateDisplay(key, device[key], true);
-	return apply(device, device.permissions === 0 ? apply(global) : undefined);
+	return apply(device, device.permissions === 0 ? globalFields(global) : undefined);
 }

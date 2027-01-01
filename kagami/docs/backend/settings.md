@@ -8,7 +8,7 @@
 
 | category | 键和内容 | 默认策略 | Cache API TTL |
 |---|---|---|---|
-| `probe` | 固定键 offline_timeout_s、summary_fields、history_fields、collection_categories、collection_blacklist | category | 3600 秒 |
+| `probe` | 固定键 summary_fields、history_fields、collection_categories、collection_blacklist | category | 3600 秒 |
 | `scheduler` | 固定键 tick_s | none | 禁用 |
 | `http_check` | 固定键 degrade_ms、timeout_ms，均为整数毫秒 | none | 禁用 |
 | `display` | 固定键 permissions、whitelist、blacklist，见[展示策略](display.md) | none | 禁用 |
@@ -16,7 +16,7 @@
 | `auth_limit` | 全局或来源摘要的限流窗口 | entry，仅缓存已满额的绝对解禁时间 | 65 秒 |
 | 其他类别 | 业务自定义 JSON | none | 禁用 |
 
-前缀移入 category 后，探针原有三个键的值、校验与缺省语义沿用[现有配置规范](database.md#81-首批配置)。两个 auth 类别仅可由认证模块访问，禁止通过通用配置 API、页面数据、导出或日志暴露。JWT 周期密钥不落库。
+前缀移入 category 后，探针四项配置的值、校验与缺省语义见[现有配置规范](database.md#81-首批配置)。两个 auth 类别仅可由认证模块访问，禁止通过通用配置 API、页面数据、导出或日志暴露。JWT 周期密钥不落库。
 
 ### 接入观测黑名单
 
@@ -80,6 +80,8 @@ const saved = await saveSetting(env, 'http_check', 'degrade_ms', 750, current.re
 
 ## 2. 服务端接口约定
 
+[面板设置 API](../api/settings.md)限定四个固定类别和独立的只读信息。API 对 display 和 http_check 分别整组提交，单项后端函数仍供受信任代码使用。
+
 `env` 提供 `DB` 和可选的 `cache: edgeCache(new URL(request.url).origin)`，省略缓存时只访问 D1，`db` 只传 D1 绑定。无跨类别全表读取入口。probe、display、scheduler 和 http_check 使用已登记的键和类型，其他类别的值按 unknown 返回，由业务模块校验。通用读取能力只提供给受信任的后端代码，通用写入和重置仅支持这四类固定配置。
 
 | 操作 | 行为 |
@@ -87,6 +89,7 @@ const saved = await saveSetting(env, 'http_check', 'degrade_ms', 750, current.re
 | `readCategory(env, category)` | 按指定类别返回 values 和 revisions，未登记类别也可读，无记录时返回空映射 |
 | `readSetting(env, category, key)` | 返回单键 value 和 revision，遵循类别缓存策略。需要完整状态的认证操作直接读 D1 |
 | `saveSetting(env, category, key, value, revision)` | 校验后按版本条件插入或更新，返回成功或冲突 |
+| `saveHttpThresholds(db, { values, revisions })` | 同时校验两个阈值与版本，原子保存，版本冲突返回 false |
 | `saveDisplayPolicy(db, { values, revisions })` | 同时检查三个版本，原子保存全局策略，冲突返回 false |
 | `resetSetting(env, category, key, revision)` | 固定配置写回默认值并递增版本，避免删除后版本重复。动态状态按业务条件删除 |
 

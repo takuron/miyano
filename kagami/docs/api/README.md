@@ -6,6 +6,7 @@
 |---|---|---|
 | [HTTP API v1](http.md) | `/api/v1/auth/*`、请求响应约定、错误契约和 SSR 访问边界 | 已实现 |
 | [管理员认证](authentication.md) | 管理员密码记录、JWT 派生、刷新和会话验证 | 已实现 |
+| [面板设置 API v1](settings.md) | `/api/v1/admin/settings` 及其子路径 | 已实现 |
 | [单机管理 API v1](device-admin.md) | `/api/v1/admin/devices/*` | 已实现 |
 | [数据查询 API v1](query.md) | `/api/v1/devices*` 的六类 GET 查询 | 已实现 |
 | [HTTP 探测 API v1](http-checks.md) | 公开列表、按区间和点数查询状态散点、管理员读写、日志与统计 | 已实现 |

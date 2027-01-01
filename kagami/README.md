@@ -227,6 +227,12 @@ if (await saveSetting(env, 'probe', 'collection_blacklist', ids, blocked.revisio
 
 旧版 Board 会拒绝未知的 probe 配置键。请先升级所有收包实例，再写入新键。回滚旧版前需移除旧版不支持的配置行并等待旧缓存过期或清除缓存。
 
+### 面板设置 API
+
+使用管理员 Access JWT 访问[面板设置 API](docs/api/settings.md)。例如读取 `GET /api/v1/admin/settings?include_readonly=true` 查看四类配置和只读信息，或用 `GET /api/v1/admin/settings/readonly/admin_username` 单独读取管理员用户名。查看 `GET /api/v1/admin/settings/display/templates` 获取六种模板。全局默认仍为 2，单机默认 0 继承全局。保存前可用 `POST /api/v1/admin/settings/display/preview` 核对可见字段。
+
+**开发库变更。** 设备权限约束从 0～3 扩展至 0～6，移除未生效的全局离线超时。请[备份并重建旧开发库](docs/backend/database.md#82-分类配置与本地重建)。离线规则只在单机管理中配置。
+
 ### 分类配置读写
 
 仅在后端调用。任意类别可整类或按键读取，默认按[类别策略](docs/backend/settings.md)使用 Cache API，省略缓存或未登记类别时直读 D1。强制读取只传 D1 绑定。认证状态仅缓存满额解禁时间，完整行和限流计数始终直接查 D1。固定配置支持 `probe`、`display`、`scheduler` 和 `http_check`，后三者直读 D1。调整基础时间格时向 `saveSetting(env, 'scheduler', 'tick_s', 60, revision)` 传入含 `SCHEDULER` 的后端环境。写入时同时限定类别、键和版本，首次插入传版本 0。保存成功后尝试删除本地缓存，返回 false 时需重新读取版本。恢复缺省值使用 `resetSetting(env, category, key, revision)`。
@@ -237,10 +243,10 @@ import { edgeCache } from '$lib/server/storage/edge-cache';
 
 const context = { DB: env.DB, cache: edgeCache(new URL(request.url).origin) };
 const probe = await readCategory(context, 'probe');
-const timeout = await readSetting(context, 'probe', 'offline_timeout_s');
+const summary = await readSetting(context, 'probe', 'summary_fields');
 const latest = await readCategoryFresh(env.DB, 'probe');
-const current = await readSettingFresh(env.DB, 'probe', 'offline_timeout_s');
-const saved = await saveSetting(context, 'probe', 'offline_timeout_s', 600, current.revision);
+const current = await readSettingFresh(env.DB, 'probe', 'summary_fields');
+const saved = await saveSetting(context, 'probe', 'summary_fields', ['cpu.used_pct'], current.revision);
 ```
 
 见[分类配置测试](tests/settings.test.mjs)和[上报存储测试](tests/storage.test.mjs)。

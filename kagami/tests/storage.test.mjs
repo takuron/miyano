@@ -552,7 +552,7 @@ test('设备主表独立保留展示配置，禁用后旧连接和重传均不�
 	assert.equal(initial.name, null);
 	assert.equal(initial.asset_metadata, null);
 	for (const key of ['tags', 'whitelist', 'blacklist']) assert.equal(initial[key], '[]');
-	for (const change of ["visibility=2", "name=' '", "permissions=4", "tags='{}'",
+	for (const change of ["visibility=2", "name=' '", "permissions=7", "tags='{}'",
 		"blacklist='null'", "whitelist='{}'", "asset_metadata='[]'"]) {
 		await assert.rejects(db.prepare(`UPDATE probe_devices SET ${change} WHERE device_uuid=?`).bind(id).run());
 	}

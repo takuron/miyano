@@ -60,14 +60,14 @@ function configure(base: DeviceConfig, patch: Body) {
 			case 'expected_report_interval_s': config.expected_report_interval_s = integer(value, 60); break;
 			case 'offline_after_periods': config.offline_after_periods = integer(value, 3); break;
 			case 'visibility': config.visibility = integer(value, 0, 2); break;
-			case 'permissions': config.permissions = integer(value, 0, 3); break;
-			case 'whitelist': case 'blacklist':
+			case 'permissions': case 'whitelist': case 'blacklist':
 				try {
 					validateDisplay(key, value, true);
 				} catch {
 					throw invalid();
 				}
-				config[key] = value as string[];
+				if (key === 'permissions') config.permissions = value as number;
+				else config[key] = value as string[];
 				break;
 			default: throw invalid();
 		}

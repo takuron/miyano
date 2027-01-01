@@ -20,7 +20,7 @@
 | `tags` | TEXT，默认 `[]` | JSON 字符串数组 |
 | `sort_order` | INTEGER，默认 0 | 升序，值相同按 UUID 排序 |
 | `visibility` | INTEGER，默认 0 | 0 私有、1 非列表公开、2 公开 |
-| `permissions` | INTEGER，默认 0 | 0 继承、1 不选任何可选字段、2 默认、3 全部 |
+| `permissions` | INTEGER，默认 0 | 0 继承、1 不选任何可选字段、2 默认、3 全部、4 精简、5 标准、6 综合监控 |
 | `whitelist`、`blacklist` | 各为 TEXT，默认 `[]` | 允许或禁止公开的完整字段 ID 数组 |
 | `asset_metadata` | TEXT，可空 | 预留 JSON 对象，不实现资产管理，不进入公开响应 |
 | `revision` | INTEGER，默认 1 | 修改时核对旧版本并递增 |
@@ -34,15 +34,26 @@
 
 | key | 缺省值 | 规则 |
 |---|---|---|
-| `permissions` | `2` | 允许 1、2、3，全局不能再继承 |
+| `permissions` | `2` | 允许 1～6，全局不能再继承 |
 | `whitelist` | `[]` | 全局额外允许的字段 ID |
 | `blacklist` | `[]` | 全局排除的字段 ID |
 
 按同一份 D1 配置判定，组合修改应原子提交。缺少配置项使用缺省值。配置损坏或读取失败时不放行私有数据。固定设置支持按版本保存和重置 `display` 的单项。权限读取直查 D1，收紧策略后不得复用旧公开响应。
 
-1. 模板 1 取空集，2 取已支持的 L0 项，3 取全部已支持的展示字段，包含 L2 和趋势。未知及未实现的字段不开放。名单只匹配完整 ID。
+| 编号 | 模板 | 可选字段范围 |
+|---|---|---|
+| 1 | none | 空集 |
+| 2 | default | 当前支持的 L0 字段 |
+| 3 | all | 全部支持字段，含 L2 和趋势 |
+| 4 | minimal | 探针健康状态和 CPU、内存、Swap、磁盘使用率 |
+| 5 | standard | 默认加运行时间、核心数、负载、容量和实时网速 |
+| 6 | monitoring | 标准加 CPU 分项、磁盘 IO、累计流量和 16 项历史权限 |
+
+字段清单由[本地展示模块](../../src/lib/server/storage/display.ts)手工维护，可用[模板与字段接口](../api/settings.md#2-展示编辑)读取完整 ID。调整字段分级或模板时同步修订只读版本。单独构建面板无需协议目录。
+
+1. 选择基础模板，未知及未实现的字段不开放。名单只匹配完整 ID。
 2. 全局结果为（全局模板 ∪ 全局白名单）− 全局黑名单。
-3. 机器选择 0 时，以全局结果为基础。选择 1、2、3 时直接以所选模板为基础，不继承全局名单。
+3. 机器选择 0 时，以全局结果为基础。选择 1～6 时直接以所选模板为基础，不继承全局名单。
 4. 机器结果为（基础集合 ∪ 机器白名单）− 机器黑名单。同层黑名单优先，单机白名单可覆盖全局黑名单。
 
 例如全局选 2，允许 `cpu.used_pct.trend`，禁止 `cpu.arch`。机器 A 继承并禁止 `cpu.used_pct.trend`，访客能看到 CPU 使用率当前值，看不到它的历史曲线或 CPU 架构。机器 B 继承并允许 `cpu.arch`，访客还可以看到架构和使用率曲线。机器 C 选 1 并只允许 `mem.used_pct`，访客仅能看到基本信息和内存使用率。
@@ -66,7 +77,7 @@
 
 ## 配置示例
 
-仅在受信任的后端代码中调用[存储方法](../../src/lib/server/storage/index.ts)。页面仍须经请求专属 API 客户端，单机配置可通过[管理接口](../api/device-admin.md)写入，全局配置尚未开放 HTTP 写接口。以下示例中的 `uuid` 和 `revision` 分别取自已登记设备的 UUID 和主表版本。
+仅在受信任的后端代码中调用[存储方法](../../src/lib/server/storage/index.ts)。页面仍须经请求专属 API 客户端，单机配置可通过[管理接口](../api/device-admin.md)写入，全局配置可通过[设置接口](../api/settings.md)整组写入。以下示例中的 `uuid` 和 `revision` 分别取自已登记设备的 UUID 和主表版本。
 
 ```ts
 import { readCategoryFresh, saveDisplayPolicy, saveDeviceDisplay } from './src/lib/server/storage/index.ts';

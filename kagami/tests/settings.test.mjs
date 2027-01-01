@@ -16,7 +16,7 @@ before(async () => {
 after(async () => proxy?.dispose());
 
 const probeKey = 'settings:v2:probe';
-const key = 'offline_timeout_s';
+const key = 'collection_categories';
 
 test('联合主键隔离同名设置，整类与单键共享缓存，强制读取绕过旧值', async () => {
 	const local = memoryCache();
@@ -24,28 +24,28 @@ test('联合主键隔离同名设置，整类与单键共享缓存，强制读�
 	await db.prepare("INSERT INTO board_settings(category,key,value,updated_at) VALUES ('other',?,'42',0)")
 		.bind(key).run();
 	local.entries.set('probe:v1:settings', '旧版');
-	assert.deepEqual(await readSetting(env, 'probe', key), { value: 900, revision: 0 });
+	assert.deepEqual(await readSetting(env, 'probe', key), { value: [], revision: 0 });
 	assert.deepEqual(local.calls.splice(0), [['get', probeKey]]);
 	const initial = await readCategory(env, 'probe');
 	assert.equal(initial.revisions[key], 0);
 	assert.deepEqual(local.calls.splice(0), [['get', probeKey], ['put', probeKey, 3600]]);
 	assert.deepEqual(JSON.parse(local.entries.get(probeKey)), { category: 'probe', rows: [] });
 	const stale = local.entries.get(probeKey);
-	assert.ok(await saveSetting(env, 'probe', key, 300, 0));
+	assert.ok(await saveSetting(env, 'probe', key, ['net'], 0));
 	assert.deepEqual(local.calls.splice(0), [['delete', probeKey]]);
-	assert.equal(await saveSetting(env, 'probe', key, 100, 0), false);
+	assert.equal(await saveSetting(env, 'probe', key, ['platform'], 0), false);
 	assert.deepEqual(local.calls, []);
 
 	// 旧节点仍可命中旧缓存，管理端的两种强制读取都不能依赖它。
 	local.entries.set(probeKey, stale);
 	const cachedOnly = { cache: local.cache, DB: { prepare() { assert.fail('命中缓存时不应查询 D1'); } } };
 	assert.deepEqual(await readCategory(cachedOnly, 'probe'), initial);
-	assert.equal((await readSetting(cachedOnly, 'probe', key)).value, 900);
-	assert.equal((await readCategoryFresh(db, 'probe')).values[key], 300);
-	assert.deepEqual(await readSettingFresh(db, 'probe', key), { value: 300, revision: 1 });
+	assert.deepEqual((await readSetting(cachedOnly, 'probe', key)).value, []);
+	assert.deepEqual((await readCategoryFresh(db, 'probe')).values[key], ['net']);
+	assert.deepEqual(await readSettingFresh(db, 'probe', key), { value: ['net'], revision: 1 });
 	assert.equal(local.entries.get(probeKey), stale);
 	assert.ok(await resetSetting(env, 'probe', key, 1));
-	assert.deepEqual(await readSetting(env, 'probe', key), { value: 900, revision: 2 });
+	assert.deepEqual(await readSetting(env, 'probe', key), { value: [], revision: 2 });
 	assert.equal(await db.prepare("SELECT value FROM board_settings WHERE category='other' AND key=?")
 		.bind(key).first('value'), '42');
 	assert.equal(local.entries.get('probe:v1:settings'), '旧版');
@@ -56,7 +56,7 @@ test('单键未命中只读目标行，损坏的 D1 同类记录仅阻止整类�
 	const env = { DB: db, cache: local.cache };
 	await db.prepare("INSERT INTO board_settings(category,key,value,updated_at) VALUES ('probe','history_fields','42',0)").run();
 	try {
-		assert.equal((await readSetting(env, 'probe', key)).value, 900);
+		assert.deepEqual((await readSetting(env, 'probe', key)).value, []);
 		assert.equal(local.entries.size, 0);
 		await assert.rejects(readCategory(env, 'probe'), TypeError);
 		await assert.rejects(readSettingFresh(db, 'probe', 'history_fields'), TypeError);
@@ -81,10 +81,10 @@ test('动态类别支持任意单键和整类直读，固定配置写入仍受�
 		await assert.rejects(saveSetting(env, category, key, 20, 0), TypeError);
 	}
 	await assert.rejects(readSetting(env, 'probe', 'probe.summary_fields'), TypeError);
-	await assert.rejects(saveSetting(env, 'probe', key, 0, 0), RangeError);
+	await assert.rejects(saveSetting(env, 'probe', key, 0, 0), TypeError);
 	assert.deepEqual(local.calls, []);
 	local.entries.set(probeKey, JSON.stringify({ category: 'other', rows: [{ key, value: '1', revision: 1 }] }));
-	assert.equal((await readCategory(env, 'probe')).values[key], 900);
+	assert.deepEqual((await readCategory(env, 'probe')).values[key], []);
 	const fail = async () => { throw Error('Cache unavailable'); };
 	local.api.match = local.api.put = local.api.delete = fail;
 	const offline = env;

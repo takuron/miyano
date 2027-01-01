@@ -1,6 +1,6 @@
 # MiyaNoKagami 单机管理 API v1
 
-**实现状态：已实现。** [管理接口](../../src/lib/server/api/device-admin.ts)与[数据查询 API](query.md)共用 [HTTP API](http.md) 的鉴权和错误契约；管理页面尚未实现。首版只管理本 Board 上的一台机器，不下发 Agent 配置，不提供批量操作、全局设置或资产管理。
+**实现状态：已实现。** [管理接口](../../src/lib/server/api/device-admin.ts)与[数据查询 API](query.md)共用 [HTTP API](http.md) 的鉴权和错误契约；管理页面尚未实现。首版只管理本 Board 上的一台机器，不下发 Agent 配置，不提供批量操作或资产管理。全局配置见[面板设置 API](settings.md)。
 
 ## 1. 操作入口
 
@@ -132,7 +132,7 @@
 | `expected_report_interval_s` | 整数秒 P，至少 60，建议匹配 Agent 的汇报周期 |
 | `offline_after_periods` | 整数周期 X，至少 3，P × X 不超过 9007199254740 秒 |
 | `visibility` | 0 私有，1 非列表公开（知道 UUID 可查），2 列表公开 |
-| `permissions` | 0 继承全局，1 无可选字段，2 默认 L0，3 全部支持的字段，含 L2 和趋势 |
+| `permissions` | 0 继承全局，1 无可选字段，2 默认 L0，3 全部（含 L2 和趋势），4 精简，5 标准，6 综合监控，见[模板查询](settings.md#2-展示编辑) |
 | `whitelist`、`blacklist` | 各为不重复的完整字段 ID 数组，区分大小写，拒绝未知或未实现项，同层黑名单优先 |
 
 文本和标签去首尾空白后按 UTF-8 计长，拒绝空串、空字符和未配对的代理码位，按纯文本展示。UUID、时间、快照、累计值、声明状态和预留的 `asset_metadata` 均不可编辑。巡查按[查询规则](query.md#展示状态与巡查)从最近一次成功接收起算，满 2P 降级、满 XP 离线，不改变 Agent 的采样或发送周期。启停、修改 P 或 X 时重设补点起点，保留已写历史。

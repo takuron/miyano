@@ -20,7 +20,7 @@ CREATE TABLE probe_devices (
     tags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags) AND json_type(tags) = 'array'),
     sort_order INTEGER NOT NULL DEFAULT 0,
     visibility INTEGER NOT NULL DEFAULT 0 CHECK (visibility IN (0, 1, 2)),
-    permissions INTEGER NOT NULL DEFAULT 0 CHECK (permissions IN (0, 1, 2, 3)),
+    permissions INTEGER NOT NULL DEFAULT 0 CHECK (permissions IN (0, 1, 2, 3, 4, 5, 6)),
     whitelist TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(whitelist) AND json_type(whitelist) = 'array'),
     blacklist TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(blacklist) AND json_type(blacklist) = 'array'),
     asset_metadata TEXT CHECK (asset_metadata IS NULL OR (json_valid(asset_metadata) AND json_type(asset_metadata) = 'object')),

@@ -1,0 +1,38 @@
+{
+  "revision": 1,
+  "templates": {
+    "none": { "id": 1, "base": "empty" },
+    "default": { "id": 2, "base": "L0" },
+    "all": { "id": 3, "base": "all" },
+    "minimal": {
+      "id": 4,
+      "extends": "none",
+      "include": [
+        "agent.healthy", "cpu.used_pct", "mem.used_pct", "swap.used_pct", "disk.used_pct"
+      ]
+    },
+    "standard": {
+      "id": 5,
+      "extends": "default",
+      "include": [
+        "uptime_s", "cpu.cores", "load.avg", "mem.total_bytes", "mem.used_bytes",
+        "swap.total_bytes", "swap.used_bytes", "disk.total_bytes", "disk.used_bytes",
+        "net.rx_bytes_per_s", "net.tx_bytes_per_s"
+      ]
+    },
+    "monitoring": {
+      "id": 6,
+      "extends": "standard",
+      "include": [
+        "cpu.user_pct", "cpu.system_pct", "cpu.iowait_pct", "cpu.steal_pct",
+        "disk.read_bytes_per_s", "disk.write_bytes_per_s", "disk.read_iops", "disk.write_iops",
+        "net.rx_total_bytes", "net.tx_total_bytes", "status.trend", "cpu.used_pct.trend",
+        "cpu.steal_pct.trend", "load.avg.trend", "mem.used_pct.trend", "swap.used_pct.trend",
+        "disk.used_pct.trend", "disk.read_bytes_per_s.trend", "disk.write_bytes_per_s.trend",
+        "net.rx_bytes_per_s.trend", "net.tx_bytes_per_s.trend", "net.rx_total_bytes.trend",
+        "net.tx_total_bytes.trend", "response_ms.trend", "edge.rtt_ms.trend", "agent.heartbeat_rtt_ms.trend"
+      ],
+      "exclude": []
+    }
+  }
+}

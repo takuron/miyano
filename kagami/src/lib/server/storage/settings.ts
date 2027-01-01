@@ -4,9 +4,8 @@ import type { D1Database } from '@cloudflare/workers-types';
 import { validateDisplay, type DisplayPolicy } from './display.ts';
 import { curves, catalog, collectionCategories, collectionIds, type CollectionPolicy } from '../ingest/catalog.ts';
 
-/** 探针类别的固定配置。超时按秒计，字段列表使用协议完整字段名。 */
+/** 探针类别的固定配置。字段列表使用协议完整字段名。 */
 export type Settings = CollectionPolicy & {
-	offline_timeout_s: number;
 	summary_fields: string[];
 	history_fields: string[];
 };
@@ -29,7 +28,7 @@ type Group = { values: Record<string, unknown>; revisions: Record<string, number
 type ProbeGroup = { values: Settings; revisions: Record<keyof Settings, number> };
 
 const defaults: Settings = {
-	offline_timeout_s: 900, summary_fields: [], history_fields: Object.keys(curves),
+	summary_fields: [], history_fields: Object.keys(curves),
 	collection_categories: [], collection_blacklist: []
 };
 
@@ -44,7 +43,8 @@ type FixedSettings = { scheduler: typeof schedulerDefaults; http_check: HttpThre
 type HttpGroup = { values: HttpThresholds; revisions: Record<keyof HttpThresholds, number> };
 type DisplayGroup = { values: DisplayPolicy; revisions: Record<keyof DisplayPolicy, number> };
 
-function fixedDefaults(category: string): Record<string, unknown> | undefined {
+/** 查询后端固定配置的缺省值，动态类别没有默认配置。 */
+export function fixedDefaults(category: string): Readonly<Record<string, unknown>> | undefined {
 	if (category === 'http_check') return httpCheckDefaults;
 	if (category === 'scheduler') return schedulerDefaults;
 	return category === 'probe' ? defaults : category === 'display' ? displayDefaults : undefined;
@@ -66,7 +66,8 @@ function checkKey(category: string, key: string) {
 	}
 }
 
-function validate(category: string, key: string, value: unknown) {
+/** 校验配置键和值，供请求入参和存储记录共用。 */
+export function validateSetting(category: string, key: string, value: unknown) {
 	checkKey(category, key);
 	if (value === null) throw new TypeError('配置值不能为 null');
 	if (category === 'display') return validateDisplay(key, value);
@@ -85,12 +86,6 @@ function validate(category: string, key: string, value: unknown) {
 		return;
 	}
 	if (category !== 'probe') return;
-	if (key === 'offline_timeout_s') {
-		if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
-			throw new RangeError('超时秒数必须是正整数');
-		}
-		return;
-	}
 	const allowed = (id: string) => {
 		if (key === 'collection_categories') return collectionCategories.has(id);
 		if (key === 'collection_blacklist') return collectionIds.has(id);
@@ -119,11 +114,12 @@ function decodeRow(category: string, row: Row): Entry {
 		throw new TypeError('无效的配置记录');
 	}
 	const value: unknown = JSON.parse(row.value);
-	validate(category, row.key, value);
+	validateSetting(category, row.key, value);
 	return { value, revision: row.revision };
 }
 
-function validateThresholds(degrade: number, timeout: number) {
+/** 校验两个已通过单项检查的 HTTP 阈值，单位为毫秒。 */
+export function validateThresholds(degrade: number, timeout: number) {
 	if (degrade >= timeout) throw new RangeError('HTTP 降级阈值必须小于超时阈值');
 }
 
@@ -235,7 +231,7 @@ export async function readSetting({ DB, cache: edge }: Bindings, category: strin
 		const cacheKey = entryKey(category, key);
 		return readCachedEntry({ DB, cache: edge }, category, cacheKey, raw => {
 			const row = raw as Entry;
-			validate(category, key, row.value);
+			validateSetting(category, key, row.value);
 			return row.value !== undefined && Number.isSafeInteger(row.revision) && row.revision > 0 ? row : null;
 		}, () => readSettingFresh(DB, category, key));
 	}
@@ -298,7 +294,7 @@ export async function saveSetting<C extends keyof FixedSettings, K extends keyof
 ) {
 	const { DB: db, cache: edge } = env;
 	if (!fixedDefaults(category)) throw new TypeError('未知固定配置类别');
-	validate(category, key, value);
+	validateSetting(category, key, value);
 	if (!Number.isSafeInteger(revision) || revision < 0) throw new RangeError('无效的配置版本');
 	if (category === 'http_check') return saveThreshold(db, key as keyof HttpThresholds, value as number, revision);
 	const write = revision === 0
@@ -333,20 +329,32 @@ export async function resetSetting<C extends keyof FixedSettings, K extends keyo
 
 /** 一次替换全局展示模板与两份名单，三项版本必须同时匹配，缺行版本为 0。 */
 export async function saveDisplayPolicy(db: D1Database, { values, revisions }: DisplayGroup) {
+	return saveGroup(db, 'display', { values, revisions });
+}
+
+/** 原子替换 HTTP 探测阈值，两个版本必须同时匹配。 */
+export async function saveHttpThresholds(db: D1Database, group: HttpGroup) {
+	validateThresholds(group.values.degrade_ms, group.values.timeout_ms);
+	return saveGroup(db, 'http_check', group);
+}
+
+async function saveGroup(db: D1Database, category: 'display' | 'http_check', { values, revisions }: Group) {
+	const keys = Object.keys(fixedDefaults(category)!);
 	const args = [];
-	for (const key of ['permissions', 'whitelist', 'blacklist'] as const) {
-		validateDisplay(key, values[key]);
+	for (const key of keys) {
+		validateSetting(category, key, values[key]);
 		if (!Number.isSafeInteger(revisions[key]) || revisions[key] < 0) throw new RangeError('无效的配置版本');
 		args.push(key, JSON.stringify(values[key]), revisions[key]);
 	}
-	// 先检查整个集合再写三行，防止部分冲突留下过宽的公开策略。
-	const result = await db.prepare(`WITH desired(k,v,r) AS (VALUES (?,?,?),(?,?,?),(?,?,?)),
+	// 只按固定键生成占位符。先物化整组版本判定，任一冲突都不能写入部分配置。
+	const slots = keys.map(() => '(?,?,?)').join(',');
+	const result = await db.prepare(`WITH desired(k,v,r) AS (VALUES ${slots}),
 		valid AS MATERIALIZED (SELECT 1 WHERE NOT EXISTS (
-			SELECT 1 FROM desired LEFT JOIN board_settings ON category='display' AND key=k
+			SELECT 1 FROM desired LEFT JOIN board_settings ON category=? AND key=k
 			WHERE coalesce(revision,0)<>r))
 		INSERT INTO board_settings(category,key,value,revision,updated_at)
-		SELECT 'display', k, v, r+1, unixepoch() FROM desired, valid WHERE true
+		SELECT ?, k, v, r+1, unixepoch() FROM desired, valid WHERE true
 		ON CONFLICT(category,key) DO UPDATE SET value=excluded.value, revision=excluded.revision,
-			updated_at=excluded.updated_at`).bind(...args).run();
-	return result.meta.changes === 3;
+			updated_at=excluded.updated_at`).bind(...args, category, category).run();
+	return result.meta.changes === keys.length;
 }
