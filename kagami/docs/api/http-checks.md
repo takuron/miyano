@@ -1,6 +1,8 @@
-# HTTP 探测 API v1 草案
+# HTTP 探测 API v1
 
-**未实现。** 配合[HTTP 健康探测开发方案](../backend/http-checks.md)使用。路径相对于 `/api/v1`，`{id}` 为规范小写 UUID。沿用 [HTTP API](http.md) 的成功及错误封装、来源校验和请求专属 SSR 客户端。所有响应均为 `private, no-store`。读取接口不触发探测。
+**后端和请求专属 SSR 客户端已实现。** 页面待开发。 配合[HTTP 健康探测开发方案](../backend/http-checks.md)使用。路径相对于 `/api/v1`，`{id}` 为规范小写 UUID。沿用 [HTTP API](http.md) 的成功及错误封装、来源校验和请求专属 SSR 客户端。所有响应均为 `private, no-store`。读取接口不触发探测。
+
+[请求专属客户端](../../src/lib/server/api/router.ts)提供 `httpChecks(page)`、`httpCheck(id)`、`httpCheckDots(id, params)` 和 `httpCheckStats(id, range)`。管理端另有 `httpCheckConfig(id)`、`httpCheckLogs(id, cursor)`、`createHttpCheck()`、`updateHttpCheck(id)`、`deleteHttpCheck(id)`，写方法只转交管理页面收到的显式 POST。公开渲染不转发访问凭证。
 
 ## 1. 可见性与读取
 
@@ -47,7 +49,7 @@
 }
 ```
 
-点按实际发起时间升序，`observed_at` 为 UTC Unix 整数秒。状态限 0 超时、4 降级、8 健康。末点同时提供最近时间与状态，空数组表示窗口内没有记录。禁止按配置周期倒推时间。
+点按实际发起时间升序，`observed_at` 为 UTC Unix 整数秒。状态限 0 超时、4 降级、8 健康。按[全局阈值](../backend/settings.md#http-探测阈值)判定，默认达到 500 ms 降级、达到 5000 ms 超时。调整阈值不改变历史结果。末点同时提供最近时间与状态，空数组表示窗口内没有记录。禁止按配置周期倒推时间。
 
 ### 1.1 状态散点
 
@@ -147,7 +149,7 @@ GET /api/v1/http-checks/00000000-0000-4000-8000-000000000001/status-dots?start=1
 - 必填 `name, url, enabled, interval_s, style`。名称去首尾空白后占 1～128 个 UTF-8 字节。说明为可空纯文本，最多 512 个 UTF-8 字节，默认 null。可见性为整数 0、1 或 2，默认 0。排序为有符号 32 位整数，默认 0。
 - 地址遵守[出站限制](../backend/http-checks.md#4-出站请求与存储)，示例域名仅作占位。开关为布尔值。风格限整数 0、101 或 102。Board 固定发送 `User-Agent: MiyaNoKagami-HTTP-Probe/1.0`，目标站可按[标识前缀](../backend/http-checks.md#固定探测标识)拒绝。
 - `interval_s` 为至少 60 的安全整数秒，换算及期限计算不得溢出。允许 90 秒等非整分钟值。它表示期望间隔，[HTTP 模块](../backend/http-checks.md#3-调度接入)按全局调度轮次错峰。周期短于全局调度周期时每轮最多一次。全局周期为 60 秒时，90 秒目标可交替间隔 1 轮和 2 轮。实际请求至少相隔 60 秒，受预算和冷却限制，漏跑不补发。未提供强制定时或手动绕过冷却的入口。
-- 拒绝未知字段（含 `user_agent`、`headers`）、重复键、字符串数字、非整数和越界值，返回 400。版本冲突返回 409。更换 URL 或风格清除旧日志，界面提交前提示。改名、改周期、排序、停用或调整可见性保留日志。保存后提醒调度器，提醒丢失由全量复核修复。
+- 拒绝未知字段（含 `user_agent`、`headers`）、重复键、字符串数字、非整数和越界值，返回 400。版本冲突返回 409 `HTTP_CHECK_CONFLICT`。若部署者已撤销许可，仍可保留原地址停用或删除目标。更换 URL 或风格清除旧日志，界面提交前提示。改名、改周期、排序、停用或调整可见性保留日志。保存后提醒调度器，提醒丢失由全量复核修复。
 
 ## 探测日志查询
 

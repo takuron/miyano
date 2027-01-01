@@ -119,7 +119,7 @@ test('Cron 补启动、重复提醒和恢复 Alarm，读健康度不写入，休
 	assert.equal((await h.health()).status, 'stalled');
 	await h.run();
 	assert.equal(await h.storage.getAlarm(), 15 * tick);
-	assert.equal((await h.health()).recent.completed, 1);
+	assert.equal((await h.health()).recent.completed, 2);
 	await h.run();
 	assert.equal(h.calls(), 1);
 	h.restart();
@@ -212,7 +212,7 @@ test('空设备停止唤醒，增量提醒恢复巡查，正常设备跳过空�
 	assert.equal(await h.storage.getAlarm(), null);
 	const idle = await h.health();
 	assert.equal(idle.status, 'idle');
-	assert.equal(idle.recent.max_credits_used, 5);
+	assert.equal(idle.recent.max_credits_used, 8);
 	assert.deepEqual(idle.budget, { credits_per_tick: 100, mean_planned: null, peak_planned: null });
 	const uuid = crypto.randomUUID();
 	targets.push({ uuid, r: 11 * tick, start: 0, p: 5 * tick, x: 3 });
@@ -245,7 +245,7 @@ test('入队先于写入，消费退避期间巡查仍推进，重启和同格�
 	await h.run();
 	assert.equal(checkpoint.tasks[0].due, 12 * tick);
 	assert.equal(checkpoint.queues['device.backfill'].pending, 1);
-	assert.equal(checkpoint.used, 10);
+	assert.equal(checkpoint.used, 13);
 	assert.equal((await h.health()).queues.retrying, 1);
 	assert.equal((await h.health()).tasks.retrying, 0);
 	h.restart();
@@ -284,7 +284,7 @@ test('消费续批单独使用预算，确认丢失后不重领同一轮，旧�
 	});
 	await h.run();
 	assert.equal((await h.storage.get()).lease.id, 'replacement');
-	assert.equal((await h.storage.get()).used, 14);
+	assert.equal((await h.storage.get()).used, 17);
 	assert.equal((await h.health()).queues.pending, 31);
 	h.onWrite(undefined);
 	h.restart();
@@ -315,7 +315,7 @@ test('配置提醒在消费期间到达，提交结果仍保留新提醒并提�
 	t.mock.timers.setTime(11 * tick);
 	h.onWrite(() => h.check('refresh', String(Date.now()), { 'X-Inspection-Device': uuid }));
 	await h.run();
-	assert.deepEqual((await h.storage.get()).dirty, [uuid]);
+	assert.deepEqual((await h.storage.get()).dirty['device.inspection'].ids, [uuid]);
 	assert.equal((await h.health()).reconciling, true);
 	await h.run();
 	assert.equal(await h.storage.getAlarm(), 12 * tick);

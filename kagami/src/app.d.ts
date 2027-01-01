@@ -8,6 +8,7 @@ declare global {
 			SCHEDULER: DurableObjectNamespace;
 			ASSETS: Fetcher;
 			PROBE_PATH?: string;
+			HTTP_CHECK_ALLOWED_URLS?: string;
 			PSK_MASTER_KEY_V1?: string;
 			ADMIN_USERNAME?: string;
 			ADMIN_PASSWORD_PHC?: string;

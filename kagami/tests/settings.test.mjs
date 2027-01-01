@@ -215,3 +215,30 @@ test('调度周期为正整数秒，仅成功提交后提醒，重置为 60 秒'
 	assert.equal(calls, 2);
 	assert.deepEqual(await readSettingFresh(db, ...args), { value: 60, revision: 2 });
 });
+test('HTTP 探测阈值缺行取默认值，按版本修改和重置，拒绝非法及并发冲突组合', async () => {
+	const env = { DB: db };
+	const category = 'http_check';
+	const initial = await readCategoryFresh(db, category);
+	assert.deepEqual(initial.values, { degrade_ms: 500, timeout_ms: 5000 });
+	assert.deepEqual(initial.revisions, { degrade_ms: 0, timeout_ms: 0 });
+	for (const bad of [0, -1, 1.1, '400', 25001]) {
+		await assert.rejects(saveSetting(env, category, 'timeout_ms', bad, 0), RangeError);
+	}
+	await assert.rejects(saveSetting(env, category, 'degrade_ms', 5000, 0), RangeError);
+	await assert.rejects(saveSetting(env, category, 'timeout_ms', 499, 0), RangeError);
+	await assert.rejects(saveSetting(env, category, 'other', 10, 0), TypeError);
+	const results = await Promise.allSettled([
+		saveSetting(env, category, 'degrade_ms', 2000, 0),
+		saveSetting(env, category, 'timeout_ms', 1500, 0)
+	]);
+	assert.equal(results.filter(r => r.value === true).length, 1);
+	const { revisions, values } = await readCategory(env, category);
+	assert.ok(values.degrade_ms < values.timeout_ms);
+	const saved = revisions.degrade_ms ? 'degrade_ms' : 'timeout_ms';
+	assert.equal(await saveSetting(env, category, saved, initial.values[saved], 0), false);
+	assert.equal(await resetSetting(env, category, saved, 1), true);
+	assert.deepEqual(await readSettingFresh(db, category, saved), { value: initial.values[saved], revision: 2 });
+	await db.prepare("UPDATE board_settings SET value=? WHERE category=? AND key=?")
+		.bind(saved === 'degrade_ms' ? '5000' : '500', category, saved).run();
+	await assert.rejects(readCategoryFresh(db, category), RangeError);
+});

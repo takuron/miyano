@@ -17,6 +17,7 @@ type CachePolicy = { mode: 'none' } | { mode: 'category'; ttl: number }
 /** 服务端统一选择缓存粒度，未列出的类别默认直读 D1。 */
 export const settingsCachePolicy: Readonly<Record<string, CachePolicy>> = {
 	scheduler: { mode: 'none' },
+	http_check: { mode: 'none' },
 	probe: { mode: 'category', ttl: 3600 },
 	auth_session: { mode: 'none' },
 	auth_limit: { mode: 'entry', ttl: 65, projectionOnly: true }
@@ -34,10 +35,17 @@ const defaults: Settings = {
 
 const displayDefaults: DisplayPolicy = { permissions: 2, whitelist: [], blacklist: [] };
 const schedulerDefaults = { tick_s: 60 };
-type FixedSettings = { scheduler: typeof schedulerDefaults; probe: Settings; display: DisplayPolicy };
+type HttpThresholds = { degrade_ms: number; timeout_ms: number };
+
+/** HTTP 探测全局阈值，单位毫秒。缺少配置行时使用默认值和版本 0。 */
+export const httpCheckDefaults: Readonly<HttpThresholds> = Object.freeze({ degrade_ms: 500, timeout_ms: 5000 });
+
+type FixedSettings = { scheduler: typeof schedulerDefaults; http_check: HttpThresholds; probe: Settings; display: DisplayPolicy };
+type HttpGroup = { values: HttpThresholds; revisions: Record<keyof HttpThresholds, number> };
 type DisplayGroup = { values: DisplayPolicy; revisions: Record<keyof DisplayPolicy, number> };
 
 function fixedDefaults(category: string): Record<string, unknown> | undefined {
+	if (category === 'http_check') return httpCheckDefaults;
 	if (category === 'scheduler') return schedulerDefaults;
 	return category === 'probe' ? defaults : category === 'display' ? displayDefaults : undefined;
 }
@@ -62,6 +70,13 @@ function validate(category: string, key: string, value: unknown) {
 	checkKey(category, key);
 	if (value === null) throw new TypeError('配置值不能为 null');
 	if (category === 'display') return validateDisplay(key, value);
+	if (category === 'http_check') {
+		// 全局租约为 30 秒，为配置复核和结果提交留出 5 秒。
+		if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > 25000) {
+			throw new RangeError('HTTP 探测阈值必须是 1 至 25000 的整数毫秒');
+		}
+		return;
+	}
 	if (category === 'scheduler') {
 		if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 ||
 			!Number.isSafeInteger(Date.now() + 60 * value * 1000)) {
@@ -108,6 +123,10 @@ function decodeRow(category: string, row: Row): Entry {
 	return { value, revision: row.revision };
 }
 
+function validateThresholds(degrade: number, timeout: number) {
+	if (degrade >= timeout) throw new RangeError('HTTP 降级阈值必须小于超时阈值');
+}
+
 function decode(category: string, rows: Row[]): Group {
 	if (!Array.isArray(rows)) throw new TypeError('无效的配置记录');
 	const values = new Map<string, unknown>(Object.entries(structuredClone(fixedDefaults(category) ?? {})));
@@ -119,6 +138,7 @@ function decode(category: string, rows: Row[]): Group {
 		values.set(key, value);
 		revisions.set(key, revision);
 	}
+	if (category === 'http_check') validateThresholds(values.get('degrade_ms') as number, values.get('timeout_ms') as number);
 	return { values: Object.fromEntries(values), revisions: Object.fromEntries(revisions) };
 }
 
@@ -148,6 +168,8 @@ export function decodeDisplay(rows: Row[]) {
 	return decode('display', rows) as DisplayGroup;
 }
 
+/** 直接从 D1 同批读取和校验两项 HTTP 探测阈值。 */
+export function readCategoryFresh(db: D1Database, category: 'http_check'): Promise<HttpGroup>;
 /** 展示权限直接读 D1，禁止使用最终一致的缓存。 */
 export function readCategoryFresh(db: D1Database, category: 'display'): Promise<DisplayGroup>;
 /** 直接从 D1 读取探针配置，缺省键补默认值。 */
@@ -159,6 +181,8 @@ export async function readCategoryFresh(db: D1Database, category: string) {
 	return loadCategory(db, category);
 }
 
+/** 读取全局 HTTP 降级及超时阈值，单位毫秒。 */
+export function readCategory(env: Bindings, category: 'http_check'): Promise<HttpGroup>;
 /** 读取不缓存的展示配置。 */
 export function readCategory(env: Bindings, category: 'display'): Promise<DisplayGroup>;
 /** 按默认策略读取探针配置。 */
@@ -250,6 +274,21 @@ export async function readCachedEntry<T>(
 	return value;
 }
 
+// 同时核对另一阈值的版本，防止并发写入各自合法、组合无效的两个值。
+async function saveThreshold(db: D1Database, key: keyof HttpThresholds, value: number, revision: number) {
+	const other = key === 'degrade_ms' ? 'timeout_ms' : 'degrade_ms';
+	const peer = await readSettingFresh(db, 'http_check', other);
+	if (key === 'degrade_ms') validateThresholds(value, peer.value);
+	else validateThresholds(peer.value, value);
+	const result = await db.prepare(`INSERT INTO board_settings(category,key,value,revision,updated_at)
+		SELECT 'http_check', ?1, ?2, ?3+1, unixepoch()
+		WHERE coalesce((SELECT revision FROM board_settings WHERE category='http_check' AND key=?1),0)=?3
+			AND coalesce((SELECT revision FROM board_settings WHERE category='http_check' AND key=?4),0)=?5
+		ON CONFLICT(category,key) DO UPDATE SET value=excluded.value, revision=excluded.revision,
+			updated_at=excluded.updated_at`).bind(key, JSON.stringify(value), revision, other, peer.revision).run();
+	return result.meta.changes === 1;
+}
+
 /**
  * 按类别和键保存固定配置。创建传版本 0，修改传上次读取的版本。
  * @returns 成功时尝试清除本地缓存并返回 true，版本冲突返回 false。
@@ -261,6 +300,7 @@ export async function saveSetting<C extends keyof FixedSettings, K extends keyof
 	if (!fixedDefaults(category)) throw new TypeError('未知固定配置类别');
 	validate(category, key, value);
 	if (!Number.isSafeInteger(revision) || revision < 0) throw new RangeError('无效的配置版本');
+	if (category === 'http_check') return saveThreshold(db, key as keyof HttpThresholds, value as number, revision);
 	const write = revision === 0
 		? db.prepare(`INSERT INTO board_settings(category,key,value,updated_at) VALUES (?,?,?,unixepoch())
 			ON CONFLICT(category,key) DO NOTHING`).bind(category, key, JSON.stringify(value))

@@ -1,6 +1,6 @@
 # MiyaNoKagami 分类配置与临时状态
 
-**实现状态：已实现。** [配置表与本地重建](database.md#82-分类配置与本地重建)及 [probe、display 和 scheduler 读写](../../src/lib/server/storage/settings.ts)已接入。[认证状态模块](../../src/lib/server/storage/auth-state.ts)提供[管理员认证](../api/authentication.md)专用的会话读写与限流裁决。
+**实现状态：已实现。** [配置表与本地重建](database.md#82-分类配置与本地重建)及 [probe、display、scheduler 和 http_check 读写](../../src/lib/server/storage/settings.ts)已接入。[认证状态模块](../../src/lib/server/storage/auth-state.ts)提供[管理员认证](../api/authentication.md)专用的会话读写与限流裁决。
 
 ## 1. 类别注册表
 
@@ -10,6 +10,7 @@
 |---|---|---|---|
 | `probe` | 固定键 offline_timeout_s、summary_fields、history_fields、collection_categories、collection_blacklist | category | 3600 秒 |
 | `scheduler` | 固定键 tick_s | none | 禁用 |
+| `http_check` | 固定键 degrade_ms、timeout_ms，均为整数毫秒 | none | 禁用 |
 | `display` | 固定键 permissions、whitelist、blacklist，见[展示策略](display.md) | none | 禁用 |
 | `auth_session` | 每个随机会话 UUID 一行 | none，直接核对 D1 | 禁用 |
 | `auth_limit` | 全局或来源摘要的限流窗口 | entry，仅缓存已满额的绝对解禁时间 | 65 秒 |
@@ -59,9 +60,27 @@
 
 缺行取 60、版本 0。仅接受正安全整数，校验换算到毫秒及任务期限不会溢出。沿用版本条件写入和重置规则。提交后通知 DO 直接复核新版本并更新下次唤醒时间，4 小时校验补偿漏通知。T 不改变设备上报周期、离线判定和 Cron 健康检查频率。写入或重置时传入含 `SCHEDULER` 的后端环境。离线工具只写 D1，等待 Cron 复核。
 
+### HTTP 探测阈值
+
+[HTTP 健康探测](http-checks.md#2-判定顺序)在每批实际出站前从 `board_settings` 直接读取一次 `http_check` 类别。缺行取默认值和版本 0。无需迁移或写入默认行。
+
+| 键 | 默认值 | 含义 |
+|---|---:|---|
+| `degrade_ms` | 500 | 达到此耗时，即使风格校验成功也记 4 |
+| `timeout_ms` | 5000 | 达到此期限记 0，终止仍未结束的请求 |
+
+要求整数毫秒满足 `1 ≤ degrade_ms < timeout_ms ≤ 25000`。上限给 30 秒调度租约预留复核和提交时间。单键写入和重置同时校验另一项的版本，冲突时重新读取。提高降级阈值超过原超时时先调高超时，降低超时至原降级阈值以下时先调低降级阈值。配置损坏时批次退避，不生成虚假状态。已完成的判定和重试写入的结果不重算。
+
+后端将降级阈值调整为 750 ms 的示例，假定当前超时大于 750 ms。
+
+```ts
+const current = await readSettingFresh(env.DB, 'http_check', 'degrade_ms');
+const saved = await saveSetting(env, 'http_check', 'degrade_ms', 750, current.revision);
+```
+
 ## 2. 服务端接口约定
 
-`env` 提供 `DB` 和可选的 `cache: edgeCache(new URL(request.url).origin)`，省略缓存时只访问 D1，`db` 只传 D1 绑定。无跨类别全表读取入口。probe、display 和 scheduler 使用已登记的键和类型，其他类别的值按 unknown 返回，由业务模块校验。通用读取能力只提供给受信任的后端代码，通用写入和重置仅支持这三类固定配置。
+`env` 提供 `DB` 和可选的 `cache: edgeCache(new URL(request.url).origin)`，省略缓存时只访问 D1，`db` 只传 D1 绑定。无跨类别全表读取入口。probe、display、scheduler 和 http_check 使用已登记的键和类型，其他类别的值按 unknown 返回，由业务模块校验。通用读取能力只提供给受信任的后端代码，通用写入和重置仅支持这四类固定配置。
 
 | 操作 | 行为 |
 |---|---|

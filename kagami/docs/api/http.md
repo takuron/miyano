@@ -6,6 +6,8 @@
 
 [单机管理 API v1](device-admin.md)提供带初始配置的设备登记、单机管理参数读取与修改、密钥轮换和删除操作。管理员查看私有机器的监控数据仍使用带 Access JWT 的查询 API。
 
+[HTTP 探测 API](http-checks.md)提供独立的公开列表、详情、散点和比率统计。管理员可读取所有可见性级别的目标，管理配置并分页查看日志。
+
 [周期任务健康度 API](scheduler.md) 提供 `GET /api/v1/admin/scheduler/health` 和请求专属的 `schedulerHealth()`。仅管理员 Access JWT 可读，返回调度计划、积压、预算及近期内存统计。
 
 ## 1. 路由与权限
@@ -39,7 +41,7 @@
 
 **当前接入。** Worker 向适配器只传入 ASSETS 和请求专属的 `platform.env.api`。其 `me()`、`login()`、`refresh()` 和 `logout()` 直接复用原请求的方法、头和请求体，返回与 HTTP 相同的 Response。POST 仅能在原始 JSON 提交中调用一次，调用前不要消费请求体。页面查询串不作为认证或管理写接口的参数。例如在 `/admin?tab=1` 调用 `me()` 时只核验原请求身份，直接请求 `/api/v1/auth/me?tab=1` 仍返回 400。原生表单编码不符合 JSON 请求体要求。
 
-设备查询使用同一客户端的 `devices(params)`、`device(uuid, params)`、`fields(uuid)`、`history(uuid, params)`、`trends(uuid, params)` 和 `statusDots(uuid, params)`。参数名与 HTTP 查询串一致。[单机管理客户端](device-admin.md#请求边界)提供独立的配置读取和写操作。设备接口仅在 `/admin` 和 `/admin/` 下的页面保留原请求凭证，其他页面的查询去除 Cookie 和 Authorization。路径不能代替鉴权。Vite 页面开发模式不提供此客户端。首页已移除绑定自检，后端由[隔离测试](../../tests/auth.test.mjs)验证。
+设备查询使用同一客户端的 `devices(params)`、`device(uuid, params)`、`fields(uuid)`、`history(uuid, params)`、`trends(uuid, params)` 和 `statusDots(uuid, params)`。参数名与 HTTP 查询串一致。[单机管理客户端](device-admin.md#请求边界)提供独立的配置读取和写操作。设备和 HTTP 探测接口仅在 `/admin` 和 `/admin/` 下的页面保留原请求凭证，其他页面的查询去除 Cookie 和 Authorization。路径不能代替鉴权。Vite 页面开发模式不提供此客户端。首页已移除绑定自检，后端由[隔离测试](../../tests/auth.test.mjs)验证。
 
 **验收。** 对同一接口分别通过 HTTP 和内部函数提交匿名、有效、过期、已撤销、跨源及非法参数请求，对照相同缓存状态下的结果、错误码、可见字段与副作用。覆盖直接访问子页面、并行加载、预加载及不同请求间身份隔离。检查依赖边界和适配器传参，构造无后端绑定的页面环境验证渲染。移除 SSR 后 HTTP API 测试仍须独立通过。
 

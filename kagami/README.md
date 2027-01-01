@@ -20,6 +20,30 @@ curl 'https://board.example/api/v1/devices/00000000-0000-4000-8000-000000000001/
 
 可用 [本地 HTTPS Worker](#本地上报调试) 替换示例主机，以 `pnpm test` 验证临时 D1 上的权限与采样行为。管理页面尚未实现。
 
+## HTTP 健康探测
+
+[探测 API](docs/api/http-checks.md)独立于设备上报。目标默认为私有，访客只能列出列表公开的服务。管理员可查看所有目标和原始日志。每条记录保存真实发起秒。每个目标固定 43,201 个分钟槽，按需占用，循环覆盖。只查询最近 30 天，不定时清理。界面尚未实现。
+
+1. 使用包含 `http_checks` 和 `http_check_logs` 的[初始迁移](migrations/0001_board.sql)。已有旧版开发库需先[备份并重建](docs/backend/database.md#82-分类配置与本地重建)。
+2. 默认许可列表为空，禁止出站。仅在部署环境能限制出站到公网时，将 Worker 变量 `HTTP_CHECK_ALLOWED_URLS` 设为完整 HTTPS 地址组成的 JSON 数组字符串。只登记自己信任、无凭证、允许重复 GET 的固定健康检查地址。不要向公开模板提交实际地址。地址比对不固定 DNS 解析结果，无法隔离内网的环境请保持空数组。
+3. 使用管理员身份向 `POST /api/v1/admin/http-checks` 提交[示例配置](docs/api/http-checks.md#3-管理接口)。周期最少 60 秒，受全局巡查时间格、预算与主机冷却约束。目标站可按固定标识 `MiyaNoKagami-HTTP-Probe/1.0` 拒绝请求。详见[调度与存储](docs/backend/http-checks.md)。
+
+[全局阈值](docs/backend/settings.md#http-探测阈值)使用 `board_settings` 的 `http_check` 分类。默认达到 500 ms 降级，达到 5,000 ms 超时。两项均按毫秒设置，下一批生效。已有 HTTP 探测表的开发库无需重建。
+
+本地 `.dev.vars` 的许可配置示例如下。请用自己控制的公网只读地址替换占位值，重启本地 Worker 后生效。
+
+```dotenv
+HTTP_CHECK_ALLOWED_URLS='["https://search.example.com/health"]'
+```
+
+访客请求示例，使用列表返回的 UUID 替换示例值。
+
+```http
+GET /api/v1/http-checks?page=1
+GET /api/v1/http-checks/00000000-0000-4000-8000-000000000001/status-dots?range=24h&points=96
+GET /api/v1/http-checks/00000000-0000-4000-8000-000000000001/stats?range=7d
+```
+
 ## 管理员认证 API
 
 [HTTP API v1](docs/api/http.md) 定义独立于 SSR 的登录、刷新、当前身份与注销接口。[管理员认证](docs/api/authentication.md) 说明一小时登录、固定七天免登录、JWT 派生与紧急撤销。支持 Cookie 和 Bearer 两种模式，登录页面尚未实现。缺少管理员配置时认证返回 503，探针独立工作。[分类配置](docs/backend/settings.md)已启用，早于分类配置结构的本地开发库需按[重建说明](docs/backend/database.md#82-分类配置与本地重建)重新建库。
@@ -96,7 +120,7 @@ pnpm debug:serve
 
 **初始化**
 
-1. [初始建表](migrations/0001_board.sql)直接创建五张业务表并包含巡查字段。普通本地库执行 `pnpm db:migrate`，隔离调试库执行 `pnpm debug:seed`。旧开发库若缺少巡查字段，见[本地重建说明](docs/backend/database.md#82-分类配置与本地重建)。
+1. [初始建表](migrations/0001_board.sql)直接创建七张业务表并包含巡查字段。普通本地库执行 `pnpm db:migrate`，隔离调试库执行 `pnpm debug:seed`。旧开发库若缺少巡查字段或 HTTP 探测表，见[本地重建说明](docs/backend/database.md#82-分类配置与本地重建)。
 2. 先迁移目标 D1，再切换 Worker。自定义部署配置同步[模板](wrangler.jsonc)中的 `SCHEDULER` 绑定、SQLite 类迁移和 `0 */4 * * *` Cron。无需新增密钥或修改 Suzu。测试与离线脚本使用[独立 D1 配置](wrangler.storage.jsonc)。
 3. 管理 API 登记、删除、切换启停或修改巡查规则时按设备提醒调度器，后端保存调度配置也会通知。已有设备的部署也可等待下一次 UTC 四小时整点检查自动启动。用管理员 Access JWT 调用[调度健康度接口](docs/api/scheduler.md)，首次初始化前返回 `unknown`。读取接口不会启动任务。
 
@@ -106,7 +130,7 @@ curl -H "Authorization: Bearer ${ACCESS_TOKEN}" 'https://board.example/api/v1/ad
 
 [调度 DO](docs/backend/inspection.md)按最近期限设置 Alarm。基础时间格 `scheduler.tick_s` 默认 60 秒。平时只复查到期或配置有变化的设备，没有到期工作时跳过空轮。DO 先保存巡查进度和先入先出的补点队列，再按预算消费。队列最多容纳 542 项，每格最多处理 30 项，写入失败独立重试。
 
-每格的 100 点由所有任务共享。固定巡查每次 5 点，补点启动 3 点，每开始 10 项再加 2 点，空队列不扣费。[管理员健康度](docs/api/scheduler.md)分开显示固定任务和队列积压，原有预算预测字段返回 null。旧开发环境下次校验时自动重建时钟和滚动窗口，无需改表。HTTP 探测、通知和 Queues 仍预留。
+每格的 100 点由所有任务共享。固定巡查每次 5 点，补点启动 3 点，每开始 10 项再加 2 点，空队列不扣费。[管理员健康度](docs/api/scheduler.md)分开显示固定任务和队列积压，原有预算预测字段返回 null。HTTP 排期每次 3 点，探测每项 8 点。通知和 Queues 仍预留。
 
 设备期望汇报周期 P 默认 300 秒，离线周期数 X 默认 3。[实时状态](docs/api/query.md#展示状态与巡查)满 2P 降级、满 XP 离线。[历史补点](docs/backend/inspection.md#补点规则方案-a)以最后收到的有效报告为基准，保留最近一期给真实报告，只尝试为此前两个周期补写降级或离线状态。恢复后放弃旧缺口。漏跑、队列过载或设备恢复都可能留下空格。补点不改变最后汇报时间，历史点不再保证对应一份报告。
 
@@ -126,7 +150,8 @@ Vite 开发页面不注入后端绑定。Wrangler 预览直接运行 Worker，�
 
 | 绑定 | 用途 |
 |---|---|
-| `DB` | D1，保存最新快照、历史点、加密凭证、配置、管理员会话和限流记录 |
+| `DB` | D1，保存最新快照、历史点、加密凭证、配置、管理员会话、限流和 HTTP 探测日志 |
+| `HTTP_CHECK_ALLOWED_URLS` | 后端变量，允许探测的完整 HTTPS 地址 JSON 数组字符串，默认 `[]` |
 | `PROBE_PATH` | Worker Secret，带前导斜杠的随机父路径。每段仅用英文字母、数字、下划线或短横线。初始化使用 24 个随机字节的无填充 Base64URL |
 | `PSK_MASTER_KEY_V1` | Worker Secret，版本 1 的 AES-256-GCM 主密钥，32 个随机字节的规范 Base64，包含末尾 `=` 且填充位为零。本地调试脚本使用相同校验 |
 | `ADMIN_USERNAME` | 管理员用户名 |
@@ -202,7 +227,7 @@ if (await saveSetting(env, 'probe', 'collection_blacklist', ids, blocked.revisio
 
 ### 分类配置读写
 
-仅在后端调用。任意类别可整类或按键读取，默认按[类别策略](docs/backend/settings.md)使用 Cache API，省略缓存或未登记类别时直读 D1。强制读取只传 D1 绑定。认证状态仅缓存满额解禁时间，完整行和限流计数始终直接查 D1。固定配置支持 `probe`、`display` 和 `scheduler`，后两者直读 D1。调整基础时间格时向 `saveSetting(env, 'scheduler', 'tick_s', 60, revision)` 传入含 `SCHEDULER` 的后端环境。写入时同时限定类别、键和版本，首次插入传版本 0。保存成功后尝试删除本地缓存，返回 false 时需重新读取版本。恢复缺省值使用 `resetSetting(env, category, key, revision)`。
+仅在后端调用。任意类别可整类或按键读取，默认按[类别策略](docs/backend/settings.md)使用 Cache API，省略缓存或未登记类别时直读 D1。强制读取只传 D1 绑定。认证状态仅缓存满额解禁时间，完整行和限流计数始终直接查 D1。固定配置支持 `probe`、`display`、`scheduler` 和 `http_check`，后三者直读 D1。调整基础时间格时向 `saveSetting(env, 'scheduler', 'tick_s', 60, revision)` 传入含 `SCHEDULER` 的后端环境。写入时同时限定类别、键和版本，首次插入传版本 0。保存成功后尝试删除本地缓存，返回 false 时需重新读取版本。恢复缺省值使用 `resetSetting(env, category, key, revision)`。
 
 ```ts
 import { readCategory, readSetting, readCategoryFresh, readSettingFresh, saveSetting } from '$lib/server/storage';

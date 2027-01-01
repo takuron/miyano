@@ -139,3 +139,31 @@ CREATE TABLE board_settings (
     updated_at INTEGER NOT NULL CHECK (updated_at >= 0),
     PRIMARY KEY (category, key)
 ) STRICT, WITHOUT ROWID;
+
+CREATE TABLE http_checks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    public_id TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    description TEXT,
+    url TEXT NOT NULL,
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    activated_ms INTEGER NOT NULL CHECK (activated_ms >= 0),
+    interval_s INTEGER NOT NULL CHECK (interval_s >= 60),
+    style INTEGER NOT NULL CHECK (style IN (0, 101, 102)),
+    visibility INTEGER NOT NULL DEFAULT 0 CHECK (visibility IN (0, 1, 2)),
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0)
+) STRICT;
+
+CREATE INDEX http_checks_order ON http_checks(sort_order, public_id);
+CREATE INDEX http_checks_visible ON http_checks(visibility, sort_order, public_id);
+
+CREATE TABLE http_check_logs (
+    check_id INTEGER NOT NULL REFERENCES http_checks(id) ON DELETE CASCADE,
+    slot INTEGER NOT NULL CHECK (slot BETWEEN 0 AND 43200),
+    observed_at INTEGER NOT NULL CHECK (observed_at > 0),
+    status INTEGER NOT NULL CHECK (status IN (0, 4, 8)),
+    http_code INTEGER CHECK (http_code BETWEEN 100 AND 599),
+    PRIMARY KEY (check_id, slot),
+    CHECK (slot = (observed_at / 60) % 43201)
+) STRICT, WITHOUT ROWID;

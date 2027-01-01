@@ -4,6 +4,7 @@ import { schedulerRequest } from '../inspection/client.ts';
 import { authenticateRequest, queryScope } from './auth.ts';
 import { matchQuery, query } from './query.ts';
 import { manageDevice, matchAdminDevice } from './device-admin.ts';
+import { httpCheckApi, matchHttpCheck } from './http-checks.ts';
 import { ApiError, stored } from './errors.ts';
 
 declare const Response: typeof CF.Response;
@@ -11,6 +12,8 @@ declare const Request: typeof CF.Request;
 const version = '/api/v1/';
 const prefix = version + 'auth/';
 const devices = version + 'devices';
+const checks = version + 'http-checks';
+const adminChecks = version + 'admin/http-checks';
 const health = version + 'admin/scheduler/health';
 const adminDevices = version + 'admin/devices';
 const routes = new Map([['login', 'POST'], ['refresh', 'POST'], ['me', 'GET'], ['logout', 'POST']]);
@@ -68,24 +71,26 @@ async function readBody(request: CF.Request) {
 async function dispatch(request: CF.Request, env: App.WorkerEnv, path: string, source: 'http' | 'page' = 'http', defer?: Defer) {
 	const devicePath = path === devices || path.startsWith(devices + '/');
 	const adminPath = path === adminDevices || path.startsWith(adminDevices + '/');
-	const cache = devicePath || adminPath || path === health ? 'private, no-store' : 'no-store';
+	const check = matchHttpCheck(path);
+	const cache = check || devicePath || adminPath || path === health ? 'private, no-store' : 'no-store';
 	try {
 		// 页面查询串只供页面路由使用。内部目标由客户端固定，仍校验原始来源、方法和请求体。
 		const url = new URL(request.url);
 		const action = path.slice(prefix.length);
 		const route = devicePath ? matchQuery(path.slice(devices.length)) : null;
 		const management = adminPath ? matchAdminDevice(path.slice(adminDevices.length)) : null;
-		const method = management?.method ?? (route || path === health ? 'GET' : path.startsWith(prefix) && routes.get(action));
+		const method = check?.method ?? management?.method ?? (route || path === health ? 'GET' : path.startsWith(prefix) && routes.get(action));
 		if (!method) throw new ApiError(404, 'NOT_FOUND');
 		if (method !== request.method) throw new ApiError(405, 'METHOD_NOT_ALLOWED', { Allow: method });
-		if (url.protocol !== 'https:' || (!route && source === 'http' && request.url.includes('?')) || request.url.includes('#') ||
+		if (url.protocol !== 'https:' || (!route && !(check && (!check.admin || check.action === 'logs')) && source === 'http' && request.url.includes('?')) || request.url.includes('#') ||
 			request.url.includes('\\') || url.username || url.password || request.headers.has('Upgrade')) {
 			throw new ApiError(400, 'INVALID_REQUEST');
 		}
 		if (request.bodyUsed) throw new ApiError(400, 'INVALID_REQUEST');
 		const body = await readBody(request);
 		let data;
-		if (path === health) {
+		if (check) data = await httpCheckApi(request, env, check, source === 'page' ? new URLSearchParams() : url.searchParams, body);
+		else if (path === health) {
 			if (await queryScope(request, env) !== 'admin') throw new ApiError(401, 'AUTH_REQUIRED');
 			data = await stored(schedulerRequest(env, 'health'));
 		} else if (management) data = await manageDevice(request, env, management, body);
@@ -136,10 +141,20 @@ function deviceClient(request: CF.Request, env: App.WorkerEnv, defer?: Defer) {
 		return dispatch(child, env, url.pathname, 'http', defer);
 	}
 	// 管理写操作只转交原始请求。公开页面不允许借用随请求携带的管理员凭证。
-	function write(tail: string) {
-		return dispatch(request, env, management ? adminDevices + tail : '/api', 'page');
+	function write(tail: string, base = adminDevices) {
+		return dispatch(request, env, management ? base + tail : '/api', 'page');
 	}
 	return {
+		httpChecks: (page = 1) => get(null, '', { page }, checks),
+		httpCheck: (id: string) => get(id, '', {}, checks),
+		httpCheckDots: (id: string, params: WindowParams | { start: number; end?: number; points: number }) =>
+			get(id, '/status-dots', params, checks),
+		httpCheckStats: (id: string, range?: '24h' | '7d' | '30d') => get(id, '/stats', { range }, checks),
+		httpCheckConfig: (id: string) => get(id, '', {}, adminChecks),
+		httpCheckLogs: (id: string, cursor?: string) => get(id, '/logs', { cursor }, adminChecks),
+		createHttpCheck: () => write('', adminChecks),
+		updateHttpCheck: (id: string) => write('/' + segment(id) + '/update', adminChecks),
+		deleteHttpCheck: (id: string) => write('/' + segment(id) + '/delete', adminChecks),
 		schedulerHealth: () => get(null, '', {}, health),
 		registerDevice: () => write(''),
 		deviceConfig: (uuid: string) => get(uuid, '', {}, adminDevices),

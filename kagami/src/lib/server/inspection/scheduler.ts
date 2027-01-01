@@ -1,17 +1,18 @@
 import type { DurableObjectState, DurableObjectTransaction } from '@cloudflare/workers-types';
 import { readSettingFresh } from '../storage/settings.ts';
-import { consumers, periodic } from './modules.ts';
+import { createModules } from './modules.ts';
 import { advance, allocate, budget, reconcile, select, type QueueSnapshot, type Task } from './plan.ts';
 
 const key = 'schedule';
 const fourHours = 4 * 3600000;
-const version = 3;
+const version = 5;
 type Retry = { retryAt: number; failures: number };
 type Plan = {
 	version: number; tasks: Task[]; tick: number; revision: number; checked: number;
 	nextRound: number; refreshAt: number | null; retry: boolean;
 	queues: Record<string, QueueSnapshot & Retry>; used: number; overloaded: boolean;
-	dirty?: string[] | null;
+	dirty: Record<string, { ids: string[] | null; generation: number }>;
+	globalRefresh?: boolean;
 	refreshGeneration: number; lease?: { id: string; until: number };
 };
 type Sample = {
@@ -52,12 +53,14 @@ const seconds = (ms: number | null) => ms === null ? null : Math.floor(ms / 1000
 export class InspectionScheduler {
 	private readonly state: DurableObjectState;
 	private readonly env: App.WorkerEnv;
+	private readonly modules: ReturnType<typeof createModules>;
 	private samples: Sample[] = [];
 
 	/** 构造时不写计划，避免健康查询唤醒对象时产生副作用。 */
 	constructor(state: DurableObjectState, env: App.WorkerEnv) {
 		this.state = state;
 		this.env = env;
+		this.modules = createModules(env);
 	}
 
 	/** 仅由 Worker 后端访问。重复 Cron 仍检查 Alarm，但同一窗口只申请一次完整校验。 */
@@ -65,8 +68,11 @@ export class InspectionScheduler {
 		const path = new URL(request.url).pathname;
 		if (path === '/health' && request.method === 'GET') return Response.json(await this.health());
 		if (request.method !== 'POST' || (path !== '/check' && path !== '/refresh')) return new Response(null, { status: 404 });
-		const device = request.headers.get('X-Inspection-Device');
-		if (device !== null && (path !== '/refresh' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(device))) {
+		const targets = this.modules.periodic.filter(m => m.header && request.headers.has(m.header));
+		const target = targets[0];
+		const uuid = target && request.headers.get(target.header!);
+		if (targets.length > 1 || (target && (path !== '/refresh' || !uuid ||
+			!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(uuid)))) {
 			return new Response(null, { status: 400 });
 		}
 		const raw = await request.text();
@@ -83,15 +89,19 @@ export class InspectionScheduler {
 		const now = Date.now();
 		await this.state.storage.transaction(async tx => {
 			const plan: Plan = await tx.get<Plan>(key) ?? {
-				version: 0, tasks: [], queues: {}, used: 0, overloaded: false, tick: 60000, revision: -1, checked: -1, nextRound: 0, refreshAt: null, retry: false, refreshGeneration: 0
+				version: 0, tasks: [], dirty: {}, queues: {}, used: 0, overloaded: false, tick: 60000, revision: -1, checked: -1, nextRound: 0, refreshAt: null, retry: false, refreshGeneration: 0
 			};
 			if (plan.lease && plan.lease.until <= now) delete plan.lease;
 			if (path === '/refresh' || window > plan.checked || plan.version !== version) {
-				if (device && plan.dirty !== null) {
-					const dirty = new Set(plan.dirty);
-					dirty.add(device);
-					plan.dirty = dirty.size > 128 ? null : [...dirty];
-				}
+				if (target && uuid && plan.version === version) {
+					const change = plan.dirty[target.declaration.id] ??= { ids: [], generation: 0 };
+					change.generation++;
+					if (change.ids) {
+						const ids = new Set(change.ids);
+						ids.add(uuid);
+						change.ids = ids.size > 128 ? null : [...ids];
+					}
+				} else plan.globalRefresh = true;
 				plan.refreshGeneration++;
 				plan.refreshAt = now;
 				if (path === '/check') plan.checked = Math.max(plan.checked, window);
@@ -108,7 +118,7 @@ export class InspectionScheduler {
 		if (!snapshot) return;
 		const refresh = snapshot.refreshAt !== null && snapshot.refreshAt <= now;
 		let setting: { value: number; revision: number } | undefined;
-		if (refresh || snapshot.version !== version) {
+		if ((refresh && snapshot.globalRefresh) || snapshot.version !== version) {
 			try {
 				setting = await readSettingFresh(this.env.DB, 'scheduler', 'tick_s');
 			} catch {
@@ -125,17 +135,28 @@ export class InspectionScheduler {
 			}
 			delete p.lease;
 			if ((refresh || p.version !== version) && snapshot.refreshGeneration === p.refreshGeneration) {
-				if (setting && setting.revision >= p.revision) {
-					const tick = setting.value * 1000;
-					const reset = p.version !== version;
-					if (reset) {
-						p.queues = {};
-						p.dirty = null;
-						p.used = 0;
-						p.overloaded = false;
+				if (!p.globalRefresh && p.version === version) {
+					// 目标变更只唤醒对应的固定任务，不查询全局设置。
+					const next = (Math.floor(now / p.tick) + 1) * p.tick;
+					for (const task of p.tasks) {
+						const change = p.dirty[task.id];
+						if (change && change.ids?.length !== 0) task.due = Math.min(task.due ?? Infinity, next);
 					}
-					p.tasks = reconcile(reset ? [] : p.tasks, periodic.map(m => m.declaration), tick, now, true);
-					for (const m of consumers) {
+					p.refreshAt = null;
+				} else if (setting && setting.revision >= p.revision) {
+					const tick = setting.value * 1000;
+					// 第 4 版队列格式兼容。只移除已注销的消费者，保留其余待办和退避。
+					const reset = p.version !== version && p.version !== 4;
+					if (reset) {
+						p.dirty = {};
+						p.queues = {};
+					}
+					p.globalRefresh = false;
+					p.tasks = reconcile(reset ? [] : p.tasks, this.modules.periodic.map(m => m.declaration), tick, now, true);
+					for (const id of Object.keys(p.queues)) {
+						if (!this.modules.consumers.some(m => m.id === id)) delete p.queues[id];
+					}
+					for (const m of this.modules.consumers) {
 						p.queues[m.id] ??= { pending: 0, ready: 0, oldestReadyAt: null, nextReadyAt: null, failures: 0, retryAt: 0 };
 					}
 					if (p.tick !== tick) p.nextRound = Math.min(p.nextRound, (Math.floor(now / tick) + 1) * tick);
@@ -154,7 +175,7 @@ export class InspectionScheduler {
 				return;
 			}
 			const selection = select(p.tasks, now);
-			for (const m of consumers) {
+			for (const m of this.modules.consumers) {
 				const q = p.queues[m.id];
 				if (m.release && q.nextReadyAt !== null && q.nextReadyAt <= now) Object.assign(q, m.release(q, now));
 			}
@@ -182,7 +203,11 @@ export class InspectionScheduler {
 				next.refreshGeneration = current.refreshGeneration;
 				next.refreshAt = current.refreshAt;
 				next.checked = current.checked;
-				next.dirty = current.dirty;
+				next.globalRefresh = current.globalRefresh;
+				next.dirty = { ...plan.dirty };
+				for (const [id, change] of Object.entries(current.dirty)) {
+					if (change.generation !== plan.dirty[id]?.generation) next.dirty[id] = change;
+				}
 			}
 			for (const apply of changes) await apply(tx);
 			if (finish) delete next.lease;
@@ -205,19 +230,21 @@ export class InspectionScheduler {
 		for (const task of selection.chosen) {
 			sample.delay = Math.max(sample.delay, now - Math.max(task.due!, task.retryAt));
 			try {
-				const module = periodic.find(m => m.declaration.id === task.id);
+				const module = this.modules.periodic.find(m => m.declaration.id === task.id);
 				if (!module) throw new Error('任务类型未注册');
 				const queue = plan.queues[module.queueId];
+				const change = plan.dirty[task.id];
 				const result = await module.run(this.env.DB, {
 					storage: this.state.storage, now, checked: plan.checked,
-					pending: queue.pending, dirty: plan.dirty === undefined ? [] : plan.dirty
+					tick: plan.tick, round: Math.floor(now / plan.tick),
+					pending: queue.pending, dirty: change ? change.ids : []
 				});
 				task.due = advance(task, now, plan.tick, result.nextRequiredAt);
 				task.failures = task.retryAt = 0;
 				Object.assign(queue, result.queue);
 				if (!queue.pending) queue.failures = queue.retryAt = 0;
 				produced.push(result.save);
-				plan.dirty = [];
+				if (change) change.ids = [];
 				sample.expired += result.expired;
 				sample.overflow += result.overflow;
 				sample.completed++;
@@ -227,7 +254,7 @@ export class InspectionScheduler {
 			}
 		}
 
-		const ready = consumers.flatMap(m => {
+		const ready = this.modules.consumers.flatMap(m => {
 			const queue = plan.queues[m.id];
 			return queue.retryAt <= now && queue.ready ? [{ ...m, ...queue }] : [];
 		});
@@ -243,8 +270,8 @@ export class InspectionScheduler {
 		for (const { queue, count } of allocation.batches) {
 			const state = plan.queues[queue.id];
 			try {
-				const module = consumers.find(m => m.id === queue.id)!;
-				const result = await module.consume(this.env.DB, this.state.storage, now, state.pending, count);
+				const module = this.modules.consumers.find(m => m.id === queue.id)!;
+				const result = await module.consume(this.env.DB, this.state.storage, now, state.pending, count, plan.tick, plan.lease!.until);
 				consumed.push(result.save);
 				Object.assign(state, result.queue);
 				state.retryAt = state.failures = 0;

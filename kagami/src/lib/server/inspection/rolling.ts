@@ -1,3 +1,4 @@
+import type { InspectionInput } from './modules.ts';
 import type { D1Database, DurableObjectStorage, DurableObjectTransaction } from '@cloudflare/workers-types';
 import { readTargets, writePoints, type InspectionTarget, type PendingPoint } from '../storage/inspection.ts';
 
@@ -13,11 +14,6 @@ type Clock = InspectionTarget & { due: number; through: number };
 
 type Index = { deadlines: number[]; checked: number };
 type Entry = { point: PendingPoint; at: number };
-
-/** 本轮只读输入。设备提醒按 UUID 合并，null 表示需要重建全部时钟。 */
-export type InspectionInput = {
-	storage: DurableObjectStorage; now: number; checked: number; pending: number; dirty: string[] | null;
-};
 
 function snapshot(queue: Entry[]) {
 	return {

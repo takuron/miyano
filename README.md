@@ -1,6 +1,6 @@
 # miyano
 
-miyano 是一套服务器探针与监控面板。探针已实现启动信息缓存、周期采样和分目标签名上报；区间流量统计和往返耗时指标尚未实现。面板后端已实现 WSS 和 HTTPS POST 接收、签名 ACK 和 D1 存储。[数据查询 API](kagami/docs/api/query.md) 已支持列表、详情、权限发现、最近历史、趋势和状态点图。[后台巡查](kagami/docs/backend/inspection.md)会为持续缺报的设备补写历史状态，管理员可查询调度健康度。登录、管理和展示页面尚未实现。
+miyano 是一套服务器探针与监控面板。探针已实现启动信息缓存、周期采样和分目标签名上报；区间流量统计和往返耗时指标尚未实现。面板后端已实现 WSS 和 HTTPS POST 接收、签名 ACK 和 D1 存储。[数据查询 API](kagami/docs/api/query.md) 已支持列表、详情、权限发现、最近历史、趋势和状态点图。[后台巡查](kagami/docs/backend/inspection.md)会为持续缺报的设备补写历史状态，管理员可查询调度健康度。[HTTP 健康探测](kagami/docs/api/http-checks.md)按共享预算错峰请求获准的 HTTPS 服务，提供公开列表、状态散点和统计。登录、管理和展示页面尚未实现。
 
 | 项目 | 角色 | 技术栈 |
 |---|---|---|
@@ -59,7 +59,7 @@ Board 默认只补入接入延迟。地理与自治系统信息、公网地址�
 
 [HTTP API v1](kagami/docs/api/http.md) 已支持单管理员登录、刷新、身份查询和注销。[单机管理 API](kagami/docs/api/device-admin.md) 支持登记机器、读取和修改管理参数、轮换 PSK 及永久删除。认证、管理和查询路径统一使用 `/api/v1/`。例如 `GET /api/v1/devices?all=true` 默认只列公开设备，传有效管理员 Access JWT 可列出全部设备。按[管理员配置说明](kagami/README.md#管理员认证-api)设置三个独立 Secret。升级前将占用 `/api` 或其子路径的探针入口迁出，并同步 Agent。
 
-使用 Node.js 24 或 26 和 pnpm 12。首次安装后启动支持热更新的开发服务器。[初始建表](kagami/migrations/0001_board.sql)包含五张业务表、巡查起点和历史修订号。调度 DO 缓存每台设备的下次检查期限，缺报时尽力补写最近两个已过宽限期的状态点。更早的开发库见[本地重建说明](kagami/docs/backend/database.md#82-分类配置与本地重建)。
+使用 Node.js 24 或 26 和 pnpm 12。首次安装后启动支持热更新的开发服务器。[初始建表](kagami/migrations/0001_board.sql)包含七张业务表、巡查起点和历史修订号。调度 DO 缓存每台设备的下次检查期限，缺报时尽力补写最近两个已过宽限期的状态点。更早的开发库见[本地重建说明](kagami/docs/backend/database.md#82-分类配置与本地重建)。
 
 ```sh
 cd kagami
