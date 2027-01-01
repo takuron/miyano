@@ -13,7 +13,7 @@ let storage, pending;
 async function run(n, dirty = [], checked = 0, database = db) {
 	const now = start + n * minute;
 	const result = await inspectDevices(database, { now, storage, pending, dirty, checked });
-	await result.save(storage);
+	(await result.save(storage))?.();
 	pending = result.queue.pending;
 	if (!pending) return { written: 0, more: false };
 	const batch = await consumePoints(database, storage, now, pending, result.queue.ready);
@@ -267,7 +267,7 @@ test('丢失时钟或队列后按真实历史恢复，只重建未落库的点�
 	await report(0);
 	const discover = async (n, summary, checked = 1, dirty = []) => {
 		const result = await inspectDevices(db, { now: start + n * minute, storage, pending: summary, dirty, checked });
-		await result.save(storage);
+		(await result.save(storage))?.();
 		return result;
 	};
 	assert.equal((await discover(15, 0)).queue.pending, 2);
@@ -296,7 +296,7 @@ test('最后一台设备停用且通知丢失，到期后清空时钟并停止�
 	await setDeviceEnabled(db, id, false);
 	const result = await inspectDevices(db, { now: start + 10 * minute, storage, pending, dirty: [], checked: 0 });
 	assert.equal(result.nextRequiredAt, null);
-	await result.save(storage);
+	(await result.save(storage))?.();
 	assert.deepEqual(storage.get('inspection:index').deadlines, []);
 	assert.equal(storage.get('inspection:page:0'), undefined);
 });
@@ -312,7 +312,7 @@ test('每轮重启仍可使用分页索引，热实例复用已提交页，损�
 	const hot = createDeviceInspection();
 	const scan = async (inspect, n, dirty = []) => {
 		const result = await inspect(tracked, { now: start + n * minute, storage: io, pending: 0, dirty, checked: 0 });
-		await result.save(io);
+		(await result.save(io))?.();
 	};
 	await scan(hot, 0);
 	await scan(hot, 1, [id]);
@@ -345,7 +345,7 @@ test('550 台同一时刻缺报时连续三期全部补齐，未获队列位置�
 			const now = start + (n + i) * minute;
 			if (i < 2) {
 				const result = await inspectDevices(db, { now, storage, pending, dirty: [], checked: 0 });
-				await result.save(storage);
+				(await result.save(storage))?.();
 				assert.equal(result.overflow, i ? 0 : 8);
 				assert.equal(result.nextRequiredAt, i ? start + (n + 30) * minute : now);
 				pending = result.queue.pending;

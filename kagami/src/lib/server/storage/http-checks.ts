@@ -50,26 +50,41 @@ export async function deleteCheck(db: D1Database, old: CheckRow) {
 		.bind(old.id, old.revision).run()).meta.changes === 1;
 }
 
-/** 提交前原子复核配置。相同分钟仅保留首点，迟到写入不得覆盖新圈。 */
-export async function recordCheck(db: D1Database, id: string, revision: number, result: Observation) {
-	const time = Math.floor(result.started / 1000);
+/** 一批结果共用一次 D1 提交，每项仍独立校验目标版本和环形槽。返回实际写入数。 */
+export async function recordChecks(db: D1Database, items: readonly { id: string; revision: number; result: Observation }[]) {
 	const now = Math.floor(Date.now() / 1000);
-	if (time <= now - retention || time > now) return false;
-	const write = await db.prepare(`INSERT INTO http_check_logs(check_id,slot,observed_at,status,http_code)
-		SELECT id,?,?,?,? FROM http_checks WHERE public_id=? AND revision=? AND enabled=1
-		ON CONFLICT(check_id,slot) DO UPDATE SET observed_at=excluded.observed_at,
-		status=excluded.status,http_code=excluded.http_code
-		WHERE excluded.observed_at/60 > http_check_logs.observed_at/60`)
-		.bind(slot(time), time, result.status, result.code, id, revision).run();
-	if (write.meta.changes) return true;
-	// 区分幂等重放与异常的同分钟二次发起。诊断中不包含目标身份或请求信息。
-	const previous = await db.prepare(`SELECT l.observed_at FROM http_check_logs l JOIN http_checks c ON c.id=l.check_id
-		WHERE c.public_id=? AND c.revision=? AND c.enabled=1 AND l.slot=?`)
-		.bind(id, revision, slot(time)).first<number>('observed_at');
-	if (previous !== null && previous !== time && Math.floor(previous / 60) === Math.floor(time / 60)) {
-		console.warn('HTTP 探测同一分钟重复发起，保留首个结果');
+	const valid = items.map(({ id, revision, result }) => ({
+		id, revision, result, time: Math.floor(result.started / 1000)
+	})).filter(({ time }) => time > now - retention && time <= now);
+	if (!valid.length) return 0;
+	const writes = await db.batch(valid.map(({ id, revision, result, time }) =>
+		db.prepare(`INSERT INTO http_check_logs(check_id,slot,observed_at,status,http_code)
+			SELECT id,?,?,?,? FROM http_checks WHERE public_id=? AND revision=? AND enabled=1
+			ON CONFLICT(check_id,slot) DO UPDATE SET observed_at=excluded.observed_at,
+			status=excluded.status,http_code=excluded.http_code
+			WHERE excluded.observed_at/60 > http_check_logs.observed_at/60`)
+			.bind(slot(time), time, result.status, result.code, id, revision)));
+	let written = 0;
+	for (const [i, write] of writes.entries()) {
+		if (write.meta.changes) {
+			written++;
+			continue;
+		}
+		const { id, revision, time } = valid[i];
+		// 区分幂等重放与异常的同分钟二次发起。诊断中不包含目标身份或请求信息。
+		const previous = await db.prepare(`SELECT l.observed_at FROM http_check_logs l JOIN http_checks c ON c.id=l.check_id
+			WHERE c.public_id=? AND c.revision=? AND c.enabled=1 AND l.slot=?`)
+			.bind(id, revision, slot(time)).first<number>('observed_at');
+		if (previous !== null && previous !== time && Math.floor(previous / 60) === Math.floor(time / 60)) {
+			console.warn('HTTP 探测同一分钟重复发起，保留首个结果');
+		}
 	}
-	return false;
+	return written;
+}
+
+/** 单条提交沿用批量写入的版本与分钟槽校验。 */
+export async function recordCheck(db: D1Database, id: string, revision: number, result: Observation) {
+	return await recordChecks(db, [{ id, revision, result }]) > 0;
 }
 
 // 时间窗口为左开右闭。回绕时优先查新圈，主键范围外的槽不会参与排序或统计。

@@ -1,10 +1,10 @@
 import type { D1Database, DurableObjectStorage, DurableObjectTransaction } from '@cloudflare/workers-types';
-import { checkTargets, recordCheck, scheduleTargets } from '../storage/http-checks.ts';
+import { checkTargets, recordChecks, scheduleTargets } from '../storage/http-checks.ts';
 import { allocatePhases, httpPeriod, dueRound, type HttpClock } from './http-phases.ts';
 import { allowedUrls, probeHttp, type Observation } from './http-probe.ts';
 import type { QueueSnapshot } from './plan.ts';
 import { ClockPages } from './clock-pages.ts';
-import type { InspectionInput } from './modules.ts';
+import type { ExecutionContext, InspectionInput } from './modules.ts';
 import { readCategoryFresh } from '../storage/settings.ts';
 
 type Pending = { id: string; host: string; revision: number; at: number };
@@ -79,7 +79,10 @@ async function restore(storage: DurableObjectStorage, now: number) {
 		return async (tx: DurableObjectTransaction) => {
 			for (let i = 0; i < next.length; i++) if (pages[i] !== next[i]) await tx.put(pageKey(i), next[i]);
 			for (let i = next.length; i < pages.length; i++) await tx.delete(pageKey(i));
-			await tx.put(metaKey, { pages: next.length, token, clocks });
+			// 消费只改队列正文时，页数、时钟索引和提交令牌都可沿用。
+			if (meta?.pages !== next.length || meta.token !== token || meta.clocks !== clocks) {
+				await tx.put(metaKey, { pages: next.length, token, clocks });
+			}
 			if (remaining !== journal) {
 				if (remaining.length) await tx.put(journalKey, remaining);
 				else await tx.delete(journalKey);
@@ -91,10 +94,16 @@ async function restore(storage: DurableObjectStorage, now: number) {
 		const hosts = new Set<string>();
 		const batch: Pending[] = [];
 		let next = Infinity;
+		const releasing = new Set<string>();
 		for (const job of [...pending.values()].sort((a, b) => a.at - b.at)) {
 			const until = Math.max(cool.get(job.host) ?? 0, guard.get(job.id) ?? 0);
 			if (until > now) {
-				next = Math.min(next, Math.ceil(until / tick) * tick);
+				const release = Math.ceil(until / tick) * tick;
+				if (release < next) {
+					next = release;
+					releasing.clear();
+				}
+				if (release === next && releasing.size < 3) releasing.add(job.host);
 			} else if (!hosts.has(job.host) && batch.length < 3) {
 				hosts.add(job.host);
 				batch.push(job);
@@ -102,9 +111,10 @@ async function restore(storage: DurableObjectStorage, now: number) {
 		}
 		// 有待写结果时优先重放写入，绝不为同一待办再次发送 GET。
 		const ready = results.length ? results : batch;
-		const count = pending.size + results.filter(job => !pending.has(job.id)).length;
+		const count = pending.size + results.filter(job => pending.get(job.id)?.revision !== job.revision).length;
 		return { batch, queue: { pending: count, ready: ready.length, oldestReadyAt: ready[0]?.at ?? null,
-			nextReadyAt: Number.isSafeInteger(next) ? next : null } };
+			nextReadyAt: Number.isSafeInteger(next) ? next : null,
+			nextReadyCount: releasing.size ? results.length || Math.min(3, new Set([...hosts, ...releasing]).size) : 0 } };
 	}
 	return { pending, cool, guard, journal, remember, index: meta?.clocks, token: meta?.token ?? '', save, select };
 }
@@ -165,14 +175,13 @@ export function httpModules(raw: string) {
 		}
 		const { queue } = state.select(tick);
 		required = Math.min(required, queue.nextReadyAt ?? Infinity);
-		// 令牌随调度事务提交。未提交的实例状态下次与持久令牌不符，自动退回已提交的页。
+		// 上次已提交轮号用于合并漏轮，本轮提交前不能覆盖。
 		const token = crypto.randomUUID();
-		clocks = next;
-		epoch = { round, token };
 		const refresh = full || !!dirty?.length;
 		const signature = policy;
 		return { queue, expired: 0, overflow: 0, nextRequiredAt: Number.isFinite(required) ? required : null,
 			async save(tx: DurableObjectTransaction) {
+				const staged = pages.stage(tx);
 				let cached = index;
 				if (refresh) {
 					const stamps: string[] = [];
@@ -183,21 +192,27 @@ export function httpModules(raw: string) {
 						const i = stamps.length;
 						const unchanged = index && Math.min(clockSize, before.length - offset) === page.length &&
 							page.every((clock, j) => before[offset + j] === clock);
-						stamps.push(unchanged ? index.stamps[i] : await pages.write(tx, i, page));
+						stamps.push(unchanged ? index.stamps[i] : await staged.write(i, page));
 					}
 					const oldSize = Array.isArray(index?.stamps) ? index.stamps.length : 0;
-					for (let i = stamps.length; i < oldSize; i++) await pages.remove(tx, i);
+					for (let i = stamps.length; i < oldSize; i++) await staged.remove(i);
 					cached = { version: 1, tick, checked, policy: signature, count: after.length, stamps };
 				}
 				await state.save(token, state.journal, cached)(tx);
+				return () => {
+					staged.afterCommit();
+					clocks = next;
+					epoch = { round, token };
+				};
 			}
 		};
 	}
 
 	async function consume(db: D1Database, storage: DurableObjectStorage, now: number, _pending: number,
-		count: number, tick: number, leaseUntil: number) {
+		count: number, tick: number, execution: ExecutionContext) {
 		const state = await restore(storage, now);
 		let completed = state.journal;
+		let deferred = 0, leaseDeferred = 0;
 		if (!completed.length) {
 			const jobs = state.select(tick).batch.slice(0, count);
 			// 每批共用同一对阈值。重放已判定结果时不再读取配置或重新计时。
@@ -212,22 +227,31 @@ export function httpModules(raw: string) {
 					continue;
 				}
 				const time = Date.now();
-				if (time + thresholds.timeout_ms + 2000 >= leaseUntil || Math.floor(time / tick) !== Math.floor(now / tick) ||
-					time < (state.cool.get(job.host) ?? 0) || time < (state.guard.get(job.id) ?? 0)) continue;
+				if (time + thresholds.timeout_ms + 2000 >= execution.until) {
+					leaseDeferred++;
+					deferred++;
+					continue;
+				}
+				if (Math.floor(time / tick) !== Math.floor(now / tick) ||
+					time < (state.cool.get(job.host) ?? 0) || time < (state.guard.get(job.id) ?? 0)) {
+					deferred++;
+					continue;
+				}
 				tasks.push(probeHttp(row.url, row.style, thresholds).then(result => ({ ...job, result })));
 			}
 			completed = await Promise.all(tasks);
-			if (Date.now() >= leaseUntil) throw new Error('HTTP 探测租约超时');
-			if (completed.length) await storage.put(journalKey, completed);
+			if (completed.length) await execution.checkpoint(tx => tx.put(journalKey, completed));
 		}
-		let written = 0;
-		for (const item of completed.slice(0, count)) {
+		const replay = completed.slice(0, count);
+		const written = await recordChecks(db, replay);
+		for (const item of replay) {
 			state.remember(item);
-			if (await recordCheck(db, item.id, item.revision, item.result)) written++;
-			state.pending.delete(item.id);
+			// 重放旧版本结果不得确认配置变更后产生的新待办。
+			if (state.pending.get(item.id)?.revision === item.revision) state.pending.delete(item.id);
 		}
-		const remaining = completed.slice(count);
-		return { queue: state.select(tick, remaining).queue, written, expired: 0, save: state.save(state.token, remaining) };
+		const remaining = completed.length ? completed.slice(count) : state.journal;
+		return { queue: state.select(tick, remaining).queue, written, processed: replay.length, deferred, leaseDeferred,
+			expired: 0, save: state.save(state.token, remaining) };
 	}
 
 	return {
@@ -235,9 +259,9 @@ export function httpModules(raw: string) {
 			queueId: 'http.check', header: 'X-Inspection-Http-Check', run }],
 		consumers: [{
 			id: 'http.check', priority: 3, cost: (n: number) => n * 8, consume,
-			// 消费中新产生的主机冷却可能早于下次排期结束，先放行一项供队列复核。
-			release: (q: QueueSnapshot) => ({ ...q, ready: Math.max(1, q.ready),
-				oldestReadyAt: q.oldestReadyAt ?? q.nextReadyAt, nextReadyAt: null })
+			// 消费中新产生的主机冷却可能早于下次排期结束，按该格可用的不同主机数放行。
+			release: (q: QueueSnapshot) => ({ ...q, ready: Math.min(q.pending, Math.max(q.nextReadyCount ?? 1, q.ready)),
+				oldestReadyAt: q.oldestReadyAt ?? q.nextReadyAt, nextReadyAt: null, nextReadyCount: 0 })
 		}]
 	};
 }

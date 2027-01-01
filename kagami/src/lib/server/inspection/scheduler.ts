@@ -1,6 +1,6 @@
 import type { DurableObjectState, DurableObjectTransaction } from '@cloudflare/workers-types';
 import { readSettingFresh } from '../storage/settings.ts';
-import { createModules } from './modules.ts';
+import { createModules, type Commit, type ExecutionContext } from './modules.ts';
 import { advance, allocate, budget, QueueRecovery, reconcile, select, type QueueSnapshot, type Task } from './plan.ts';
 
 const key = 'schedule';
@@ -16,10 +16,10 @@ type Plan = {
 	refreshGeneration: number; lease?: { id: string; until: number };
 };
 type Sample = {
-	at: number; completed: number; failed: number; deferred: number; delay: number; used: number;
+	at: number; completed: number; failed: number; deferred: number; leaseDeferred: number; delay: number; used: number;
 	processed: number; written: number; expired: number; overflow: number;
 };
-type Commit = (tx: DurableObjectTransaction) => Promise<void>;
+const leaseMs = 45000;
 
 function backoff(state: Retry, now: number, tick: number) {
 	state.retryAt = now + tick * 2 ** Math.min(state.failures++, 4);
@@ -43,8 +43,11 @@ function expected(plan: Plan) {
 async function save(tx: DurableObjectTransaction, plan: Plan, now: number) {
 	await tx.put(key, plan);
 	const wake = expected(plan);
-	if (wake === null) await tx.deleteAlarm();
-	else await tx.setAlarm(Math.max(now + 1, wake));
+	const target = wake === null ? null : Math.max(now + 1, wake);
+	// 领取和生产提交共用租约恢复点。仍核对实际 Alarm，以便 Cron 修复缺失的唤醒。
+	if (await tx.getAlarm() === target) return;
+	if (target === null) await tx.deleteAlarm();
+	else await tx.setAlarm(target);
 }
 
 const seconds = (ms: number | null) => ms === null ? null : Math.floor(ms / 1000);
@@ -103,7 +106,9 @@ export class InspectionScheduler {
 					}
 				} else plan.globalRefresh = true;
 				plan.refreshGeneration++;
-				plan.refreshAt = now;
+				// 定向提醒直接预约下一格，重复提醒保留最早期限。全局更新仍需立即读取 T。
+				const next = Math.max(plan.nextRound, (Math.floor(now / plan.tick) + 1) * plan.tick);
+				plan.refreshAt = plan.globalRefresh ? now : Math.min(plan.refreshAt ?? Infinity, next);
 				if (path === '/check') plan.checked = Math.max(plan.checked, window);
 			}
 			await save(tx, plan, now);
@@ -137,7 +142,7 @@ export class InspectionScheduler {
 			if ((refresh || p.version !== version) && snapshot.refreshGeneration === p.refreshGeneration) {
 				if (!p.globalRefresh && p.version === version) {
 					// 目标变更只唤醒对应的固定任务，不查询全局设置。
-					const next = (Math.floor(now / p.tick) + 1) * p.tick;
+					const next = Math.ceil(p.refreshAt! / p.tick) * p.tick;
 					for (const task of p.tasks) {
 						const change = p.dirty[task.id];
 						if (change && change.ids?.length !== 0) task.due = Math.min(task.due ?? Infinity, next);
@@ -184,7 +189,7 @@ export class InspectionScheduler {
 				return;
 			}
 			// 在任何外部操作之前锁定整个时间格，异常恢复不能再次领取本轮预算。
-			p.lease = { id, until: now + 30000 };
+			p.lease = { id, until: now + leaseMs };
 			p.nextRound = (Math.floor(now / p.tick) + 1) * p.tick;
 			p.used = selection.used;
 			p.overloaded = selection.deferred > 0;
@@ -193,11 +198,25 @@ export class InspectionScheduler {
 		});
 	}
 
+	// 消费者只提交可恢复结果，不能访问调度器的租约或改变本轮预算。
+	private execution(lease: NonNullable<Plan['lease']>): ExecutionContext {
+		return {
+			until: lease.until,
+			checkpoint: write => this.state.storage.transaction(async tx => {
+				const current = await tx.get<Plan>(key);
+				if (current?.lease?.id !== lease.id || Date.now() >= lease.until) {
+					throw new Error('消费租约已失效');
+				}
+				await write(tx);
+			})
+		};
+	}
+
 	// 阶段结果与计划一起提交。只合并并发提醒，避免已结束的执行者覆盖新一轮。
 	private async commit(plan: Plan, changes: Commit[], finish: boolean) {
-		return this.state.storage.transaction(async tx => {
+		const callbacks = await this.state.storage.transaction(async tx => {
 			const current = await tx.get<Plan>(key);
-			if (!current?.lease || current.lease.id !== plan.lease?.id) return false;
+			if (!current?.lease || current.lease.id !== plan.lease?.id || Date.now() >= current.lease.until) return;
 			const next = { ...plan };
 			if (current.refreshGeneration !== plan.refreshGeneration) {
 				next.refreshGeneration = current.refreshGeneration;
@@ -209,11 +228,18 @@ export class InspectionScheduler {
 					if (change.generation !== plan.dirty[id]?.generation) next.dirty[id] = change;
 				}
 			}
-			for (const apply of changes) await apply(tx);
+			const publish: (() => void)[] = [];
+			for (const apply of changes) {
+				const afterCommit = await apply(tx);
+				if (afterCommit) publish.push(afterCommit);
+			}
 			if (finish) delete next.lease;
 			await save(tx, next, Date.now());
-			return true;
+			return publish;
 		});
+		if (!callbacks) return false;
+		for (const publish of callbacks) publish();
+		return true;
 	}
 
 	/** 先持久化到期巡查的进度和新待办，再按余额消费。两个阶段独立退避。 */
@@ -223,7 +249,7 @@ export class InspectionScheduler {
 		if (!claim) return;
 		const { plan, selection } = claim;
 		const sample: Sample = {
-			at: now, completed: 0, failed: 0, deferred: selection.deferred, delay: 0, used: plan.used,
+			at: now, completed: 0, failed: 0, leaseDeferred: 0, deferred: selection.deferred, delay: 0, used: plan.used,
 			processed: 0, written: 0, expired: 0, overflow: 0
 		};
 		const produced: Commit[] = [];
@@ -267,19 +293,21 @@ export class InspectionScheduler {
 		if (!await this.commit(plan, produced, done)) return;
 
 		const consumed: Commit[] = [];
+		const execution = this.execution(plan.lease!);
 		for (const { queue, count } of allocation.batches) {
 			const state = plan.queues[queue.id];
 			try {
 				const module = this.modules.consumers.find(m => m.id === queue.id)!;
-				const result = await module.consume(this.env.DB, this.state.storage, now, state.pending, count, plan.tick, plan.lease!.until);
+				const result = await module.consume(this.env.DB, this.state.storage, now, state.pending, count, plan.tick, execution);
 				consumed.push(result.save);
 				Object.assign(state, result.queue);
 				state.retryAt = state.failures = 0;
-				sample.processed += count;
+				sample.processed += result.processed ?? count;
+				sample.leaseDeferred += result.leaseDeferred ?? 0;
 				sample.written += result.written;
 				sample.expired += result.expired;
-				if (state.ready && count === queue.ready) sample.deferred++;
-				sample.completed++;
+				if (result.deferred || (state.ready && count === queue.ready)) sample.deferred++;
+				if (!result.deferred || result.processed) sample.completed++;
 			} catch (error) {
 				// 摘要失配时改由生产者在下一格重建。普通 D1 写入故障仍只退避消费者。
 				const owner = error instanceof QueueRecovery && this.modules.periodic.find(m => m.queueId === queue.id);
@@ -347,6 +375,7 @@ export class InspectionScheduler {
 				since: seconds(recent[0].at), rounds: recent.length,
 				completed: recent.reduce((n, s) => n + s.completed, 0), failed: recent.reduce((n, s) => n + s.failed, 0),
 				deferred: recent.reduce((n, s) => n + s.deferred, 0),
+				lease_deferred: recent.reduce((n, s) => n + s.leaseDeferred, 0),
 				processed: recent.reduce((n, s) => n + s.processed, 0), written: recent.reduce((n, s) => n + s.written, 0),
 				expired: recent.reduce((n, s) => n + s.expired, 0), overflow: recent.reduce((n, s) => n + s.overflow, 0),
 				max_start_delay_ms: Math.max(...recent.map(s => s.delay)),

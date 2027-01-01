@@ -347,7 +347,7 @@ test('四小时复核主动重排并避让最近执行，热轮不读表，冷�
 	let module = setup();
 	async function run(round, checked, dirty = [], source = db) {
 		const result = await module.run(source, { storage, round, checked, dirty, tick, now: round * tick, pending: 0 });
-		await result.save(storage);
+		(await result.save(storage))?.();
 		return result;
 	}
 	assert.equal((await run(base, 0)).nextRequiredAt, (base + 1) * tick);
@@ -382,7 +382,7 @@ test('旧版 last 只迁移未到期的 60 秒保护，重启后按毫秒放行'
 	for (const offset of [0, 1]) {
 		const mod = httpModules(env.HTTP_CHECK_ALLOWED_URLS).periodic[0];
 		const result = await mod.run(db, { storage, now: round * tick + offset, round, tick, checked: 0, dirty: [] });
-		await result.save(storage);
+		(await result.save(storage))?.();
 		assert.equal(result.queue.ready, offset);
 		const entries = JSON.parse(await storage.get('http:page:0'));
 		assert.deepEqual(entries.filter(e => e[0] !== 'pending'), offset ? [] : [['guard', row.id, round * tick + 1]]);
@@ -534,7 +534,7 @@ test('热追加只读变更目标，删除释放相位，换 T 重算，复核�
 	async function run(dirty = [], tick = 60000, source = db) {
 		const now = base * 60000;
 		const result = await module.run(source, { storage, round: Math.floor(now / tick), checked: 0, dirty, tick, now });
-		await result.save(storage);
+		(await result.save(storage))?.();
 		return result;
 	}
 	assert.equal((await run()).nextRequiredAt, (base + 1) * 60000);
@@ -597,7 +597,7 @@ test('HTTP 多页相位在每轮实例丢失后只读 SQLite，缺页、版本�
 		const module = httpModules(raw).periodic[0];
 		const round = base + i;
 		const result = await module.run(tracked, { storage: io, now: round * tick, tick, round, checked, dirty });
-		await result.save(io);
+		(await result.save(io))?.();
 	};
 	await run(0);
 	assert.equal(queries, 2);
@@ -631,9 +631,127 @@ test('HTTP 未提交的重排不得污染已提交的相位，实例恢复仍能
 	const module = httpModules(env.HTTP_CHECK_ALLOWED_URLS).periodic[0];
 	const input = { storage, tick, round, now: round * tick, checked: 1, dirty: [] };
 	const first = await module.run(db, input);
-	await first.save(storage);
+	(await first.save(storage))?.();
 	await db.prepare('UPDATE http_checks SET enabled=0').run();
 	assert.equal((await module.run(db, { ...input, dirty: null })).nextRequiredAt, null);
 	const again = await module.run({ prepare() { throw Error('不应回源'); } }, input);
 	assert.equal(again.nextRequiredAt, first.nextRequiredAt);
+});
+
+test('到期轮事务回滚后仍按上次已提交的热轮合并漏轮', async () => {
+	const tick = 60000, base = Math.floor(Date.now() / 300000) * 5;
+	await phaseTarget(5);
+	const storage = memory(), module = httpModules(env.HTTP_CHECK_ALLOWED_URLS).periodic[0];
+	const run = round => module.run(db, { storage, tick, now: round * tick, round, dirty: [], checked: 1 });
+	const first = await run(base);
+	(await first.save(storage))();
+	assert.equal(first.nextRequiredAt, (base + 1) * tick);
+	const lost = await run(base + 1);
+	assert.equal(lost.queue.pending, 1);
+	// 写入隔离副本后抛弃该事务的回调。
+	await lost.save(memory());
+	assert.equal((await run(base + 2)).queue.pending, 1);
+});
+
+test('重放旧配置结果不确认新版本待办，下一轮可正常请求', async t => {
+	const tick = 60000, now = Math.floor(Date.now() / tick) * tick;
+	const row = await call(root, initial);
+	await db.prepare('UPDATE http_checks SET revision=2').run();
+	const storage = memory(), http = httpModules(env.HTTP_CHECK_ALLOWED_URLS);
+	const job = { id: row.id, host: new URL(initial.url).hostname, revision: 1, at: now - 2 * tick };
+	await storage.put('http:meta', { pages: 1, token: 'old' });
+	await storage.put('http:page:0', JSON.stringify([['pending', job]]));
+	await storage.put('http:results', [{ ...job, result: { started: job.at, status: 8, code: 200, until: 0 } }]);
+	const scan = await http.periodic[0].run(db, { storage, now, tick, round: now / tick, checked: 1, dirty: [row.id] });
+	(await scan.save(storage))();
+	assert.equal(scan.queue.pending, 2);
+	assert.equal(scan.queue.ready, 1);
+	const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ status: 0 }));
+	t.mock.timers.enable({ apis: ['Date'], now });
+	const consume = (time, n) => http.consumers[0].consume(db, storage, time, n, 1, tick,
+		{ until: time + 45000, checkpoint: fn => fn(storage) });
+	const replay = await consume(now, 2);
+	await replay.save(storage);
+	assert.equal(replay.written, 0);
+	assert.equal(replay.queue.pending, 1);
+	assert.equal(replay.queue.ready, 1);
+	assert.equal(fetch.mock.callCount(), 0);
+	assert.equal(await storage.get('http:results'), undefined);
+	t.mock.timers.setTime(now + tick);
+	assert.equal((await consume(now + tick, 1)).written, 1);
+	assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('三个主机同格解除冷却时按主机数放行，重复主机和较晚解冻的任务不占额度', async () => {
+	const storage = memory(), tick = 60000, now = Math.floor(Date.now() / tick) * tick;
+	const http = httpModules(env.HTTP_CHECK_ALLOWED_URLS);
+	for (const url of [urls[0], ...urls]) await call(root, { ...initial, url });
+	await storage.put('http:meta', { pages: 1, token: 'old' });
+	for (const count of [2, 3]) {
+		await storage.put('http:page:0', JSON.stringify(urls.map((url, i) =>
+			['cool', new URL(url).hostname, now + (i < count ? 1000 + i : tick * 2)])));
+		const result = await http.periodic[0].run(db, { storage, now, tick, round: now / tick, checked: 0, dirty: [] });
+		assert.equal(result.queue.ready, 0);
+		assert.equal(result.queue.nextReadyAt, now + tick);
+		assert.equal(http.consumers[0].release(result.queue, now + tick).ready, count);
+	}
+});
+
+test('请求期间租约被替换，旧执行者不能写入 journal 或 D1', async t => {
+	const tick = 60000, start = Math.ceil(Date.now() / tick) * tick;
+	t.mock.timers.enable({ apis: ['Date'], now: start });
+	await call(root, initial);
+	const storage = memory(), scheduler = new InspectionScheduler({ storage }, env);
+	const fetch = t.mock.method(globalThis, 'fetch', async () => {
+		const plan = await storage.get('schedule');
+		plan.lease.id = 'replacement';
+		await storage.put('schedule', plan);
+		return Response.json({ status: 0 });
+	});
+	await scheduler.fetch(new Request('https://scheduler/check', { method: 'POST', body: String(start) }));
+	await scheduler.alarm();
+	t.mock.timers.setTime(start + tick);
+	await scheduler.alarm();
+	assert.equal(fetch.mock.callCount(), 1);
+	assert.equal((await storage.get('schedule')).lease.id, 'replacement');
+	assert.equal(await storage.get('http:results'), undefined);
+	assert.equal(await db.prepare('SELECT COUNT(*) n FROM http_check_logs').first('n'), 0);
+});
+
+test('租约余量不足整批顺延，下一格用一次 D1 批量写入三个结果', async t => {
+	const tick = 60000, start = Math.ceil(Date.now() / tick) * tick;
+	t.mock.timers.enable({ apis: ['Date'], now: start });
+	for (const url of urls.slice(0, 3)) await call(root, { ...initial, url });
+	await saveSetting(env, 'http_check', 'timeout_ms', 25000, 0);
+	const storage = memory(), batches = [];
+	let delay = 18000;
+	const slow = {
+		prepare(sql) {
+			if (sql.includes('FROM board_settings WHERE category=?') && sql.includes('SELECT key, value, revision')) {
+				t.mock.timers.tick(delay);
+			}
+			return db.prepare(sql);
+		},
+		batch(statements) { batches.push(statements.length); return db.batch(statements); }
+	};
+	const scheduler = new InspectionScheduler({ storage }, { ...env, DB: slow });
+	const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ status: 0 }));
+	await scheduler.fetch(new Request('https://scheduler/check', { method: 'POST', body: String(start) }));
+	await scheduler.alarm();
+	t.mock.timers.setTime(start + tick);
+	await scheduler.alarm();
+	const { recent, queues } = await (await scheduler.fetch(new Request('https://scheduler/health'))).json();
+	assert.equal(fetch.mock.callCount(), 0);
+	assert.equal(queues.ready, 3);
+	assert.equal(recent.processed, 0);
+	assert.equal(recent.completed, 2);
+	assert.equal(recent.lease_deferred, 3);
+	assert.equal(recent.deferred, 1);
+	assert.equal(storage.alarm, start + 2 * tick);
+	delay = 3000;
+	t.mock.timers.setTime(start + 2 * tick);
+	await scheduler.alarm();
+	assert.deepEqual(batches, [3]);
+	assert.equal(fetch.mock.callCount(), 3);
+	assert.equal(await db.prepare('SELECT COUNT(*) n FROM http_check_logs').first('n'), 3);
 });

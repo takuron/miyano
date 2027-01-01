@@ -9,8 +9,17 @@ export type InspectionInput = {
 	checked: number; pending: number; dirty: string[] | null;
 };
 
+/** 租约内保存可重放的消费进度，写入函数仅执行 DO 事务操作。 */
+export type ExecutionContext = {
+	until: number;
+	checkpoint: (write: (tx: DurableObjectTransaction) => Promise<void>) => Promise<void>;
+};
+
+/** 事务保存函数可返回一个仅在提交后同步执行的内存更新。 */
+export type Commit = (tx: DurableObjectTransaction) => Promise<void | (() => void)>;
+
 type Result = {
-	queue: QueueSnapshot; expired: number; save: (tx: DurableObjectTransaction) => Promise<void>;
+	queue: QueueSnapshot; expired: number; save: Commit;
 };
 type PeriodicModule = {
 	declaration: Declaration; queueId: string; header?: string;
@@ -20,8 +29,8 @@ type PeriodicModule = {
 };
 type QueueModule = Consumer & {
 	release?: (snapshot: QueueSnapshot, now: number) => QueueSnapshot;
-	consume: (db: D1Database, storage: DurableObjectStorage, now: number, pending: number, count: number, tick: number, leaseUntil: number) =>
-		Promise<Result & { written: number }>;
+	consume: (db: D1Database, storage: DurableObjectStorage, now: number, pending: number, count: number, tick: number, execution: ExecutionContext) =>
+		Promise<Result & { written: number; processed?: number; deferred?: number; leaseDeferred?: number }>;
 };
 
 const backfill = 'device.backfill';

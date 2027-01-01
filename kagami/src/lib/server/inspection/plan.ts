@@ -10,6 +10,8 @@ export type Task = Declaration & { due: number | null; retryAt: number; failures
 /** 只暴露队列摘要。时间为 UTC 毫秒，未放行的待办不参与本轮分配。 */
 export type QueueSnapshot = {
 	pending: number; ready: number; oldestReadyAt: number | null; nextReadyAt: number | null;
+	/** 到达放行时刻时可参与分配的项数，兼容未提供此字段的旧摘要。 */
+	nextReadyCount?: number;
 };
 
 /** 同一快照下成本单调不减，可选的反向换算须返回预算内最大可消费量。 */

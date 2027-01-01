@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { reconcile, select, advance, allocate, capacity } from '../src/lib/server/inspection/plan.ts';
 import { InspectionScheduler } from '../src/lib/server/inspection/scheduler.ts';
 import { consumers } from '../src/lib/server/inspection/modules.ts';
+import { ClockPages } from '../src/lib/server/inspection/clock-pages.ts';
 
 const tick = 60000;
 const make = (id, cost = 8) => ({ id, cost, interval: 5, version: 1 });
@@ -219,7 +220,6 @@ test('空设备停止唤醒，增量提醒恢复巡查，正常设备跳过空�
 	const uuid = crypto.randomUUID();
 	targets.push({ uuid, r: 11 * tick, start: 0, p: 5 * tick, x: 3 });
 	await h.check('refresh', String(Date.now()), { 'X-Inspection-Device': uuid });
-	await h.run();
 	assert.equal(await h.storage.getAlarm(), 12 * tick);
 	t.mock.timers.setTime(12 * tick);
 	await h.run();
@@ -315,11 +315,13 @@ test('配置提醒在消费期间到达，提交结果仍保留新提醒并提�
 	await h.check();
 	await h.run();
 	t.mock.timers.setTime(11 * tick);
+	const alarms = t.mock.method(h.storage, 'setAlarm');
 	h.onWrite(() => h.check('refresh', String(Date.now()), { 'X-Inspection-Device': uuid }));
 	await h.run();
 	assert.deepEqual((await h.storage.get()).dirty['device.inspection'].ids, [uuid]);
 	assert.equal((await h.health()).reconciling, true);
-	await h.run();
+	// 生产提交与并发提醒均复用恢复点，消费结束后直接睡到下一格。
+	assert.deepEqual(alarms.mock.calls.map(c => c.arguments[0]), [11 * tick + 45000, 12 * tick]);
 	assert.equal(await h.storage.getAlarm(), 12 * tick);
 	t.mock.timers.setTime(12 * tick);
 	await h.run();
@@ -384,4 +386,50 @@ test('补点续批发现队列丢失时，下一轮唤醒生产者修复而不�
 	await h.run();
 	assert.equal(h.calls(), 2);
 	assert.equal((await h.health()).queues.retrying, 0);
+});
+
+test('写入和删除时钟页的事务回滚都不会驱逐已提交的内存页', async () => {
+	const pages = new ClockPages('test:', 4, Number.isInteger);
+	const tx = { async put() {}, async delete() {} };
+	const noRead = { async get() { throw Error('不应回源 SQLite'); } };
+	const first = pages.stage(tx);
+	const stamp = await first.write(0, [1]);
+	first.afterCommit();
+	const update = pages.stage(tx);
+	await update.write(0, [2]);
+	assert.deepEqual(await pages.read(noRead, 0, stamp), [1]);
+	const remove = pages.stage(tx);
+	await remove.remove(0);
+	assert.deepEqual(await pages.read(noRead, 0, stamp), [1]);
+	remove.afterCommit();
+	assert.equal(await pages.read({ async get() {} }, 0, stamp), undefined);
+});
+
+test('生产中同模块收到第二个 UUID，两阶段提交后仍在下一格处理', async t => {
+	t.mock.timers.enable({ apis: ['Date'], now: 10 * tick });
+	const a = crypto.randomUUID(), b = crypto.randomUUID();
+	const h = harness([{ uuid: a, r: tick, p: 5 * tick, start: 0, x: 3 }]);
+	const refresh = uuid => h.check('refresh', String(Date.now()), { 'X-Inspection-Device': uuid });
+	await h.check();
+	await h.run();
+	await refresh(a);
+	const get = h.storage.get;
+	let notified = false;
+	h.storage.get = async key => {
+		if (!notified && key === 'inspection:index') {
+			notified = true;
+			await refresh(b);
+		}
+		return get(key);
+	};
+	t.mock.timers.setTime(11 * tick);
+	await h.run();
+	assert.deepEqual(h.batches, [1]);
+	assert.deepEqual((await h.storage.get()).dirty['device.inspection'].ids, [a, b]);
+	assert.equal(await h.storage.getAlarm(), 12 * tick);
+	t.mock.timers.setTime(12 * tick);
+	await h.run();
+	assert.deepEqual((await h.storage.get()).dirty['device.inspection'].ids, []);
+	assert.equal(h.calls(), 2);
+	assert.equal(await h.storage.getAlarm(), 16 * tick);
 });

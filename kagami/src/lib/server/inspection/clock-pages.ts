@@ -30,17 +30,26 @@ export class ClockPages<T> {
 		return page.rows;
 	}
 
-	/** 写入变更页，调用方将返回的新版本与索引、待办放在同一事务中。 */
-	async write(tx: DurableObjectTransaction, i: number, rows: T[]) {
-		const page = { stamp: crypto.randomUUID(), count: rows.length, rows };
-		await tx.put(this.prefix + i, page);
-		this.memory.set(i, page);
-		return page.stamp;
-	}
-
-	/** 删除已释放的时钟页。 */
-	async remove(tx: DurableObjectTransaction, i: number) {
-		await tx.delete(this.prefix + i);
-		this.memory.delete(i);
+	/** 每次事务尝试独立暂存变更，只有成功提交的那次才发布到实例内存。 */
+	stage(tx: DurableObjectTransaction) {
+		const changes = new Map<number, Page<T> | null>();
+		return {
+			write: async (i: number, rows: T[]) => {
+				const page = { stamp: crypto.randomUUID(), count: rows.length, rows };
+				await tx.put(this.prefix + i, page);
+				changes.set(i, page);
+				return page.stamp;
+			},
+			remove: async (i: number) => {
+				await tx.delete(this.prefix + i);
+				changes.set(i, null);
+			},
+			afterCommit: () => {
+				for (const [i, page] of changes) {
+					if (page) this.memory.set(i, page);
+					else this.memory.delete(i);
+				}
+			}
+		};
 	}
 }

@@ -194,25 +194,27 @@ export async function inspectDevices(db: D1Database, input: InspectionInput, cac
 		nextRequiredAt: active.length ? Math.min(...active) : null,
 		queue: snapshot(queue), expired: discarded, overflow,
 		async save(tx: DurableObjectTransaction) {
+			const staged = cache.stage(tx);
 			const versions = stamps.slice(0, deadlines.length);
 			for (const [i, page] of changes) {
 				if (i >= deadlines.length) continue;
 				if (!page.length) {
-					await cache.remove(tx, i);
+					await staged.remove(i);
 					versions[i] = '';
 				} else {
 					const old = pages.get(i);
 					if (!full && old?.length === page.length && page.every((c, j) => c === old[j])) continue;
-					versions[i] = await cache.write(tx, i, page);
+					versions[i] = await staged.write(i, page);
 				}
 			}
-			for (let i = deadlines.length; i < oldSize; i++) await cache.remove(tx, i);
+			for (let i = deadlines.length; i < oldSize; i++) await staged.remove(i);
 			if (full || changes.size || deadlines.length !== oldSize || cursor !== index?.cursor) {
 				await tx.put(indexKey, { version: 2, deadlines, stamps: versions, checked, cursor });
 			}
 			const unchanged = Array.isArray(stored) && stored.length === queue.length &&
 				stored.every((entry, i) => entry === queue[i]);
 			if (!unchanged && (stored !== undefined || queue.length)) await saveQueue(tx, queue);
+			return staged.afterCommit;
 		}
 	};
 }
