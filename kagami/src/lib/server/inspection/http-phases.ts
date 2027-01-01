@@ -1,90 +1,135 @@
-/** 可重建的目标时钟。相位、理想间隔均以毫秒表示，through 是最后已发现的期号。 */
+/** 仅在 DO 实例内保留的绝对轮次相位。period 和 phase 均以轮为单位。 */
 export type HttpClock = {
-	id: string; host: string; revision: number; activated: number; period: number; origin: number; through: number;
+	id: string; host: string; revision: number; activated: number; period: number; phase: number;
 };
 
-type Load = { count: number; hosts: Set<string> };
-type Group = { cursor: number; phases: Map<number, Load> };
-
-// 当前轮右端点不属于本轮。跳过任意多轮只需推导最后一个期号。
-function latest(origin: number, period: number, right: number) {
-	return Math.max(-1, Math.floor((right - 1 - origin) / period));
+/** 将期望间隔（秒）舍入为最接近的整数轮，半轮向上，至少一轮。tick 为毫秒。 */
+export function httpPeriod(seconds: number, tick: number) {
+	return Math.max(1, Math.round(seconds * 1000 / tick));
 }
 
-/** 将截至本轮尚未处理的多期合成一次，返回下次有工作轮的起点。 */
-export function dueRound(clock: HttpClock, round: number, tick: number) {
-	const k = latest(clock.origin, clock.period, (round + 1) * tick);
-	const due = k > clock.through;
-	clock.through = Math.max(clock.through, k);
-	const next = clock.origin + (clock.through + 1) * clock.period;
+/** 合并上次巡查后至当前轮的所有命中。重建时省略 previous，仅检查本轮。next 为 UTC 毫秒。 */
+export function dueRound({ period, phase }: HttpClock, round: number, tick: number, previous = round - 1) {
+	const latest = round - ((round % period - phase + period) % period);
+	const next = (latest + period) * tick;
 	if (!Number.isSafeInteger(next)) throw new RangeError('HTTP 排期期限溢出');
-	return { due, next: Math.floor(next / tick) * tick };
+	return { due: latest > previous, next };
 }
 
-/** 按已占用相位分配首轮，仅在目标变化或重建时使用。 */
+type Load = { count: number; hosts: Map<string, number> };
+type Group = {
+	loads: Map<number, Load>; buckets: Map<number, Set<number>>; minimum: number; free: number;
+};
+
+// 用稳定的 UUID 散列分散长周期任务。重启和四小时检查都不引入随机数或新的时间原点。
+function seed(id: string) {
+	let hash = 2166136261;
+	for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);
+	return hash >>> 0;
+}
+
+/** 仅在分配一批目标时建立稀疏负载表。移除旧目标后用未变更的时钟初始化。 */
 export class HttpPhases {
 	private groups = new Map<number, Group>();
-	private clocks: HttpClock[] = [];
-	private tick: number;
 
-	constructor(tick: number, clocks: Iterable<HttpClock>) {
-		this.tick = tick;
+	constructor(clocks: Iterable<HttpClock>) {
 		for (const clock of clocks) this.add(clock);
 	}
 
-	private group(m: number) {
-		let group = this.groups.get(m);
-		if (!group) this.groups.set(m, group = { cursor: 0, phases: new Map() });
+	private group(period: number) {
+		let group = this.groups.get(period);
+		if (!group) {
+			group = { loads: new Map(), buckets: new Map(), minimum: 0, free: 0 };
+			this.groups.set(period, group);
+		}
 		return group;
 	}
 
-	/** 纳入已有时钟，内存占用与目标数成正比。 */
-	add(clock: HttpClock) {
-		this.clocks.push(clock);
-		const m = clock.period / this.tick;
-		if (!Number.isInteger(m)) return;
-		const group = this.group(m);
-		const phase = (clock.origin / this.tick) % m;
-		const load = group.phases.get(phase) ?? { count: 0, hosts: new Set<string>() };
+	private add({ period, phase, host }: HttpClock) {
+		const group = this.group(period);
+		const load = group.loads.get(phase) ?? { count: 0, hosts: new Map<string, number>() };
+		group.buckets.get(load.count)?.delete(phase);
 		load.count++;
-		load.hosts.add(clock.host);
-		group.phases.set(phase, load);
+		load.hosts.set(host, (load.hosts.get(host) ?? 0) + 1);
+		group.loads.set(phase, load);
+		const bucket = group.buckets.get(load.count) ?? new Set<number>();
+		bucket.add(phase);
+		group.buckets.set(load.count, bucket);
+		// 游标只向前越过已占用的位置。所有相位都有任务后，从最低负载桶取候选。
+		while (group.loads.has(group.free)) group.free++;
+		if (group.free === period) {
+			while (!group.buckets.get(group.minimum)?.size) group.minimum++;
+		}
 	}
 
-	/** 锚定首次启用轮。已有发起记录时从上次实际时间加 Q 恢复。 */
-	choose(host: string, activated: number, period: number, last?: number) {
-		const tick = this.tick;
-		if (last !== undefined && last >= activated) return Math.floor((last + period) / tick) * tick;
-		const start = Math.floor(activated / tick) + 1;
-		const m = period / tick;
-		let best = 0, score = Infinity;
-		if (Number.isInteger(m)) {
-			const group = this.group(m);
-			for (let i = 0; i < m; i++) {
-				const offset = (group.cursor + i) % m;
-				const load = group.phases.get((start + offset) % m);
-				const cost = load ? 2 * load.count + Number(load.hosts.has(host)) : 0;
-				if (cost < score) { best = offset; score = cost; }
-				if (!cost) break;
+	/** 选择并登记相位。anchor 为稳定的参考轮，avoid 为近期执行时应避开的本轮相位。 */
+	assign(clock: HttpClock, anchor: number, avoid?: number) {
+		const { period, host } = clock;
+		const group = this.group(period);
+		const candidates = new Set<number>();
+		const start = seed(clock.id) % period;
+		if (group.free < period) {
+			for (let i = 0; i < Math.min(period, 8); i++) {
+				const phase = (start + i) % period;
+				if (!group.loads.has(phase) && phase !== avoid) candidates.add(phase);
 			}
-			group.cursor = (best + 1) % m;
+			if (!candidates.size && group.free !== avoid) candidates.add(group.free);
 		} else {
-			// 非整倍数按本轮和邻轮估算，最多比较八个候选，不展开远期任务。
-			const size = Math.ceil(m), samples = Math.min(8, size);
-			for (let i = 0; i < samples; i++) {
-				const offset = Math.floor(i * size / samples);
-				let cost = 0;
-				for (const clock of this.clocks) {
-					for (let j = -1; j <= 1; j++) {
-						const left = (start + offset + j) * tick;
-						if (latest(clock.origin, clock.period, left + tick) > latest(clock.origin, clock.period, left)) {
-							cost += j ? 1 : host === clock.host ? 16 : 4;
-						}
-					}
-				}
-				if (cost < score) { best = offset; score = cost; }
+			for (const phase of group.buckets.get(group.minimum)!) {
+				if (phase !== avoid) candidates.add(phase);
+				if (candidates.size === 8) break;
 			}
 		}
-		return (start + best) * tick;
+		// 最低负载的唯一位置被避让时，允许局部次优。单相位仍由发起间隔保护。
+		if (!candidates.size) {
+			for (let i = 0; i < Math.min(period, 9) && candidates.size < 8; i++) {
+				const phase = (start + i) % period;
+				if (phase !== avoid || period === 1) candidates.add(phase);
+			}
+		}
+
+		let bestCount = Infinity, bestHost = Infinity, bestCross = Infinity;
+		for (const phase of candidates) {
+			const load = group.loads.get(phase);
+			const count = load?.count ?? 0, same = load?.hosts.get(host) ?? 0;
+			if (count > bestCount || (count === bestCount && same > bestHost)) continue;
+			// 比较参考轮之后的首个命中，最多抽取八个其他周期组，避免随组数平方增长。
+			const hit = anchor + (phase - anchor % period + period) % period;
+			let cross = 0, sampled = 0;
+			for (const [other, occupied] of this.groups) {
+				if (other === period) continue;
+				const at = occupied.loads.get(hit % other);
+				if (at) cross += at.count + (at.hosts.get(host) ?? 0);
+				if (++sampled === 8) break;
+			}
+			if (count === bestCount && same === bestHost && cross >= bestCross) continue;
+			clock.phase = phase;
+			bestCount = count;
+			bestHost = same;
+			bestCross = cross;
+			if (!count && !cross) break;
+		}
+		this.add(clock);
+	}
+}
+
+/** 对新增时钟进行稳定排期，再单独挪动近期执行且会立即命中的目标，避免其他目标随重启漂移。 */
+export function allocatePhases(clocks: Map<string, HttpClock>, added: HttpClock[], recent: Set<string>,
+	round: number, tick: number) {
+	if (!added.length) return;
+	const phases = new HttpPhases(clocks.values());
+	const conflicts: HttpClock[] = [];
+	for (const clock of added) {
+		phases.assign(clock, Math.floor(clock.activated / tick) + 1);
+		if (clock.period > 1 && recent.has(clock.id) && clock.phase === round % clock.period) {
+			conflicts.push(clock);
+		} else clocks.set(clock.id, clock);
+	}
+	if (conflicts.length) {
+		const adjusted = new HttpPhases(clocks.values());
+		for (const clock of conflicts) {
+			adjusted.assign(clock, round, round % clock.period);
+			clocks.set(clock.id, clock);
+		}
 	}
 }

@@ -4,7 +4,8 @@ import { pbkdf2Sync, randomBytes, randomUUID } from 'node:crypto';
 import { getPlatformProxy } from 'wrangler';
 import { migrate } from './migrate.mjs';
 import { apiRequest, apiClient } from '../src/lib/server/api/router.ts';
-import { recordCheck, retention } from '../src/lib/server/storage/http-checks.ts';
+import { recordCheck, retention, scheduleTargets } from '../src/lib/server/storage/http-checks.ts';
+import { httpModules } from '../src/lib/server/inspection/http-checks.ts';
 import { InspectionScheduler } from '../src/lib/server/inspection/scheduler.ts';
 import { saveSetting } from '../src/lib/server/storage/settings.ts';
 
@@ -225,10 +226,18 @@ test('跨圈两端均可读，迟到的旧圈不能覆盖新点，左边界过�
 	assert.deepEqual((await call(path)).item.points, [{ observed_at: end, status: 8 }]);
 });
 
+// 固定 UUID 的候选相位。后缀 5、1、2 分别命中五轮分组的相位 1、2、3。
+async function phaseTarget(n) {
+	const row = await call(root, { ...initial, interval_s: 300 });
+	const id = '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
+	await db.prepare('UPDATE http_checks SET public_id=? WHERE public_id=?').bind(id, row.id).run();
+	return { ...row, id };
+}
+
 test('D1 结果未知时重启仅重放写入，原时间不变，撤销地址许可后停止出站', async t => {
-	const tick = 60000, start = Math.ceil(Date.now() / tick) * tick;
+	const tick = 60000, start = Math.ceil(Date.now() / (5 * tick)) * 5 * tick;
 	t.mock.timers.enable({ apis: ['Date'], now: start });
-	await call(root, { ...initial, interval_s: 300 });
+	await phaseTarget(5);
 	const storage = memory();
 	const broken = {
 		prepare(sql) {
@@ -253,11 +262,12 @@ test('D1 结果未知时重启仅重放写入，原时间不变，撤销地址�
 	assert.equal(fetch.mock.callCount(), 1);
 });
 test('长周期同主机冷却到期先于下一期，可以单独唤醒消费，停用使在途结果失效', async t => {
-	const tick = 60000, start = Math.ceil(Date.now() / tick) * tick;
+	const tick = 60000, start = Math.ceil(Date.now() / (5 * tick)) * 5 * tick;
 	t.mock.timers.enable({ apis: ['Date'], now: start });
 	const storage = memory();
 	const scheduler = new InspectionScheduler({ storage }, env);
-	for (let i = 0; i < 2; i++) await call(root, { ...initial, interval_s: 300 });
+	await phaseTarget(1);
+	await phaseTarget(2);
 	let calls = 0;
 	t.mock.method(globalThis, 'fetch', async () => {
 		if (++calls === 1) return new Response(null, { status: 429, headers: { 'Retry-After': '120' } });
@@ -266,7 +276,10 @@ test('长周期同主机冷却到期先于下一期，可以单独唤醒消费�
 	});
 	await scheduler.fetch(new Request('https://scheduler/check', { method: 'POST', body: String(Date.now()) }));
 	await scheduler.alarm();
-	// 第三轮才唤醒，两项均到期。下一理想轮为第六轮，冷却在第五轮结束。
+	// 第一轮建表，相位 2 和 3 的任务在第三轮合并发现。冷却早于下一次相位 2。
+	t.mock.timers.setTime(start + tick);
+	await scheduler.alarm();
+	assert.equal(calls, 0);
 	t.mock.timers.setTime(start + 3 * tick);
 	await scheduler.alarm();
 	assert.equal(calls, 1);
@@ -276,7 +289,7 @@ test('长周期同主机冷却到期先于下一期，可以单独唤醒消费�
 	assert.equal(calls, 2);
 	assert.equal(await db.prepare('SELECT count(*) n FROM http_check_logs').first('n'), 1);
 	assert.equal(await db.prepare('SELECT http_code FROM http_check_logs').first('http_code'), 429);
-	assert.equal(storage.alarm, start + 6 * tick);
+	assert.equal(storage.alarm, start + 7 * tick);
 });
 test('下一批按最新全局阈值判定，旧日志不重算，旧版清理任务和队列不再唤醒', async t => {
 	const tick = 60000, start = Math.ceil(Date.now() / tick) * tick;
@@ -307,4 +320,252 @@ test('下一批按最新全局阈值判定，旧日志不重算，旧版清理�
 	}
 	const logs = await db.prepare('SELECT observed_at,status FROM http_check_logs ORDER BY observed_at').all();
 	assert.deepEqual(logs.results, [8, 4, 0].map((status, i) => ({ status, observed_at: start / 1000 + 60 * (i + 1) })));
+});
+
+test('排期按最近 2T 读取跨圈标记，包含边界，排除旧圈、未来和超窗样本', async () => {
+	const now = 700 * 43201 * 60 + 17;
+	const targets = [];
+	for (const [age, status] of [[0, 8], [60, 4], [120, 0], [121, 8], [43201 * 60, 8], [-1, 8]]) {
+		const target = await call(root, { ...initial, interval_s: 86400 });
+		targets.push(target.id);
+		const at = now - age;
+		await db.prepare('INSERT INTO http_check_logs SELECT id,?,?,?,NULL FROM http_checks WHERE public_id=?')
+			.bind(Math.floor(at / 60) % 43201, at, status, target.id).run();
+	}
+	const recent = async (tick, ids) => (await scheduleTargets(db, now * 1000, tick, ids)).map(t => t.recent);
+	assert.deepEqual(await recent(60000), [1, 1, 1, 0, 0, 0]);
+	assert.deepEqual(await recent(30000), [1, 1, 0, 0, 0, 0]);
+	assert.deepEqual(await recent(90000, [targets[3], targets[4]]), [1, 0]);
+	assert.deepEqual(await recent(60000, []), []);
+});
+
+test('四小时复核主动重排并避让最近执行，热轮不读表，冷启动不补旧任务', async () => {
+	const tick = 60000, base = Math.floor(Date.now() / 300000) * 5;
+	const row = await phaseTarget(5);
+	const storage = memory();
+	const setup = () => httpModules(env.HTTP_CHECK_ALLOWED_URLS).periodic[0];
+	let module = setup();
+	async function run(round, checked, dirty = [], source = db) {
+		const result = await module.run(source, { storage, round, checked, dirty, tick, now: round * tick, pending: 0 });
+		await result.save(storage);
+		return result;
+	}
+	assert.equal((await run(base, 0)).nextRequiredAt, (base + 1) * tick);
+	const noRead = { prepare() { throw Error('不应读表'); } };
+	assert.equal((await run(base, 0, [], noRead)).queue.pending, 0);
+	// 模拟刚执行过，碰到原相位的完整重排应避让本轮。
+	const at = (base + 240) * 60;
+	await db.prepare('INSERT INTO http_check_logs SELECT id,?,?,4,503 FROM http_checks WHERE public_id=?')
+		.bind(Math.floor(at / 60) % 43201, at, row.id).run();
+	const rebalance = await run(base + 241, 1);
+	assert.equal(rebalance.queue.pending, 0);
+	assert.ok(rebalance.nextRequiredAt > (base + 241) * tick);
+	module = setup();
+	assert.equal((await run(base + 300, 1)).queue.pending, 0);
+	assert.equal((await run(base + 301, 1)).queue.pending, 1);
+	assert.equal((await run(base + 310, 1, [], noRead)).queue.pending, 1);
+	module = setup();
+	assert.equal((await run(base + 315, 1)).queue.oldestReadyAt, (base + 301) * tick);
+});
+
+test('旧版 last 只迁移未到期的 60 秒保护，重启后按毫秒放行', async () => {
+	const tick = 60000, round = Math.floor(Date.now() / tick);
+	const row = await call(root, initial);
+	const storage = memory();
+	await storage.put('http:meta', { pages: 1, token: 'old' });
+	await storage.put('http:page:0', JSON.stringify([['last', row.id, round * tick - 59999],
+		['last', randomUUID(), round * tick - 60000]]));
+	for (const offset of [0, 1]) {
+		const mod = httpModules(env.HTTP_CHECK_ALLOWED_URLS).periodic[0];
+		const result = await mod.run(db, { storage, now: round * tick + offset, round, tick, checked: 0, dirty: [] });
+		await result.save(storage);
+		assert.equal(result.queue.ready, offset);
+		const entries = JSON.parse(await storage.get('http:page:0'));
+		assert.deepEqual(entries.filter(e => e[0] !== 'pending'), offset ? [] : [['guard', row.id, round * tick + 1]]);
+	}
+});
+
+// 临时 D1 保持真实读写，单独模拟跨请求的 Cache API，并统计实际准备的日志查询。
+function cachedBackend(t) {
+	const saved = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+	const entries = new Map();
+	const metrics = { entries, logs: 0, matches: 0, broken: false };
+	t.after(() => {
+		if (saved) Object.defineProperty(globalThis, 'caches', saved);
+		else delete globalThis.caches;
+	});
+	globalThis.caches = { async open() {
+		if (metrics.broken) throw Error('cache unavailable');
+		return {
+			async match(key) {
+				metrics.matches++;
+				return entries.get(key)?.clone();
+			},
+			async put(key, response) { entries.set(key, response); }
+		};
+	} };
+	env.DB = {
+		batch(statements) { return db.batch(statements); },
+		prepare(sql) {
+			if (sql.includes('FROM http_check_logs')) metrics.logs++;
+			return db.prepare(sql);
+		}
+	};
+	return metrics;
+}
+
+test('展示点跨列表、详情与 SSR 复用，混合命中仅补缺，权限与配置始终直读', async t => {
+	t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+	const a = await call(root, { ...initial, visibility: 2 });
+	const b = await call(root, { ...initial, visibility: 2 });
+	const at = Math.floor(Date.now() / 1000) - 3;
+	for (const row of [a, b]) await insert(row, at, 4, 503);
+	const cache = cachedBackend(t);
+	const path = view + '/' + a.id;
+	assert.deepEqual((await guest(path)).item.points, [{ observed_at: at, status: 4 }]);
+	assert.equal(cache.logs, 1);
+	assert.equal((await guest(view)).items.length, 2);
+	assert.equal(cache.logs, 2);
+	await read(page(undefined, bearer, '/').httpChecks());
+	await call(path);
+	assert.equal(cache.logs, 2);
+	assert.equal(cache.entries.size, 2);
+	for (const response of cache.entries.values()) {
+		assert.equal(response.headers.get('Cache-Control'), 'max-age=60');
+		assert.doesNotMatch(await response.clone().text(), /http_code|https:|visibility|description|interval_s/);
+	}
+	const update = root + '/' + a.id + '/update';
+	await call(update, { revision: 1, visibility: 0 });
+	assert.equal((await guest(view)).total, 1);
+	await call(path, undefined, 404, {});
+	assert.equal(cache.logs, 2);
+	assert.equal((await call(path)).item.points.length, 1);
+	await call(update, { revision: 2, style: 102 });
+	assert.deepEqual((await call(path)).item.points, []);
+	const before = cache.logs;
+	await guest(view);
+	assert.equal(cache.logs, before);
+	t.mock.timers.tick(60000);
+	await guest(view);
+	assert.equal(cache.logs, before + 1);
+});
+
+test('滚动散点精确跨格，统计移出左边界立即失效，日志与管理配置绕过缓存', async t => {
+	const now = Math.ceil(Date.now() / 1000);
+	t.mock.timers.enable({ apis: ['Date'], now: now * 1000 });
+	const row = await call(root, { ...initial, visibility: 2 });
+	const path = view + '/' + row.id;
+	await insert(row, now - 86400 + 3, 8);
+	await insert(row, now - 43200 + 2, 0, null);
+	const cache = cachedBackend(t);
+	const dots = path + '/status-dots?range=24h&points=2';
+	const stats = path + '/stats';
+	assert.deepEqual((await guest(dots)).series['status.trend'], [8, 0]);
+	assert.equal((await guest(stats)).samples, 2);
+	t.mock.timers.tick(1000);
+	assert.equal((await guest(dots)).end, now + 1);
+	assert.equal((await guest(stats)).start, now + 1 - 86400);
+	assert.equal(cache.logs, 2);
+	t.mock.timers.tick(1000);
+	assert.deepEqual((await guest(dots)).series['status.trend'], [0, null]);
+	assert.equal(cache.logs, 3);
+	t.mock.timers.tick(1000);
+	assert.equal((await guest(stats)).samples, 1);
+	assert.equal(cache.logs, 4);
+	const fixed = dots + '&end=' + now;
+	assert.deepEqual((await guest(fixed)).series['status.trend'], [8, 0]);
+	await guest(fixed);
+	assert.equal(cache.logs, 5);
+	await guest(fixed.replace('points=2', 'points=3'));
+	assert.equal(cache.logs, 6);
+	const matches = cache.matches;
+	await call(root + '/' + row.id);
+	await call(root + '/' + row.id + '/logs');
+	assert.equal(cache.matches, matches);
+	await call(root + '/' + row.id + '/update', { revision: 1, visibility: 0 });
+	await call(dots, undefined, 404, {});
+	await call(stats, undefined, 404, {});
+	assert.equal(cache.matches, matches);
+});
+
+test('统计和点图按时长缓存，缓存损坏、失效和不可用时回源，过期记录不可见', async t => {
+	const now = Math.ceil(Date.now() / 1000);
+	t.mock.timers.enable({ apis: ['Date'], now: now * 1000 });
+	const row = await call(root, { ...initial, visibility: 2 });
+	const path = view + '/' + row.id;
+	await insert(row, now - retention + 1, 8);
+	const cache = cachedBackend(t);
+	const stats = path + '/stats?range=7d';
+	const dots = path + '/status-dots?range=7d&points=10';
+	await guest(stats);
+	await guest(dots);
+	assert.equal(cache.entries.size, 2);
+	for (const entry of cache.entries.values()) assert.equal(entry.headers.get('Cache-Control'), 'max-age=300');
+	assert.equal((await guest(path)).item.points.length, 1);
+	t.mock.timers.tick(1000);
+	assert.equal((await guest(path)).item.points.length, 0);
+	assert.equal(cache.logs, 3);
+	for (const key of cache.entries.keys()) cache.entries.set(key, new Response('bad-json'));
+	await guest(stats);
+	await guest(dots);
+	assert.equal(cache.logs, 5);
+	await guest(stats);
+	await guest(dots);
+	assert.equal(cache.logs, 5);
+	t.mock.timers.tick(300000);
+	await guest(stats);
+	await guest(dots);
+	assert.equal(cache.logs, 7);
+	cache.broken = true;
+	assert.equal((await guest(stats)).samples, 0);
+	assert.deepEqual((await guest(dots)).observed_at, Array(10).fill(null));
+	assert.equal(cache.logs, 9);
+});
+
+test('热追加只读变更目标，删除释放相位，换 T 重算，复核失败不提交半份时钟', async () => {
+	const first = await phaseTarget(5);
+	const storage = memory();
+	const module = httpModules(env.HTTP_CHECK_ALLOWED_URLS).periodic[0];
+	const base = Math.floor(Date.now() / 300000) * 5;
+	async function run(dirty = [], tick = 60000, source = db) {
+		const now = base * 60000;
+		const result = await module.run(source, { storage, round: Math.floor(now / tick), checked: 0, dirty, tick, now });
+		await result.save(storage);
+		return result;
+	}
+	assert.equal((await run()).nextRequiredAt, (base + 1) * 60000);
+	const other = await phaseTarget(1);
+	const filtered = { prepare(sql) {
+		assert.match(sql, /public_id IN/);
+		return db.prepare(sql);
+	} };
+	assert.equal((await run([other.id], 60000, filtered)).nextRequiredAt, (base + 1) * 60000);
+	await db.prepare('DELETE FROM http_checks WHERE public_id=?').bind(first.id).run();
+	assert.equal((await run([first.id], 60000, filtered)).nextRequiredAt, (base + 2) * 60000);
+	const before = await storage.get('http:meta');
+	await assert.rejects(run(null, 60000, { prepare() { throw Error('复核失败'); } }), /复核失败/);
+	assert.deepEqual(await storage.get('http:meta'), before);
+	assert.equal((await run()).nextRequiredAt, (base + 2) * 60000);
+	const changed = await run([], 300000);
+	assert.equal(changed.queue.pending, 1);
+	assert.equal(changed.nextRequiredAt, base * 60000 + 300000);
+});
+
+test('固定截止散点在留存边界过期，同一请求展示查询回填可延迟到响应之后', async t => {
+	const now = Math.ceil(Date.now() / 1000);
+	t.mock.timers.enable({ apis: ['Date'], now: now * 1000 });
+	const row = await call(root, { ...initial, visibility: 2 });
+	await insert(row, now - retention + 1, 4);
+	const cache = cachedBackend(t);
+	const path = view + '/' + row.id + '/status-dots?range=30d&points=10&end=' + now;
+	const writes = [];
+	const first = await read(apiRequest(request(path, undefined, {}), env, task => writes.push(task)));
+	assert.equal(first.observed_at[0], now - retention + 1);
+	assert.equal(writes.length, 1);
+	await Promise.all(writes);
+	assert.deepEqual(await guest(path), first);
+	assert.equal(cache.logs, 1);
+	t.mock.timers.tick(1000);
+	assert.equal((await guest(path)).observed_at[0], null);
+	assert.equal(cache.logs, 2);
 });

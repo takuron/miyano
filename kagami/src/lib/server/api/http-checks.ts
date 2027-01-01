@@ -5,6 +5,8 @@ import {
 	checkDots, checkList, checkLogs, checkStats, deleteCheck, readCheck, retention, saveCheck,
 	type CheckConfig, type CheckRow
 } from '../storage/http-checks.ts';
+import { httpCache } from '../storage/http-cache.ts';
+import type { Defer } from '../storage/series-cache.ts';
 import { queryScope } from './auth.ts';
 import { ApiError, stored } from './errors.ts';
 
@@ -76,7 +78,7 @@ function cursorEnd(cursor: string | null, id: string, now: number) {
 
 /** HTTP 和 SSR 共用的探测 API。检查当前权限后才读取目标的时间序列。 */
 export async function httpCheckApi(request: Request, env: App.WorkerEnv,
-	route: NonNullable<ReturnType<typeof matchHttpCheck>>, params: URLSearchParams, body: Record<string, unknown>) {
+	route: NonNullable<ReturnType<typeof matchHttpCheck>>, params: URLSearchParams, body: Record<string, unknown>, defer?: Defer) {
 	const { id, action } = route;
 	const scope = await queryScope(request, env);
 	const admin = scope === 'admin';
@@ -84,9 +86,10 @@ export async function httpCheckApi(request: Request, env: App.WorkerEnv,
 	const db = env.DB;
 	const now = Math.floor(Date.now() / 1000);
 	paramsFor(action, params);
+	const cache = httpCache(new URL(request.url).origin, now, defer);
 	if (action === 'list') {
 		const page = decimal(params.get('page') ?? '1', 1, Math.floor(Number.MAX_SAFE_INTEGER / 20));
-		return { scope, ...await stored(checkList(db, admin, page, now)) };
+		return { scope, ...await stored(checkList(db, admin, page, now, cache)) };
 	}
 	if (action === 'create') {
 		const row = await stored(saveCheck(db, validate(env, body)));
@@ -99,7 +102,7 @@ export async function httpCheckApi(request: Request, env: App.WorkerEnv,
 	if (!row) throw new ApiError(404, 'NOT_FOUND');
 	if (action === 'detail') {
 		if (route.admin) return config(row);
-		return { scope, item: (await stored(checkList(db, admin, 1, now, row))).items[0] };
+		return { scope, item: (await stored(checkList(db, admin, 1, now, cache, row))).items[0] };
 	}
 	if (action === 'logs') {
 		const end = cursorEnd(params.get('cursor'), id, now);
@@ -111,7 +114,7 @@ export async function httpCheckApi(request: Request, env: App.WorkerEnv,
 		const range = params.get('range') ?? '24h';
 		const seconds = ranges.get(range);
 		if (!seconds || range === '1d') throw invalid();
-		return { scope, range, ...await stored(checkStats(db, row.id, now - seconds, now)) };
+		return { scope, range, ...await stored(checkStats(db, row, now - seconds, now, cache)) };
 	}
 	if (action === 'status-dots') {
 		if (params.has('range') === params.has('start')) throw invalid();
@@ -119,7 +122,8 @@ export async function httpCheckApi(request: Request, env: App.WorkerEnv,
 		const start = params.has('start') ? decimal(params.get('start'), 0) : end - (ranges.get(params.get('range')!) ?? 0);
 		if (start < 0 || end - start < 60 || end - start > retention) throw invalid();
 		const points = decimal(params.get('points'), 1, Math.floor((end - start) / 60));
-		return { scope, id, ...await stored(checkDots(db, row.id, now, start, end, points)) };
+		return { scope, id, ...await stored(checkDots(db, row, now, start, end, points, cache,
+			params.has('range') && !params.has('end'))) };
 	}
 	const { revision, ...patch } = body;
 	if (integer(revision, 1) !== row.revision) throw conflict();

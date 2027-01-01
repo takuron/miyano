@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { allowedUrls, probeHttp, publicUrl } from '../src/lib/server/inspection/http-probe.ts';
-import { dueRound, HttpPhases } from '../src/lib/server/inspection/http-phases.ts';
+import { dueRound, httpPeriod, allocatePhases } from '../src/lib/server/inspection/http-phases.ts';
 
 const url = 'https://service.example.test/health';
 
@@ -70,27 +70,51 @@ test('共用五秒期限，头前超时、正文超时和拒绝连接可区分�
 	assert.equal((await probeHttp(url, 0)).status, 4);
 });
 
-test('轮号直接推导非整数倍周期，跳轮不补发，长周期相位均衡且空位复用', () => {
+test('舍入为整数轮，跳轮合并，冷启动不追补且严格返回下一轮命中', () => {
 	const tick = 60000;
-	for (const [seconds, expected] of [[60, [0, 1, 2, 3]], [90, [0, 1, 3, 4]], [125, [0, 2, 4, 6]],
-		[300, [0, 5, 10, 15]], [3600, [0, 60, 120, 180]], [86400, [0, 1440, 2880, 4320]]]) {
-		const clock = { period: seconds * 1000, origin: 0, through: -1 };
-		const rounds = [];
-		for (let i = 0; rounds.length < 4; i++) if (dueRound(clock, i, tick).due) rounds.push(i);
-		assert.deepEqual(rounds, expected);
-		assert.ok(dueRound(clock, 100000, tick).due);
-		assert.ok(!dueRound(clock, 100000, tick).due);
+	for (const [seconds, expected] of [[60, 1], [70, 1], [90, 2], [125, 2], [300, 5], [3600, 60], [86400, 1440]]) {
+		const period = httpPeriod(seconds, tick);
+		assert.equal(period, expected);
+		const clock = { period, phase: period - 1 };
+		assert.deepEqual(dueRound(clock, period - 1, tick), { due: true, next: (2 * period - 1) * tick });
+		assert.equal(dueRound(clock, period * 4, tick, 0).due, true);
+		assert.equal(dueRound(clock, period * 4, tick, period * 4).due, false);
+		assert.equal(dueRound(clock, period * 4, tick).due, period === 1);
 	}
-	const clocks = [], phases = new HttpPhases(tick, []);
-	for (let i = 0; i < 120; i++) {
-		const origin = phases.choose('host', 0, 3600000);
-		const clock = { origin, host: 'host', period: 3600000 };
-		phases.add(clock);
-		clocks.push(clock);
-	}
-	for (let i = 1; i <= 60; i++) assert.equal(clocks.filter(c => c.origin === i * tick).length, 2);
-	clocks.splice(17, 1);
-	assert.equal(new HttpPhases(tick, clocks).choose('host', 0, 3600000), 18 * tick);
+	assert.equal(httpPeriod(60, 120000), 1);
+	assert.throws(() => dueRound({ period: 1, phase: 0 }, Number.MAX_SAFE_INTEGER, tick), RangeError);
+});
+
+function allocate(n, period, round = 0, recent = new Set()) {
+	const clocks = new Map();
+	allocatePhases(clocks, Array.from({ length: n }, (_, i) =>
+		({ id: String(i), host: 'host', activated: 0, period })), recent, round, 60000);
+	return clocks;
+}
+
+test('稳定错峰、填空、长周期稀疏存储和最近两轮避让', () => {
+	const clocks = allocate(120, 60);
+	assert.deepEqual(clocks, allocate(120, 60, 45123));
+	for (let i = 0; i < 60; i++) assert.equal([...clocks.values()].filter(c => c.phase === i).length, 2);
+	const removed = clocks.get('17');
+	clocks.delete('17');
+	const added = { ...removed, id: 'replacement', phase: -1 };
+	allocatePhases(clocks, [added], new Set(), 777, 60000);
+	assert.equal(added.phase, removed.phase);
+	const round = added.phase + 600;
+	const shifted = allocate(120, 60, round, new Set(['17']));
+	assert.notEqual(shifted.get('17').phase, added.phase);
+	for (const [id, clock] of shifted) if (id !== '17') assert.deepEqual(clock, clocks.get(id));
+	assert.equal(allocate(1, 1, 10, new Set(['0'])).get('0').phase, 0);
+	assert.equal(allocate(1, 2 ** 38).size, 1);
+});
+
+test('同负载时优先避开同主机和其他周期的首轮冲突', () => {
+	const clocks = new Map([['a', { period: 2, phase: 0, host: 'h' }], ['b', { period: 2, phase: 1, host: 'b' }]]);
+	allocatePhases(clocks, [{ id: 'c', period: 2, host: 'h', activated: 0 }], new Set(), 0, 60000);
+	assert.equal(clocks.get('c').phase, 1);
+	allocatePhases(clocks, [{ id: 'd', period: 4, host: 'x', activated: 0 }], new Set(), 0, 60000);
+	assert.equal(clocks.get('d').phase % 2, 0);
 });
 test('达到降级和超时阈值即切换状态，JSON 计入正文时间，风格 0 以响应头为准', async t => {
 	t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1800000003000 });

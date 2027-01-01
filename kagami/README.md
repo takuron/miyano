@@ -26,9 +26,11 @@ curl 'https://board.example/api/v1/devices/00000000-0000-4000-8000-000000000001/
 
 1. 使用包含 `http_checks` 和 `http_check_logs` 的[初始迁移](migrations/0001_board.sql)。已有旧版开发库需先[备份并重建](docs/backend/database.md#82-分类配置与本地重建)。
 2. 默认许可列表为空，禁止出站。仅在部署环境能限制出站到公网时，将 Worker 变量 `HTTP_CHECK_ALLOWED_URLS` 设为完整 HTTPS 地址组成的 JSON 数组字符串。只登记自己信任、无凭证、允许重复 GET 的固定健康检查地址。不要向公开模板提交实际地址。地址比对不固定 DNS 解析结果，无法隔离内网的环境请保持空数组。
-3. 使用管理员身份向 `POST /api/v1/admin/http-checks` 提交[示例配置](docs/api/http-checks.md#3-管理接口)。周期最少 60 秒，受全局巡查时间格、预算与主机冷却约束。目标站可按固定标识 `MiyaNoKagami-HTTP-Probe/1.0` 拒绝请求。详见[调度与存储](docs/backend/http-checks.md)。
+3. 使用管理员身份向 `POST /api/v1/admin/http-checks` 提交[示例配置](docs/api/http-checks.md#3-管理接口)。周期最少 60 秒，按全局调度周期就近舍入到整轮，半轮向上。例如默认 60 秒一轮时，90 秒按 2 轮调度。实际发起受预算与主机冷却约束。目标站可按固定标识 `MiyaNoKagami-HTTP-Probe/1.0` 拒绝请求。详见[调度与存储](docs/backend/http-checks.md)。
 
-[全局阈值](docs/backend/settings.md#http-探测阈值)使用 `board_settings` 的 `http_check` 分类。默认达到 500 ms 降级，达到 5,000 ms 超时。两项均按毫秒设置，下一批生效。已有 HTTP 探测表的开发库无需重建。
+排期相位只保留在内存，重启或四小时复核会重新分配。近期执行检查只看最近两个调度周期。已有 HTTP 探测表无需迁移。公开页面和管理员使用相同的[展示缓存](docs/backend/http-checks.md#展示缓存)，新探测结果可能延迟显示。最近点最多缓存 60 秒，统计最多 300 秒，散点按跨度最多 60、300 或 1800 秒。权限、管理配置和原始日志实时读取。
+
+[全局阈值](docs/backend/settings.md#http-探测阈值)使用 `board_settings` 的 `http_check` 分类。默认达到 500 ms 降级，达到 5,000 ms 超时。两项均按毫秒设置，下一批生效。
 
 本地 `.dev.vars` 的许可配置示例如下。请用自己控制的公网只读地址替换占位值，重启本地 Worker 后生效。
 

@@ -138,7 +138,7 @@
 
 HTTP 模块沿用[模块注册表](../../src/lib/server/inspection/modules.ts)的固定任务与浮动消费者接口。固定任务 `http.schedule` 在 `run()` 中维护配置、内存相位和本模块队列，按实际轮号返回摘要与 `nextRequiredAt`。消费者 `http.check` 声明成本并在 `consume()` 中按获批数量选择目标。可选的 `release()` 仍只负责到点更新摘要。端点选择、负载均衡、冷却、并发和存储规则见[HTTP 探测方案](http-checks.md#3-调度接入)。
 
-保留[当前调度器](../../src/lib/server/inspection/scheduler.ts)的 `nextRound`、唯一 Alarm、每轮共享预算和每个消费者每轮至多调用一次的限制。HTTP 目标的期望间隔短于 T 时，每轮至多执行一次。未获批项保留等待起点，最早下一轮再分配。外部 I/O 须在事务外完成，受超时和执行租约约束。
+保留[当前调度器](../../src/lib/server/inspection/scheduler.ts)的 `nextRound`、唯一 Alarm、每轮共享预算和每个消费者每轮至多调用一次的限制。HTTP 目标按最近的整数轮换算，半轮向上，最少一轮。每个新四小时窗口的校验会唤醒固定任务，HTTP 模块按 `checked` 的变化全量重排，重复提醒不会再次触发。相位不持久化。未获批项保留等待起点，最早下一轮再分配。外部 I/O 须在事务外完成，受超时和执行租约约束。
 
 **模块隔离与配置提醒**
 

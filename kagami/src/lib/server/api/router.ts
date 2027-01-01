@@ -89,7 +89,7 @@ async function dispatch(request: CF.Request, env: App.WorkerEnv, path: string, s
 		if (request.bodyUsed) throw new ApiError(400, 'INVALID_REQUEST');
 		const body = await readBody(request);
 		let data;
-		if (check) data = await httpCheckApi(request, env, check, source === 'page' ? new URLSearchParams() : url.searchParams, body);
+		if (check) data = await httpCheckApi(request, env, check, source === 'page' ? new URLSearchParams() : url.searchParams, body, defer);
 		else if (path === health) {
 			if (await queryScope(request, env) !== 'admin') throw new ApiError(401, 'AUTH_REQUIRED');
 			data = await stored(schedulerRequest(env, 'health'));

@@ -1,6 +1,6 @@
 import type { D1Database, DurableObjectStorage, DurableObjectTransaction } from '@cloudflare/workers-types';
-import { checkTargets, recordCheck, type CheckRow } from '../storage/http-checks.ts';
-import { HttpPhases, dueRound, type HttpClock } from './http-phases.ts';
+import { checkTargets, recordCheck, scheduleTargets } from '../storage/http-checks.ts';
+import { allocatePhases, httpPeriod, dueRound, type HttpClock } from './http-phases.ts';
 import { allowedUrls, probeHttp, type Observation } from './http-probe.ts';
 import type { QueueSnapshot } from './plan.ts';
 import type { InspectionInput } from './modules.ts';
@@ -8,7 +8,7 @@ import { readCategoryFresh } from '../storage/settings.ts';
 
 type Pending = { id: string; host: string; revision: number; at: number };
 type Completed = Pending & { result: Observation };
-type RecordEntry = ['pending', Pending] | ['last' | 'cool', string, number];
+type RecordEntry = ['pending', Pending] | ['last' | 'guard' | 'cool', string, number];
 type Meta = { pages: number; token: string };
 const metaKey = 'http:meta', journalKey = 'http:results';
 const pageKey = (i: number) => 'http:page:' + i;
@@ -18,7 +18,7 @@ async function restore(storage: DurableObjectStorage, now: number) {
 	const meta = await storage.get<Meta>(metaKey);
 	const journal = await storage.get<Completed[]>(journalKey) ?? [];
 	const pending = new Map<string, Pending>();
-	const last = new Map<string, number>(), cool = new Map<string, number>();
+	const guard = new Map<string, number>(), cool = new Map<string, number>();
 	const pages: string[] = [];
 	for (let i = 0; i < (meta?.pages ?? 0); i++) {
 		const page = await storage.get<string>(pageKey(i));
@@ -26,19 +26,22 @@ async function restore(storage: DurableObjectStorage, now: number) {
 		pages.push(page);
 		for (const entry of JSON.parse(page) as RecordEntry[]) {
 			if (entry[0] === 'pending') pending.set(entry[1].id, entry[1]);
-			else if (entry[0] === 'last') last.set(entry[1], entry[2]);
-			else if (entry[2] > now) cool.set(entry[1], entry[2]);
+			else {
+				// 旧版 last 是发起时刻，仅迁移仍有效的 60 秒保护，下一次提交清除长期记录。
+				const until = entry[0] === 'last' ? entry[2] + 60000 : entry[2];
+				if (until > now) (entry[0] === 'cool' ? cool : guard).set(entry[1], until);
+			}
 		}
 	}
 	function remember({ id, host, result }: Completed) {
-		last.set(id, Math.max(last.get(id) ?? 0, result.started));
+		if (result.started + 60000 > now) guard.set(id, Math.max(guard.get(id) ?? 0, result.started + 60000));
 		if (result.until > now) cool.set(host, Math.max(cool.get(host) ?? 0, result.until));
 	}
 	for (const completed of journal) remember(completed);
 
 	function save(token: string, remaining = journal) {
 		const entries: RecordEntry[] = [];
-		for (const [id, at] of last) entries.push(['last', id, at]);
+		for (const [id, until] of guard) entries.push(['guard', id, until]);
 		for (const [host, until] of cool) entries.push(['cool', host, until]);
 		for (const job of pending.values()) entries.push(['pending', job]);
 		const next: string[] = [];
@@ -59,7 +62,7 @@ async function restore(storage: DurableObjectStorage, now: number) {
 		const batch: Pending[] = [];
 		let next = Infinity;
 		for (const job of [...pending.values()].sort((a, b) => a.at - b.at)) {
-			const until = Math.max(cool.get(job.host) ?? 0, (last.get(job.id) ?? -60000) + 60000);
+			const until = Math.max(cool.get(job.host) ?? 0, guard.get(job.id) ?? 0);
 			if (until > now) {
 				next = Math.min(next, Math.ceil(until / tick) * tick);
 			} else if (!hosts.has(job.host) && batch.length < 3) {
@@ -73,26 +76,27 @@ async function restore(storage: DurableObjectStorage, now: number) {
 		return { batch, queue: { pending: count, ready: ready.length, oldestReadyAt: ready[0]?.at ?? null,
 			nextReadyAt: Number.isSafeInteger(next) ? next : null } };
 	}
-	return { pending, cool, last, journal, remember, token: meta?.token ?? '', save, select };
+	return { pending, cool, guard, journal, remember, token: meta?.token ?? '', save, select };
 }
 
 /** 创建仅属于本 DO 实例的 HTTP 排期器和消费器，共用全局时钟和预算。 */
 export function httpModules(raw: string) {
 	const allowed = allowedUrls(raw);
 	let clocks = new Map<string, HttpClock>();
-	let epoch: { checked: number; tick: number; token: string } | undefined;
+	let epoch: { checked: number; round: number; tick: number; token: string } | undefined;
 
 	async function run(db: D1Database, input: InspectionInput) {
 		const { now, round, tick, dirty, checked, storage } = input;
 		const state = await restore(storage, now);
-		const rebuild = !epoch || epoch.tick !== tick || epoch.token !== state.token;
-		const full = rebuild || epoch?.checked !== checked || dirty === null;
-		const rows = allowed.size ? await checkTargets(db, full ? undefined : dirty ?? []) : [];
+		const full = !epoch || epoch.tick !== tick || epoch.token !== state.token ||
+			epoch.checked !== checked || dirty === null;
+		const rows = allowed.size ? await scheduleTargets(db, now, tick, full ? undefined : dirty ?? []) : [];
 		const active = new Map(rows.filter(row => allowed.has(row.url)).map(row => [row.public_id, row]));
-		const next = rebuild ? new Map<string, HttpClock>() : new Map(clocks);
-		const added: CheckRow[] = [];
-		// 完整扫描成功后才替换时钟。先释放变更目标的占用，使本批新增目标能填空。
-		for (const id of full ? new Set([...next.keys(), ...state.pending.keys()]) : dirty ?? []) {
+		const next = full ? new Map<string, HttpClock>() : new Map(clocks);
+		const added: HttpClock[] = [];
+		const recent = new Set<string>();
+		// 先释放本批变更的相位。完整复核从空表开始，已有待办保留原等待起点。
+		for (const id of full ? state.pending.keys() : dirty ?? []) {
 			if (!active.has(id)) {
 				next.delete(id);
 				state.pending.delete(id);
@@ -101,33 +105,24 @@ export function httpModules(raw: string) {
 		for (const [id, row] of active) {
 			const old = next.get(id);
 			const host = new URL(row.url).hostname;
-			const period = Math.max(tick, row.interval_s * 1000);
+			const period = httpPeriod(row.interval_s, tick);
 			if (!old || old.host !== host || old.period !== period || old.activated !== row.activated_ms) {
 				next.delete(id);
-				added.push(row);
+				added.push({ id, host, period, activated: row.activated_ms, revision: row.revision, phase: 0 });
+				if (row.recent) recent.add(id);
 			} else next.set(id, { ...old, revision: row.revision });
 			const job = state.pending.get(id);
 			if (job) state.pending.set(id, { ...job, host, revision: row.revision });
 		}
-		if (added.length) {
-			const phases = new HttpPhases(tick, next.values());
-			for (const row of added) {
-				const id = row.public_id, host = new URL(row.url).hostname;
-				const period = Math.max(tick, row.interval_s * 1000);
-				const origin = phases.choose(host, row.activated_ms, period, state.last.get(id));
-				const clock = { id, host, period, origin, activated: row.activated_ms, revision: row.revision, through: -1 };
-				phases.add(clock);
-				next.set(id, clock);
-			}
-		}
-		for (const [id, at] of state.last) if (!next.has(id) && at + 60000 <= now) state.last.delete(id);
+		allocatePhases(next, added, recent, round, tick);
+		const fresh = new Set(added);
 		let required = Infinity;
 		for (const [id, clock] of next) {
-			const copy = { ...clock };
-			const { due, next: deadline } = dueRound(copy, round, tick);
-			if (due) {
-				next.set(id, copy);
-				if (!state.pending.has(id)) state.pending.set(id, { id, host: clock.host, revision: clock.revision, at: now });
+			// 仅连续运行且相位未变的任务合并漏轮。新建和重建均不追溯旧轮次。
+			const previous = full || fresh.has(clock) ? undefined : epoch?.round;
+			const { due, next: deadline } = dueRound(clock, round, tick, previous);
+			if (due && !state.pending.has(id)) {
+				state.pending.set(id, { id, host: clock.host, revision: clock.revision, at: now });
 			}
 			required = Math.min(required, deadline);
 		}
@@ -136,7 +131,7 @@ export function httpModules(raw: string) {
 		// 令牌随生产事务提交。提交中断或代次失效后，下一轮从持久事实重建。
 		const token = crypto.randomUUID();
 		clocks = next;
-		epoch = { checked, tick, token };
+		epoch = { checked, round, tick, token };
 		return { queue, expired: 0, overflow: 0, nextRequiredAt: Number.isFinite(required) ? required : null,
 			save: state.save(token) };
 	}
@@ -160,7 +155,7 @@ export function httpModules(raw: string) {
 				}
 				const time = Date.now();
 				if (time + thresholds.timeout_ms + 2000 >= leaseUntil || Math.floor(time / tick) !== Math.floor(now / tick) ||
-					time < (state.cool.get(job.host) ?? 0) || time < (state.last.get(job.id) ?? -60000) + 60000) continue;
+					time < (state.cool.get(job.host) ?? 0) || time < (state.guard.get(job.id) ?? 0)) continue;
 				tasks.push(probeHttp(row.url, row.style, thresholds).then(result => ({ ...job, result })));
 			}
 			completed = await Promise.all(tasks);
@@ -178,7 +173,7 @@ export function httpModules(raw: string) {
 	}
 
 	return {
-		periodic: [{ declaration: { id: 'http.schedule', version: 1, interval: 1, cost: 3 },
+		periodic: [{ declaration: { id: 'http.schedule', version: 2, interval: 1, cost: 3 },
 			queueId: 'http.check', header: 'X-Inspection-Http-Check', run }],
 		consumers: [{
 			id: 'http.check', priority: 3, cost: (n: number) => n * 8, consume,

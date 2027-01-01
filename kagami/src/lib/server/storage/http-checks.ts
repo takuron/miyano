@@ -1,3 +1,4 @@
+import type { HttpCache } from './http-cache.ts';
 import type { D1Database } from '@cloudflare/workers-types';
 import type { Observation } from '../inspection/http-probe.ts';
 
@@ -88,8 +89,31 @@ function recent(db: D1Database, id: number, start: number, end: number, limit: n
 		.bind(...parts.flatMap(p => p.args));
 }
 
+type Point = Pick<Log, 'observed_at' | 'status'>;
+const validStatus = (s: number) => s === 0 || s === 4 || s === 8;
+
+// 每个目标单独缓存最近点。先完成 D1 权限过滤，再批量回源未命中的目标。
+async function listPoints(db: D1Database, rows: CheckRow[], now: number, cache: HttpCache) {
+	const entries = rows.map(row => cache(row, 'recent', 60));
+	const points = await Promise.all(entries.map(async entry => {
+		const data = await entry.get<Point[]>();
+		if (!Array.isArray(data) || data.length > 30 ||
+			!data.every(p => p && validStatus(p.status) && Number.isSafeInteger(p.observed_at) && p.observed_at <= now)) return null;
+		return data.filter(p => p.observed_at > now - retention).map(({ observed_at, status }) => ({ observed_at, status }));
+	}));
+	const missing = rows.flatMap((_, i) => points[i] ? [] : [i]);
+	if (missing.length) {
+		const logs = await db.batch<Log>(missing.map(i => recent(db, rows[i].id, now - retention, now, 30)));
+		await Promise.all(missing.map((index, i) => {
+			points[index] = logs[i].results.reverse().map(({ observed_at, status }) => ({ observed_at, status }));
+			return entries[index].put(points[index]);
+		}));
+	}
+	return points;
+}
+
 /** 分页前先过滤可见性。列表与单项共用最近 30 点的批量读取。 */
-export async function checkList(db: D1Database, admin: boolean, page: number, now: number, item?: CheckRow) {
+export async function checkList(db: D1Database, admin: boolean, page: number, now: number, cache: HttpCache, item?: CheckRow) {
 	let rows: CheckRow[], total: number;
 	if (item) {
 		rows = [item];
@@ -104,10 +128,10 @@ export async function checkList(db: D1Database, admin: boolean, page: number, no
 		total = (count.results[0] as { total: number }).total;
 		rows = list.results as CheckRow[];
 	}
-	const logs = rows.length ? await db.batch<Log>(rows.map(row => recent(db, row.id, now - retention, now, 30))) : [];
+	const history = await listPoints(db, rows, now, cache);
 	const items = rows.map((row, i) => {
 		const { public_id: id, name, description, enabled, interval_s, style, visibility, sort_order, revision } = row;
-		const points = logs[i].results.reverse().map(({ observed_at, status }) => ({ observed_at, status }));
+		const points = history[i]!;
 		return { id, name, description, points,
 			...(admin ? { enabled: !!enabled, interval_s, style, visibility, sort_order, revision } : {}) };
 	});
@@ -119,58 +143,103 @@ export async function checkLogs(db: D1Database, id: number, now: number, end: nu
 	return end <= now - retention ? [] : (await recent(db, id, now - retention, end, 101).all<Log>()).results;
 }
 
-/** 以原始秒边界分格。每格取最严重状态，平局时取最近的实际发起秒。 */
-export async function checkDots(db: D1Database, id: number, now: number, start: number, end: number, points: number) {
+/** 精确按秒分格。滚动窗口仅在没有样本跨格或过期时复用已聚合的历史。 */
+export async function checkDots(db: D1Database, row: CheckRow, now: number, start: number, end: number,
+	points: number, cache: HttpCache, rolling: boolean) {
 	const width = end - start;
-	const boundary = (i: number) => Math.floor(i * width / points);
-	const times = Array.from({ length: points }, (_, i) => start + Math.floor((boundary(i) + boundary(i + 1)) / 2));
+	const boundary = (i: number) => start + Math.floor(i * width / points);
+	const times = Array.from({ length: points }, (_, i) => Math.floor((boundary(i) + boundary(i + 1)) / 2));
+	const from = Math.max(start, now - retention);
+	const ttl = width <= 86400 ? 60 : width <= 604800 ? 300 : 1800;
+	const entry = cache(row, `dots:${rolling ? 'live' : end}:${width}:${points}`, ttl);
+	type Columns = { status: (number | null)[]; observed_at: (number | null)[] };
+	const hit = await entry.get<Columns>();
+	if (hit && Array.isArray(hit.status) && hit.status.length === points &&
+		Array.isArray(hit.observed_at) && hit.observed_at.length === points && hit.status.every((s, i) => {
+			const t = hit.observed_at[i];
+			return s === null ? t === null : validStatus(s) && t !== null && Number.isSafeInteger(t) &&
+				t > Math.max(from, boundary(i)) && t <= boundary(i + 1);
+		})) {
+		return { start, end, points, times, series: { 'status.trend': hit.status }, observed_at: hit.observed_at };
+	}
 	const status = Array<number | null>(points).fill(null);
 	const observed_at = Array<number | null>(points).fill(null);
-	const from = Math.max(start, now - retention);
 	if (from < end) {
-		const parts = segments(id, from, end);
+		const parts = segments(row.id, from, end);
 		const sql = parts.map(p => 'SELECT status,observed_at ' + p.where).join(' UNION ALL ');
 		const rows = await db.prepare(`WITH logs AS (${sql})
-			SELECT CAST(((observed_at-?)*?-1)/? AS INTEGER) AS i, status, MAX(observed_at) AS t
-			FROM logs GROUP BY i,status`).bind(...parts.flatMap(p => p.args), start, points, width)
-			.all<{ i: number; status: number; t: number }>();
-		for (const row of rows.results) {
-			if (row.status < (status[row.i] ?? Infinity)) {
-				status[row.i] = row.status;
-				observed_at[row.i] = row.t;
+			SELECT CAST(((observed_at-?)*?-1)/? AS INTEGER) AS i, status, MAX(observed_at) AS t,
+			MIN(observed_at) AS first FROM logs GROUP BY i,status`).bind(...parts.flatMap(p => p.args), start, points, width)
+			.all<{ i: number; status: number; t: number; first: number }>();
+		let until = now + ttl;
+		for (const sample of rows.results) {
+			// 每一格任意状态的首个样本越过左边界时，原来的最严重值就可能改变。
+			const { i, first } = sample;
+			until = Math.min(until, first + retention);
+			if (rolling) until = Math.min(until, now + first - boundary(i));
+			if (sample.status < (status[i] ?? Infinity)) {
+				status[i] = sample.status;
+				observed_at[i] = sample.t;
 			}
 		}
+		await entry.put({ status, observed_at }, until);
 	}
 	return { start, end, points, times, series: { 'status.trend': status }, observed_at };
 }
 
-/** 按全部实际样本统计，已收头的正文超时也计入 HTTP 可达。 */
-export async function checkStats(db: D1Database, id: number, start: number, end: number) {
-	const parts = segments(id, start, end);
-	const sql = parts.map(p => 'SELECT status,http_code ' + p.where).join(' UNION ALL ');
-	const row = await db.prepare(`SELECT COUNT(*) samples,COUNT(http_code) reachable,
-		COUNT(CASE WHEN status=8 THEN 1 END) healthy,COUNT(CASE WHEN status=4 THEN 1 END) degraded,
-		COUNT(CASE WHEN status=0 THEN 1 END) timeout FROM (${sql})`)
-		.bind(...parts.flatMap(p => p.args)).first<Record<string, number>>();
-	if (!row) throw new Error('HTTP 统计失败');
-	return { start, end, ...row, health_ratio: row.samples ? row.healthy / row.samples : null,
-		http_reachability_ratio: row.samples ? row.reachable / row.samples : null };
+type Counts = { samples: number; reachable: number; healthy: number; degraded: number; timeout: number };
+
+/** 统计窗口按当前秒滚动，首个样本移出窗口时提前失效。只缓存计数。 */
+export async function checkStats(db: D1Database, row: CheckRow, start: number, end: number, cache: HttpCache) {
+	const entry = cache(row, 'stats:' + (end - start), 300);
+	let counts = await entry.get<Counts>();
+	if (!counts || ![counts.samples, counts.reachable, counts.healthy, counts.degraded, counts.timeout]
+		.every(n => Number.isSafeInteger(n) && n >= 0 && n <= 43201) || counts.reachable > counts.samples ||
+		counts.healthy + counts.degraded + counts.timeout !== counts.samples) {
+		const parts = segments(row.id, start, end);
+		const sql = parts.map(p => 'SELECT observed_at,status,http_code ' + p.where).join(' UNION ALL ');
+		const result = await db.prepare(`SELECT COUNT(*) samples,COUNT(http_code) reachable,MIN(observed_at) oldest,
+			COUNT(CASE WHEN status=8 THEN 1 END) healthy,COUNT(CASE WHEN status=4 THEN 1 END) degraded,
+			COUNT(CASE WHEN status=0 THEN 1 END) timeout FROM (${sql})`)
+			.bind(...parts.flatMap(p => p.args)).first<Counts & { oldest: number | null }>();
+		if (!result) throw new Error('HTTP 统计失败');
+		const { oldest, ...data } = result;
+		counts = data;
+		await entry.put(counts, oldest === null ? undefined : end + oldest - start);
+	}
+	const { samples, reachable, healthy, degraded, timeout } = counts;
+	return { start, end, samples, reachable, healthy, degraded, timeout,
+		health_ratio: samples ? healthy / samples : null, http_reachability_ratio: samples ? reachable / samples : null };
 }
 
-/** 冷启动按主键分页完整读取，增量提醒和发起前复核仅查指定 UUID。 */
-export async function checkTargets(db: D1Database, ids?: string[]) {
-	if (ids) {
-		if (!ids.length) return [];
-		return (await db.prepare(`SELECT * FROM http_checks WHERE enabled=1
-			AND public_id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(ids)).all<CheckRow>()).results;
-	}
-	const rows: CheckRow[] = [];
+/** 出站前按指定 UUID 直读当前配置，不查询日志或展示缓存。 */
+export async function checkTargets(db: D1Database, ids: string[]) {
+	if (!ids.length) return [];
+	return (await db.prepare(`SELECT * FROM http_checks WHERE enabled=1
+		AND public_id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(ids)).all<CheckRow>()).results;
+}
+
+/** 仅在排期时读取最近两轮是否执行过，0、4、8 均算已执行。 */
+export type ScheduleTarget = CheckRow & { recent: number };
+
+/** 初始化按主键分页，增量只查指定 UUID。now 和 tick 为毫秒，窗口包含两端的整秒。 */
+export async function scheduleTargets(db: D1Database, now: number, tick: number, ids?: string[]) {
+	if (ids?.length === 0) return [];
+	const end = Math.floor(now / 1000);
+	const start = Math.max(0, end - 2 * (tick / 1000), end - retention + 1);
+	const lo = slot(start), hi = slot(end);
+	const bounds = lo <= hi ? [[lo, hi]] : [[0, hi], [lo, slots - 1]];
+	const exists = bounds.map(() => `EXISTS(SELECT 1 FROM http_check_logs WHERE check_id=h.id
+		AND slot BETWEEN ? AND ? AND observed_at BETWEEN ? AND ?)`).join(' OR ');
+	const args = bounds.flatMap(([a, b]) => [a, b, start, end]);
+	const sql = `SELECT h.*,(${exists}) AS recent FROM http_checks h WHERE enabled=1 AND ` +
+		(ids ? 'public_id IN (SELECT value FROM json_each(?)) ORDER BY id' : 'id>? ORDER BY id LIMIT 256');
+	const rows: ScheduleTarget[] = [];
 	let after = 0;
 	for (;;) {
-		const page = await db.prepare('SELECT * FROM http_checks WHERE enabled=1 AND id>? ORDER BY id LIMIT 256')
-			.bind(after).all<CheckRow>();
+		const page = await db.prepare(sql).bind(...args, ids ? JSON.stringify(ids) : after).all<ScheduleTarget>();
 		rows.push(...page.results);
-		if (page.results.length < 256) return rows;
+		if (ids || page.results.length < 256) return rows;
 		after = rows[rows.length - 1].id;
 	}
 }
