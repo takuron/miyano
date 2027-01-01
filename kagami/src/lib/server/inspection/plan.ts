@@ -1,3 +1,6 @@
+/** 队列正文与摘要不一致，要求调度器提前唤醒所属生产者修复。 */
+export class QueueRecovery extends Error {}
+
 /** 固定任务的周期以 T 为单位，成本为每次执行的资源点。 */
 export type Declaration = { id: string; interval: number; cost: number; version: number };
 

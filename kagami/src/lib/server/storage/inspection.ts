@@ -70,3 +70,32 @@ export async function writePoints(db: D1Database, points: PendingPoint[], now: n
 	]);
 	return result.meta.changes;
 }
+
+/** 计划点先向上取整到秒，再取 UTC 分钟，与写入 SQL 的 reported_at 一致。 */
+export function pointMinute(atMs: number) {
+	return Math.floor(Math.ceil(atMs / 1000) / 60);
+}
+
+/** 按候选点的 UTC 分钟生成队列与恢复查询共同使用的去重键。 */
+export function pointKey([uuid, r, , p, , k]: PendingPoint) {
+	return uuid + '/' + pointMinute(r + k * p);
+}
+
+/**
+ * 重建时批量检查候选分钟槽。已有同分钟记录或更新一圈的记录都不可覆盖。
+ * 正常设备没有候选，不发起历史查询。提交时仍须执行 writePoints 的原子校验。
+ */
+export async function occupiedPoints(db: D1Database, candidates: PendingPoint[]) {
+	const occupied = new Set<string>();
+	for (let i = 0; i < candidates.length; i += 512) {
+		const batch = candidates.slice(i, i + 512);
+		const keys = batch.map(([uuid, r, , p, , k]) => [uuid, pointMinute(r + k * p)]);
+		const result = await db.prepare(`WITH candidates AS (
+			SELECT value->>0 AS uuid, value->>1 AS minute FROM json_each(?)
+		) SELECT c.uuid,c.minute FROM candidates c CROSS JOIN probe_history h
+			WHERE h.device_uuid=c.uuid AND h.slot=c.minute%43200 AND h.reported_at/60>=c.minute`)
+			.bind(JSON.stringify(keys)).all<{ uuid: string; minute: number }>();
+		for (const row of result.results) occupied.add(row.uuid + '/' + row.minute);
+	}
+	return occupied;
+}

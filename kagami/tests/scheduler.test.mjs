@@ -76,10 +76,12 @@ function harness(targets = []) {
 			batches.push(JSON.parse(statements[1].input).length);
 			return [{}, { meta: { changes: batches.at(-1) } }];
 		},
-		prepare() {
+		prepare(sql) {
 			return {
 				bind(input) { this.input = input; return this; },
 				async all() {
+					// 统计设备复查次数。测试替身中的缺报设备没有已落库的历史。
+					if (sql.includes('CROSS JOIN probe_history')) return { results: [] };
 					count++;
 					if (fail) throw new Error('临时故障');
 					return { results: targets };
@@ -359,4 +361,27 @@ test('模块自行定时放行，未就绪的队列不占预算也不触发积�
 	assert.equal((await h.health()).queues.pending, 80);
 	assert.equal((await h.health()).status, 'ok');
 	assert.equal(await h.storage.getAlarm(), 20 * tick);
+});
+
+test('补点续批发现队列丢失时，下一轮唤醒生产者修复而不等下一设备周期', async t => {
+	t.mock.timers.enable({ apis: ['Date'], now: 10 * tick });
+	const h = harness(Array.from({ length: 31 }, () => ({
+		uuid: crypto.randomUUID(), r: tick, p: 5 * tick, start: 0, x: 3
+	})));
+	await h.check();
+	await h.run();
+	t.mock.timers.setTime(11 * tick);
+	await h.run();
+	assert.equal((await h.storage.get()).tasks[0].due, 16 * tick);
+	await h.storage.delete('inspection:queue');
+	h.restart();
+	t.mock.timers.setTime(12 * tick);
+	await h.run();
+	assert.equal((await h.storage.get()).tasks[0].due, 13 * tick);
+	assert.equal(await h.storage.getAlarm(), 13 * tick);
+	h.restart();
+	t.mock.timers.setTime(13 * tick);
+	await h.run();
+	assert.equal(h.calls(), 2);
+	assert.equal((await h.health()).queues.retrying, 0);
 });

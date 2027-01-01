@@ -360,6 +360,10 @@ test('四小时复核主动重排并避让最近执行，热轮不读表，冷�
 	const rebalance = await run(base + 241, 1);
 	assert.equal(rebalance.queue.pending, 0);
 	assert.ok(rebalance.nextRequiredAt > (base + 241) * tick);
+	// 丢失 SQLite 时钟页时才重算基础相位，单纯换实例应保留刚分配的避让结果。
+	module = setup();
+	assert.equal((await run(base + 241, 1, [], noRead)).nextRequiredAt, rebalance.nextRequiredAt);
+	await storage.delete('http:clock:page:0');
 	module = setup();
 	assert.equal((await run(base + 300, 1)).queue.pending, 0);
 	assert.equal((await run(base + 301, 1)).queue.pending, 1);
@@ -568,4 +572,68 @@ test('固定截止散点在留存边界过期，同一请求展示查询回填�
 	t.mock.timers.tick(1000);
 	assert.equal((await guest(path)).observed_at[0], null);
 	assert.equal(cache.logs, 2);
+});
+
+test('HTTP 多页相位在每轮实例丢失后只读 SQLite，缺页、版本异常和许可变化才全量重建', async () => {
+	const storage = memory(), tick = 60000;
+	const base = Math.floor(Date.now() / tick);
+	const allowed = env.HTTP_CHECK_ALLOWED_URLS;
+	await db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<300)
+		INSERT INTO http_checks(public_id,name,url,enabled,activated_ms,interval_s,style)
+		SELECT printf('00000000-0000-4000-8000-%012d',i),'test',?,1,0,3600,0 FROM n`).bind(urls[0]).run();
+	let queries = 0, reads = 0, writes = 0;
+	const tracked = { prepare(sql) { queries++; return db.prepare(sql); } };
+	const io = { ...storage,
+		async get(key) {
+			if (key.startsWith('http:clock:page:')) reads++;
+			return storage.get(key);
+		},
+		async put(key, value) {
+			if (key.startsWith('http:clock:page:')) writes++;
+			return storage.put(key, value);
+		}
+	};
+	const run = async (i, checked = 0, raw = allowed, dirty = []) => {
+		const module = httpModules(raw).periodic[0];
+		const round = base + i;
+		const result = await module.run(tracked, { storage: io, now: round * tick, tick, round, checked, dirty });
+		await result.save(io);
+	};
+	await run(0);
+	assert.equal(queries, 2);
+	assert.equal(writes, 3);
+	for (let i = 1; i <= 10; i++) await run(i);
+	assert.deepEqual([queries, reads, writes], [2, 30, 3]);
+	const id = '00000000-0000-4000-8000-000000000001';
+	await db.prepare('UPDATE http_checks SET revision=2 WHERE public_id=?').bind(id).run();
+	await run(11, 0, allowed, [id]);
+	assert.deepEqual([queries, writes], [3, 4]);
+	await storage.delete('http:clock:page:1');
+	await run(12);
+	assert.deepEqual([queries, writes], [5, 7]);
+	const page = await storage.get('http:clock:page:2');
+	page.rows[0].phase = -1;
+	await storage.put('http:clock:page:2', page);
+	await run(13);
+	assert.equal(queries, 7);
+	await run(14, 1);
+	assert.equal(queries, 9);
+	await run(15, 1, JSON.stringify([urls[1]]));
+	assert.equal(queries, 11);
+	assert.equal((await storage.get('http:meta')).clocks.count, 0);
+	assert.equal(await storage.get('http:clock:page:0'), undefined);
+	assert.equal(await storage.get('http:clock:page:2'), undefined);
+});
+
+test('HTTP 未提交的重排不得污染已提交的相位，实例恢复仍能按旧页继续', async () => {
+	const storage = memory(), tick = 60000, round = Math.floor(Date.now() / 300000) * 5;
+	await phaseTarget(5);
+	const module = httpModules(env.HTTP_CHECK_ALLOWED_URLS).periodic[0];
+	const input = { storage, tick, round, now: round * tick, checked: 1, dirty: [] };
+	const first = await module.run(db, input);
+	await first.save(storage);
+	await db.prepare('UPDATE http_checks SET enabled=0').run();
+	assert.equal((await module.run(db, { ...input, dirty: null })).nextRequiredAt, null);
+	const again = await module.run({ prepare() { throw Error('不应回源'); } }, input);
+	assert.equal(again.nextRequiredAt, first.nextRequiredAt);
 });

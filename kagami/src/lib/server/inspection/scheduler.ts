@@ -1,7 +1,7 @@
 import type { DurableObjectState, DurableObjectTransaction } from '@cloudflare/workers-types';
 import { readSettingFresh } from '../storage/settings.ts';
 import { createModules } from './modules.ts';
-import { advance, allocate, budget, reconcile, select, type QueueSnapshot, type Task } from './plan.ts';
+import { advance, allocate, budget, QueueRecovery, reconcile, select, type QueueSnapshot, type Task } from './plan.ts';
 
 const key = 'schedule';
 const fourHours = 4 * 3600000;
@@ -280,8 +280,16 @@ export class InspectionScheduler {
 				sample.expired += result.expired;
 				if (state.ready && count === queue.ready) sample.deferred++;
 				sample.completed++;
-			} catch {
-				backoff(state, now, plan.tick);
+			} catch (error) {
+				// 摘要失配时改由生产者在下一格重建。普通 D1 写入故障仍只退避消费者。
+				const owner = error instanceof QueueRecovery && this.modules.periodic.find(m => m.queueId === queue.id);
+				const task = owner && plan.tasks.find(t => t.id === owner.declaration.id);
+				if (task) {
+					task.due = Math.min(task.due ?? Infinity, plan.nextRound);
+					state.ready = 0;
+					state.oldestReadyAt = null;
+					state.retryAt = state.failures = 0;
+				} else backoff(state, now, plan.tick);
 				sample.failed++;
 			}
 		}

@@ -3,17 +3,47 @@ import { checkTargets, recordCheck, scheduleTargets } from '../storage/http-chec
 import { allocatePhases, httpPeriod, dueRound, type HttpClock } from './http-phases.ts';
 import { allowedUrls, probeHttp, type Observation } from './http-probe.ts';
 import type { QueueSnapshot } from './plan.ts';
+import { ClockPages } from './clock-pages.ts';
 import type { InspectionInput } from './modules.ts';
 import { readCategoryFresh } from '../storage/settings.ts';
 
 type Pending = { id: string; host: string; revision: number; at: number };
 type Completed = Pending & { result: Observation };
 type RecordEntry = ['pending', Pending] | ['last' | 'guard' | 'cool', string, number];
-type Meta = { pages: number; token: string };
+type ClockIndex = {
+	version: number; checked: number; tick: number; policy: string; count: number; stamps: string[];
+};
+type Meta = { pages: number; token: string; clocks?: ClockIndex };
+const clockSize = 128;
+
+function validClock(c: HttpClock) {
+	return !!c && typeof c.id === 'string' && typeof c.host === 'string' &&
+		Number.isSafeInteger(c.revision) && Number.isSafeInteger(c.activated) &&
+		Number.isSafeInteger(c.period) && Number.isSafeInteger(c.phase) && c.phase >= 0 && c.phase < c.period;
+}
+
+// 许可变更必须重新筛选目标。只缓存许可摘要，不将完整目标地址写入时钟页。
+async function policyKey(allowed: Set<string>) {
+	const bytes = new TextEncoder().encode(JSON.stringify([...allowed].sort()));
+	return btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))));
+}
+
+async function readClocks(storage: DurableObjectStorage, pages: ClockPages<HttpClock>, index: ClockIndex) {
+	if (!Number.isSafeInteger(index.count) || index.count < 0 || !Array.isArray(index.stamps) ||
+		index.stamps.length !== Math.ceil(index.count / clockSize)) return;
+	const clocks = new Map<string, HttpClock>();
+	for (const [i, stamp] of index.stamps.entries()) {
+		const page = await pages.read(storage, i, stamp);
+		if (!page) return;
+		for (const clock of page) clocks.set(clock.id, clock);
+	}
+	if (clocks.size === index.count) return clocks;
+}
+
 const metaKey = 'http:meta', journalKey = 'http:results';
 const pageKey = (i: number) => 'http:page:' + i;
 
-// 持久化实际发生的事实，单页控制在 DO 单值上限内。相位只存在调度对象实例中。
+// 队列、冷却和待写结果独立于可重建时钟。消费者提交时沿用生产阶段的时钟索引。
 async function restore(storage: DurableObjectStorage, now: number) {
 	const meta = await storage.get<Meta>(metaKey);
 	const journal = await storage.get<Completed[]>(journalKey) ?? [];
@@ -39,7 +69,7 @@ async function restore(storage: DurableObjectStorage, now: number) {
 	}
 	for (const completed of journal) remember(completed);
 
-	function save(token: string, remaining = journal) {
+	function save(token: string, remaining = journal, clocks = meta?.clocks) {
 		const entries: RecordEntry[] = [];
 		for (const [id, until] of guard) entries.push(['guard', id, until]);
 		for (const [host, until] of cool) entries.push(['cool', host, until]);
@@ -49,7 +79,7 @@ async function restore(storage: DurableObjectStorage, now: number) {
 		return async (tx: DurableObjectTransaction) => {
 			for (let i = 0; i < next.length; i++) if (pages[i] !== next[i]) await tx.put(pageKey(i), next[i]);
 			for (let i = next.length; i < pages.length; i++) await tx.delete(pageKey(i));
-			await tx.put(metaKey, { pages: next.length, token });
+			await tx.put(metaKey, { pages: next.length, token, clocks });
 			if (remaining !== journal) {
 				if (remaining.length) await tx.put(journalKey, remaining);
 				else await tx.delete(journalKey);
@@ -76,23 +106,30 @@ async function restore(storage: DurableObjectStorage, now: number) {
 		return { batch, queue: { pending: count, ready: ready.length, oldestReadyAt: ready[0]?.at ?? null,
 			nextReadyAt: Number.isSafeInteger(next) ? next : null } };
 	}
-	return { pending, cool, guard, journal, remember, token: meta?.token ?? '', save, select };
+	return { pending, cool, guard, journal, remember, index: meta?.clocks, token: meta?.token ?? '', save, select };
 }
 
 /** 创建仅属于本 DO 实例的 HTTP 排期器和消费器，共用全局时钟和预算。 */
 export function httpModules(raw: string) {
 	const allowed = allowedUrls(raw);
+	const pages = new ClockPages<HttpClock>('http:clock:page:', clockSize, validClock);
+	let policy: string | undefined;
 	let clocks = new Map<string, HttpClock>();
-	let epoch: { checked: number; round: number; tick: number; token: string } | undefined;
+	let epoch: { round: number; token: string } | undefined;
 
 	async function run(db: D1Database, input: InspectionInput) {
 		const { now, round, tick, dirty, checked, storage } = input;
 		const state = await restore(storage, now);
-		const full = !epoch || epoch.tick !== tick || epoch.token !== state.token ||
-			epoch.checked !== checked || dirty === null;
+		policy ??= await policyKey(allowed);
+		const index = state.index;
+		const valid = index?.version === 1 && index.policy === policy && index.tick === tick &&
+			index.checked === checked && dirty !== null;
+		const hot = valid && epoch?.token === state.token;
+		const prior = hot ? clocks : valid ? await readClocks(storage, pages, index) : undefined;
+		const full = !prior;
 		const rows = allowed.size ? await scheduleTargets(db, now, tick, full ? undefined : dirty ?? []) : [];
 		const active = new Map(rows.filter(row => allowed.has(row.url)).map(row => [row.public_id, row]));
-		const next = full ? new Map<string, HttpClock>() : new Map(clocks);
+		const next = new Map<string, HttpClock>(prior);
 		const added: HttpClock[] = [];
 		const recent = new Set<string>();
 		// 先释放本批变更的相位。完整复核从空表开始，已有待办保留原等待起点。
@@ -110,7 +147,7 @@ export function httpModules(raw: string) {
 				next.delete(id);
 				added.push({ id, host, period, activated: row.activated_ms, revision: row.revision, phase: 0 });
 				if (row.recent) recent.add(id);
-			} else next.set(id, { ...old, revision: row.revision });
+			} else if (old.revision !== row.revision) next.set(id, { ...old, revision: row.revision });
 			const job = state.pending.get(id);
 			if (job) state.pending.set(id, { ...job, host, revision: row.revision });
 		}
@@ -119,7 +156,7 @@ export function httpModules(raw: string) {
 		let required = Infinity;
 		for (const [id, clock] of next) {
 			// 仅连续运行且相位未变的任务合并漏轮。新建和重建均不追溯旧轮次。
-			const previous = full || fresh.has(clock) ? undefined : epoch?.round;
+			const previous = hot && !fresh.has(clock) ? epoch?.round : undefined;
 			const { due, next: deadline } = dueRound(clock, round, tick, previous);
 			if (due && !state.pending.has(id)) {
 				state.pending.set(id, { id, host: clock.host, revision: clock.revision, at: now });
@@ -128,12 +165,33 @@ export function httpModules(raw: string) {
 		}
 		const { queue } = state.select(tick);
 		required = Math.min(required, queue.nextReadyAt ?? Infinity);
-		// 令牌随生产事务提交。提交中断或代次失效后，下一轮从持久事实重建。
+		// 令牌随调度事务提交。未提交的实例状态下次与持久令牌不符，自动退回已提交的页。
 		const token = crypto.randomUUID();
 		clocks = next;
-		epoch = { checked, round, tick, token };
+		epoch = { round, token };
+		const refresh = full || !!dirty?.length;
+		const signature = policy;
 		return { queue, expired: 0, overflow: 0, nextRequiredAt: Number.isFinite(required) ? required : null,
-			save: state.save(token) };
+			async save(tx: DurableObjectTransaction) {
+				let cached = index;
+				if (refresh) {
+					const stamps: string[] = [];
+					const before = prior ? [...prior.values()] : [];
+					const after = [...next.values()];
+					for (let offset = 0; offset < after.length; offset += clockSize) {
+						const page = after.slice(offset, offset + clockSize);
+						const i = stamps.length;
+						const unchanged = index && Math.min(clockSize, before.length - offset) === page.length &&
+							page.every((clock, j) => before[offset + j] === clock);
+						stamps.push(unchanged ? index.stamps[i] : await pages.write(tx, i, page));
+					}
+					const oldSize = Array.isArray(index?.stamps) ? index.stamps.length : 0;
+					for (let i = stamps.length; i < oldSize; i++) await pages.remove(tx, i);
+					cached = { version: 1, tick, checked, policy: signature, count: after.length, stamps };
+				}
+				await state.save(token, state.journal, cached)(tx);
+			}
+		};
 	}
 
 	async function consume(db: D1Database, storage: DurableObjectStorage, now: number, _pending: number,
@@ -173,7 +231,7 @@ export function httpModules(raw: string) {
 	}
 
 	return {
-		periodic: [{ declaration: { id: 'http.schedule', version: 2, interval: 1, cost: 3 },
+		periodic: [{ declaration: { id: 'http.schedule', version: 3, interval: 1, cost: 3 },
 			queueId: 'http.check', header: 'X-Inspection-Http-Check', run }],
 		consumers: [{
 			id: 'http.check', priority: 3, cost: (n: number) => n * 8, consume,

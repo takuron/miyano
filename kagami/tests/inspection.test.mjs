@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
 import { getPlatformProxy } from 'wrangler';
 import { migrate } from './migrate.mjs';
-import { inspectDevices, consumePoints } from '../src/lib/server/inspection/rolling.ts';
+import { inspectDevices, consumePoints, createDeviceInspection } from '../src/lib/server/inspection/rolling.ts';
 import { commitReport, registerDevice, setDeviceEnabled } from '../src/lib/server/storage/index.ts';
 
 let proxy, db;
@@ -228,6 +228,7 @@ test('队列只保留窗口内的点，设备恢复、停收和修改规则会�
 	assert.deepEqual(await rows(), [[0, 8], [5, 4], [16, 8]]);
 	await setDeviceEnabled(db, id, false);
 	await run(17, [id]);
+	assert.equal(storage.get('inspection:page:0'), undefined);
 	assert.deepEqual(storage.get('inspection:index').deadlines, []);
 });
 
@@ -258,5 +259,104 @@ test('跨页到期只复查对应设备，单轮持续过载时队列有界', as
 	assert.deepEqual(await run(10), { written: 30, more: true });
 	assert.equal(pending, 512);
 	assert.equal((await run(11)).written, 30);
-	assert.equal(pending, 482);
+	// 第一轮未入队的 8 个目标在下一轮填空。
+	assert.equal(pending, 490);
+});
+
+test('丢失时钟或队列后按真实历史恢复，只重建未落库的点并保留原等待起点', async () => {
+	await report(0);
+	const discover = async (n, summary, checked = 1, dirty = []) => {
+		const result = await inspectDevices(db, { now: start + n * minute, storage, pending: summary, dirty, checked });
+		await result.save(storage);
+		return result;
+	};
+	assert.equal((await discover(15, 0)).queue.pending, 2);
+	// 模拟 D1 成功后 DO 未确认。即使旧队列完整，已落库的第一点也不能重新占用配额。
+	await consumePoints(db, storage, start + 15 * minute, 2, 1);
+	storage.delete('inspection:page:0');
+	// 在期限到达前通过配置提醒强制复查此页，否则空轮会直接跳过。
+	const missing = await discover(16, 2, 1, [id]);
+	assert.equal(missing.queue.pending, 1);
+	assert.equal(storage.get('inspection:queue')[0].point[5], 2);
+	assert.equal(missing.queue.oldestReadyAt, start + 15 * minute);
+	assert.equal((await discover(17, 0)).queue.oldestReadyAt, start + 15 * minute);
+	storage.delete('inspection:queue');
+	assert.equal((await discover(18, 1)).queue.pending, 1);
+	const batch = await consumePoints(db, storage, start + 18 * minute, 1, 1);
+	await batch.save(storage);
+	storage.delete('inspection:index');
+	assert.equal((await discover(19, 0)).queue.pending, 0);
+	assert.deepEqual(await rows(), [[0, 8], [5, 4], [10, 4]]);
+	assert.equal((await discover(19, 0, 2)).queue.pending, 0);
+});
+
+test('最后一台设备停用且通知丢失，到期后清空时钟并停止唤醒', async () => {
+	await report(0);
+	await run(0);
+	await setDeviceEnabled(db, id, false);
+	const result = await inspectDevices(db, { now: start + 10 * minute, storage, pending, dirty: [], checked: 0 });
+	assert.equal(result.nextRequiredAt, null);
+	await result.save(storage);
+	assert.deepEqual(storage.get('inspection:index').deadlines, []);
+	assert.equal(storage.get('inspection:page:0'), undefined);
+});
+
+test('每轮重启仍可使用分页索引，热实例复用已提交页，损坏页和旧版索引按 D1 重建', async () => {
+	await report(0);
+	let pageReads = 0, queries = 0;
+	const io = { ...storage, get(key) {
+		if (key.startsWith('inspection:page:')) pageReads++;
+		return storage.get(key);
+	} };
+	const tracked = { prepare(sql) { queries++; return db.prepare(sql); } };
+	const hot = createDeviceInspection();
+	const scan = async (inspect, n, dirty = []) => {
+		const result = await inspect(tracked, { now: start + n * minute, storage: io, pending: 0, dirty, checked: 0 });
+		await result.save(io);
+	};
+	await scan(hot, 0);
+	await scan(hot, 1, [id]);
+	assert.equal(pageReads, 0);
+	for (let n = 2; n < 8; n++) await scan(createDeviceInspection(), n);
+	assert.equal(pageReads, 0);
+	assert.equal(queries, 2);
+	const index = storage.get('inspection:index');
+	storage.put('inspection:page:0', { stamp: index.stamps[0], count: 1, rows: [null] });
+	await scan(createDeviceInspection(), 8, [id]);
+	assert.equal(pageReads, 1);
+	assert.equal(queries, 3);
+	assert.equal(storage.get('inspection:page:0').rows[0].uuid, id);
+	storage.put('inspection:index', { checked: 0, deadlines: index.deadlines });
+	await scan(createDeviceInspection(), 9);
+	assert.equal(queries, 4);
+	assert.equal(storage.get('inspection:index').version, 2);
+});
+
+test('550 台同一时刻缺报时连续三期全部补齐，未获队列位置的任务下轮再发现', async () => {
+	await db.prepare('DELETE FROM probe_devices').run();
+	await db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<550)
+		INSERT INTO probe_devices(device_uuid,expected_report_interval_s)
+		SELECT printf('00000000-0000-4000-8000-%012d',i),1800 FROM n`).run();
+	await db.prepare(`INSERT INTO probe_latest(device_uuid,reported_at,received_ms,status)
+		SELECT device_uuid,?1/1000,?1,8 FROM probe_devices`).bind(start).run();
+	for (const n of [60, 90, 120]) {
+		let written = 0;
+		for (let i = 0; i < 19; i++) {
+			const now = start + (n + i) * minute;
+			if (i < 2) {
+				const result = await inspectDevices(db, { now, storage, pending, dirty: [], checked: 0 });
+				await result.save(storage);
+				assert.equal(result.overflow, i ? 0 : 8);
+				assert.equal(result.nextRequiredAt, i ? start + (n + 30) * minute : now);
+				pending = result.queue.pending;
+			}
+			const batch = await consumePoints(db, storage, now, pending, Math.min(30, pending));
+			await batch.save(storage);
+			written += batch.written;
+			pending = batch.queue.pending;
+		}
+		assert.equal(written, 550);
+		assert.equal(pending, 0);
+	}
+	assert.equal(await db.prepare('SELECT count(*) n FROM probe_devices WHERE history_revision=3').first('n'), 550);
 });

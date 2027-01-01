@@ -1,4 +1,4 @@
-/** 仅在 DO 实例内保留的绝对轮次相位。period 和 phase 均以轮为单位。 */
+/** 可从 DO 私有时钟页恢复的绝对轮次相位。period 和 phase 均以轮为单位。 */
 export type HttpClock = {
 	id: string; host: string; revision: number; activated: number; period: number; phase: number;
 };
