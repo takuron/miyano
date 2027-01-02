@@ -1,6 +1,6 @@
 # MiyaNoKagami · D1 数据库字段规范 v1
 
-**实现状态：十一张表和迁移已实现，服务端收集、存储与[设备及历史读取](../api/query.md)已接入。** 第 9 节给出[迁移目录](../../migrations)和本地验证步骤。展示界面、外部指标拉取和[端点流量差分](#53-任意两个历史点的流量差分后续读取规则)仍为后续设计。账号和探针入口不在本规范内。
+**实现状态：十一张表和迁移已实现，服务端收集、存储与[设备及历史读取](../api/query.md)已接入。** 第 9 节给出[迁移目录](../../migrations)和本地验证步骤。[端点流量差分](#53-任意两个历史点的流量差分)已实现，展示界面和外部指标拉取尚未实现。账号和探针入口不在本规范内。
 
 依据 [Report v1](https://github.com/takuron/miyano/blob/main/protocol/spec/report.md)、[传输规范第 6 节](https://github.com/takuron/miyano/blob/main/protocol/spec/transport.md)、[字段规则](https://github.com/takuron/miyano/blob/main/protocol/spec/fields.md) 和[字段总表修订 10](https://github.com/takuron/miyano/blob/main/protocol/reference/field-registry.json)。线上格式不变。数据库的类型转换、摘要和历史短键仅在 Board 内使用。
 
@@ -309,7 +309,7 @@ WSS 与 POST 跨实例共用三个名额。D1 执行原子条件更新时取一�
 
 容量、CPU 占用率以百分比表示，网络和磁盘速率以 B/s 表示，三种延迟以 ms 表示。`load.avg` 只保留 1 分钟分量。新增同类曲线可使用该列的新短键，已经分配的短键和单位保持稳定。
 
-### 5.3 任意两个历史点的流量差分（后续读取规则）
+### 5.3 任意两个历史点的流量差分
 
 取同一设备两个仍在窗口内的历史点 A、B，满足 A.reported_at < B.reported_at。第 9.1 节的查询从两个 `net` 对象取数。每个方向独立判定，任一端缺少该方向或连续段不同，实际区间流量为未知。两端都有值但连续性不足时，内部差值仅表示两次提交间新确认的字节数，不得分摊到缺失时段。
 

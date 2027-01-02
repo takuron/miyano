@@ -101,13 +101,13 @@ pub(crate) fn upgrade(endpoint: &Endpoint, time: u64) -> String {
 struct AckVisitor;
 
 impl<'de> Visitor<'de> for AckVisitor {
-    type Value = u64;
+    type Value = Ack;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a v1 acknowledgement object")
     }
 
-    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<u64, M::Error> {
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Ack, M::Error> {
         let mut at = None;
         let mut status = None;
         let mut extensions = HashSet::new();
@@ -123,6 +123,10 @@ impl<'de> Visitor<'de> for AckVisitor {
             return Err(M::Error::custom("Invalid ACK status"));
         }
         at.filter(|v| (1..=9_007_199_254_740_991).contains(v))
+            .map(|at| Ack {
+                at,
+                stored: status.as_deref() == Some("stored"),
+            })
             .ok_or_else(|| M::Error::custom("Invalid ACK time"))
     }
 }
@@ -188,9 +192,21 @@ impl<'de> Visitor<'de> for Extension {
     }
 }
 
+/// Verified acknowledgement for one report.
+// // 已验签的单份报告确认。
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Ack {
+    /// Echoed Unix time in seconds.
+    // // 回显的 Unix 秒。
+    pub(crate) at: u64,
+    /// Whether the Board stored this report.
+    // // 面板是否实际保存了本报告。
+    pub(crate) stored: bool,
+}
+
 /// Authenticates an ACK and returns the echoed report time, if valid.
 // // 验证 ACK，成功时返回回显的汇报时间。
-pub(crate) fn ack(endpoint: &Endpoint, packet: &[u8], time: u64) -> Option<u64> {
+pub(crate) fn ack(endpoint: &Endpoint, packet: &[u8], time: u64) -> Option<Ack> {
     if !(60..=LIMIT).contains(&packet.len())
         || packet[..2] != [1, 0x81]
         || packet[2..18] != *endpoint.uuid.as_bytes()
@@ -350,8 +366,20 @@ mod tests {
                 bytes.extend(tag.as_ref());
                 if extra.is_empty() {
                     assert_eq!(hex(tag.as_ref()), ack_tag);
-                    assert_eq!(ack(&endpoint, &bytes, time + 30), Some(t));
-                    assert_eq!(ack(&endpoint, &bytes, time - 5), Some(t));
+                    assert_eq!(
+                        ack(&endpoint, &bytes, time + 30),
+                        Some(Ack {
+                            at: t,
+                            stored: status == "stored"
+                        })
+                    );
+                    assert_eq!(
+                        ack(&endpoint, &bytes, time - 5),
+                        Some(Ack {
+                            at: t,
+                            stored: status == "stored"
+                        })
+                    );
                 } else {
                     assert_eq!(ack(&endpoint, &bytes, time), None);
                 }
@@ -377,11 +405,17 @@ mod tests {
             check(
                 r#"{"extra":[{"a":"x:\"y\\"},{"a":[null,true,-1,2,3.2,{"status":false}]}],"status":"stored","reported_at":100}"#
             ),
-            Some(100)
+            Some(Ack {
+                at: 100,
+                stored: true
+            })
         );
         assert_eq!(
             check(r#"{"reported_at":100,"st\u0061tus":"ignored","x":{"a":1},"y":{"a":2}}"#),
-            Some(100)
+            Some(Ack {
+                at: 100,
+                stored: false
+            })
         );
         for json in [
             r#"{"status":"stored","reported_at":100,"st\u0061tus":"ignored"}"#,

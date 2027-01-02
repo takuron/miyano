@@ -16,6 +16,13 @@ async function master(env: App.WorkerEnv) {
 		'AES-GCM', false, ['encrypt', 'decrypt']);
 }
 
+/** 仅验证通知主密钥能否载入，不试发消息或读取已有凭证。 */
+export async function notificationKeyStatus(env: App.WorkerEnv) {
+	if (!env.NOTIFICATION_MASTER_KEY_V1) return 'disabled';
+	try { await master(env); return 'ok'; }
+	catch { return 'error'; }
+}
+
 function params(id: string, type: string, revision: number, iv: Uint8Array<ArrayBuffer>) {
 	return { name: 'AES-GCM', iv, additionalData: encoder.encode(`kagami/notify/v1|${id}|${type}|1|${revision}`) };
 }

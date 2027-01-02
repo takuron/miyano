@@ -1,6 +1,8 @@
 use super::schedule::Schedule;
 use crate::config::BoardSettings;
-use crate::data::{Fields, Snapshot, Status};
+#[cfg(test)]
+use crate::data::Fields;
+use crate::data::Snapshot;
 use crate::report::{self, Policy};
 use std::{num::NonZeroU64, time::Duration};
 use tokio::{runtime::Runtime, sync::watch};
@@ -12,7 +14,7 @@ pub(super) struct BoardController {
     interval: NonZeroU64,
     schedule: Schedule,
     last: Option<u64>,
-    latest: watch::Sender<Option<(u64, Status, Fields)>>,
+    latest: watch::Sender<Option<super::worker::Prepared>>,
 }
 
 impl BoardController {
@@ -68,8 +70,12 @@ impl BoardController {
     pub(super) fn prepare(&mut self, snapshot: &Snapshot, at: u64) {
         self.last = Some(at);
         let fields = report::report_fields(&self.policy, self.interval, snapshot);
-        self.latest
-            .send_replace(Some((at, snapshot.status, fields)));
+        self.latest.send_replace(Some((
+            at,
+            snapshot.status,
+            fields,
+            report::Reading::select(&self.policy, snapshot.traffic),
+        )));
     }
 
     #[cfg(test)]

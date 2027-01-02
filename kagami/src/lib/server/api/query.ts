@@ -14,6 +14,7 @@ const selectors = ['fields', 'category'];
 const sampling = ['range', 'points', 'end'];
 const keys = {
 	list: ['all', 'page', 'page_size', 'style'],
+	stats: ['range', 'start', 'end'], traffic: ['range', 'start', 'end'],
 	detail: selectors, fields: [] as string[], history: [...selectors, 'at'],
 	trends: [...selectors, ...sampling], 'status-dots': sampling
 };
@@ -21,7 +22,7 @@ const keys = {
 /** 校验设备子路径，区分不支持的路由和格式错误的设备标识。 */
 export function matchQuery(tail: string) {
 	if (!tail) return { kind: 'list' as const, uuid: '' };
-	const match = /^\/([^/]+)(?:\/(fields|history|trends|status-dots))?$/.exec(tail);
+	const match = /^\/([^/]+)(?:\/(fields|history|trends|status-dots|stats|traffic))?$/.exec(tail);
 	if (!match) return null;
 	return { kind: (match[2] ?? 'detail') as Exclude<keyof typeof keys, 'list'>, uuid: match[1] };
 }
@@ -33,7 +34,8 @@ function integer(raw: string | null, min = 0, max = Number.MAX_SAFE_INTEGER) {
 }
 
 function selection(params: URLSearchParams, kind: keyof typeof keys) {
-	if (kind === 'status-dots') return { ids: ['status.trend'], explicit: true };
+	if (kind === 'traffic') return { ids: ['net.tx_total_bytes.trend', 'net.rx_total_bytes.trend'], explicit: true };
+	if (kind === 'stats' || kind === 'status-dots') return { ids: ['status.trend'], explicit: true };
 	const category = params.get('category');
 	const fields = params.get('fields');
 	const ids = kind === 'detail' ? currentIds :
@@ -51,7 +53,7 @@ function selection(params: URLSearchParams, kind: keyof typeof keys) {
 	return { ids: requested, explicit: true };
 }
 
-/** 六个查询共用凭证、参数校验和错误映射，时间在请求内固定。 */
+/** 设备查询共用凭证、参数校验和错误映射，时间在请求内固定。 */
 export async function query(request: Request, env: App.WorkerEnv,
 	route: NonNullable<ReturnType<typeof matchQuery>>, params: URLSearchParams, defer?: Defer) {
 	const { kind, uuid } = route;
@@ -78,7 +80,15 @@ export async function query(request: Request, env: App.WorkerEnv,
 	const base = { uuid, admin, now };
 	const select = selection(params, kind);
 	let input;
-	if (kind === 'trends' || kind === 'status-dots') {
+	if (kind === 'stats' || kind === 'traffic') {
+		const end = integer(params.get('end') ?? String(Math.floor(now / 1000)), 60, Math.floor(now / 1000));
+		if (params.has('start') && params.has('range')) throw invalid();
+		const days = windows.get(params.get('range') ?? '24h');
+		if (!days) throw invalid();
+		const start = params.has('start') ? integer(params.get('start')) : end - days * 86400;
+		if (start < 0 || end - start < 60 || end - start > 30 * 86400) throw invalid();
+		input = { ...base, ...select, kind, start, end };
+	} else if (kind === 'trends' || kind === 'status-dots') {
 		const days = windows.get(params.get('range') ?? '');
 		if (!days) throw invalid();
 		const seconds = Math.floor(now / 1000);

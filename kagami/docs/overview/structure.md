@@ -45,6 +45,8 @@ kagami/
     ├── overview/
     │   └── structure.md       项目结构
     ├── guide/
+    │   ├── presentation.md   展示契约
+    │   ├── upgrades.md       升级方案
     │   └── config.md           全局配置表、只读信息和修改方法
     ├── api/                   HTTP 与 SSR 接口契约
     └── backend/               接收、存储、巡查、配置和展示规范
@@ -58,6 +60,7 @@ kagami/
 |---|---|---|
 | Worker 入口 | [src/worker.ts](../../src/worker.ts) | 优先分派 API 与探针上报，处理 `0 */4 * * *` Cron，导出调度 DO，其余请求交给 SvelteKit 适配器 |
 | HTTP 与 SSR API | [src/lib/server/api/](../../src/lib/server/api) | [router.ts](../../src/lib/server/api/router.ts) 分派请求并提供请求专属客户端；[auth.ts](../../src/lib/server/api/auth.ts) 和 [credentials.ts](../../src/lib/server/api/credentials.ts) 处理登录、JWT 与密码；[settings.ts](../../src/lib/server/api/settings.ts) 限定设置读写与只读信息、提供模板目录和预览；[device-admin.ts](../../src/lib/server/api/device-admin.ts) 管理设备；[query.ts](../../src/lib/server/api/query.ts) 处理查询参数和权限；[errors.ts](../../src/lib/server/api/errors.ts) 定义错误响应 |
+| 运维与区间查询 | [operations.ts](../../src/lib/server/api/operations.ts) | 面板和通知健康检查，[maintenance.ts](../../src/lib/server/storage/maintenance.ts) 执行单次确认的清理，[intervals.ts](../../src/lib/server/storage/intervals.ts) 计算时间覆盖和流量端点差值 |
 | 上报协议 | [src/lib/server/protocol/](../../src/lib/server/protocol) | [router.ts](../../src/lib/server/protocol/router.ts) 匹配入口，[socket.ts](../../src/lib/server/protocol/socket.ts) 处理 WSS 与握手观测，[http.ts](../../src/lib/server/protocol/http.ts) 处理 POST，[report.ts](../../src/lib/server/protocol/report.ts) 负责逐包验签、解析、提交与 ACK，[packet.ts](../../src/lib/server/protocol/packet.ts) 和 [auth.ts](../../src/lib/server/protocol/auth.ts) 处理包头与凭证 |
 | 入库转换 | [src/lib/server/ingest/](../../src/lib/server/ingest) | [catalog.ts](../../src/lib/server/ingest/catalog.ts) 维护字段目录，[fields.ts](../../src/lib/server/ingest/fields.ts) 校验和转换值，[observations.ts](../../src/lib/server/ingest/observations.ts) 提取接入观测，[snapshot.ts](../../src/lib/server/ingest/snapshot.ts) 构造快照与历史点，[traffic.ts](../../src/lib/server/ingest/traffic.ts) 计算累计流量 |
 | 存储与查询 | [src/lib/server/storage/](../../src/lib/server/storage) | [devices.ts](../../src/lib/server/storage/devices.ts) 管理登记、启停和凭证；[display.ts](../../src/lib/server/storage/display.ts) 维护六种展示模板并计算公开字段；[queries.ts](../../src/lib/server/storage/queries.ts) 和 [trends.ts](../../src/lib/server/storage/trends.ts) 读取设备、历史与趋势；[reports.ts](../../src/lib/server/storage/reports.ts) 裁决并提交报告；[settings.ts](../../src/lib/server/storage/settings.ts) 管理分类配置；[auth-state.ts](../../src/lib/server/storage/auth-state.ts) 维护会话与限流；[edge-cache.ts](../../src/lib/server/storage/edge-cache.ts) 和 [series-cache.ts](../../src/lib/server/storage/series-cache.ts) 提供后端缓存；[inspection.ts](../../src/lib/server/storage/inspection.ts) 批量读取设备时钟、查询候选分钟槽并原子复核、写入历史状态 |

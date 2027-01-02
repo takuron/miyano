@@ -2,11 +2,11 @@
 
 **实现状态：已实现。** 管理员登录、刷新、身份查询和注销接口已接入；登录页面尚未实现。现有 [Worker](../../src/worker.ts) 优先分派 [API](../../src/lib/server/api/router.ts)，再处理探针与 SvelteKit 请求。认证实现见[管理员认证](authentication.md)，存储见[分类配置](../backend/settings.md)。
 
-认证、查询、设置、HTTP 探测和通知统一使用 `/api/v1/*`，不提供无版本别名。[数据查询 API](query.md)支持机器列表、详情、可查询字段、最近历史、趋势及状态点图。六个 GET 接口均可选传管理员 Access JWT。缺省按公开权限查询，验证成功后按请求范围返回管理员数据，验证失败时返回错误。已有认证接口的凭证要求保持不变。
+认证、查询、设置、HTTP 探测和通知统一使用 `/api/v1/*`，不提供无版本别名。[数据查询 API](query.md)支持机器列表、详情、可查询字段、最近历史、趋势、状态点图、可用性及区间流量。八个 GET 接口均可选传管理员 Access JWT。缺省按公开权限查询，验证成功后按请求范围返回管理员数据，验证失败时返回错误。已有认证接口的凭证要求保持不变。
 
 [面板设置 API v1](settings.md)支持按类别和单项读取、版本条件保存与重置、只读部署信息和权限预览。
 
-[单机管理 API v1](device-admin.md)提供带初始配置的设备登记、单机管理参数读取与修改、密钥轮换和删除操作。管理员查看私有机器的监控数据仍使用带 Access JWT 的查询 API。
+[单机管理 API v1](device-admin.md)提供精简后台列表、接入诊断、带初始配置的设备登记、单机管理参数读取与修改、密钥轮换和删除操作。管理员查看私有机器的监控数据仍使用带 Access JWT 的查询 API。
 
 [HTTP 探测 API](http-checks.md)提供独立的公开列表、详情、散点和比率统计。管理员可读取所有可见性级别的目标，管理配置并分页查看日志。
 
@@ -45,7 +45,7 @@
 
 **当前接入。** Worker 向适配器只传入 ASSETS 和请求专属的 `platform.env.api`。其 `me()`、`login()`、`refresh()` 和 `logout()` 直接复用原请求的方法、头和请求体，返回与 HTTP 相同的 Response。POST 仅能在原始 JSON 提交中调用一次，调用前不要消费请求体。页面查询串不作为认证或管理写接口的参数。例如在 `/admin?tab=1` 调用 `me()` 时只核验原请求身份，直接请求 `/api/v1/auth/me?tab=1` 仍返回 400。原生表单编码不符合 JSON 请求体要求。
 
-设备查询使用同一客户端的 `devices(params)`、`device(uuid, params)`、`fields(uuid)`、`history(uuid, params)`、`trends(uuid, params)` 和 `statusDots(uuid, params)`。参数名与 HTTP 查询串一致。[单机管理客户端](device-admin.md#请求边界)提供独立的配置读取和写操作。查询客户端仅在 `/admin` 和 `/admin/` 下的页面保留原请求凭证，其他页面的查询去除 Cookie 和 Authorization。路径不能代替鉴权。Vite 页面开发模式不提供此客户端。首页已移除绑定自检，后端由[隔离测试](../../tests/auth.test.mjs)验证。
+设备查询使用同一客户端的 `devices(params)`、`device(uuid, params)`、`fields(uuid)`、`history(uuid, params)`、`trends(uuid, params)`、`statusDots(uuid, params)`、`deviceStats(uuid, params)` 和 `deviceTraffic(uuid, params)`。参数名与 HTTP 查询串一致。[单机管理客户端](device-admin.md#请求边界)提供独立的配置读取和写操作。查询客户端仅在 `/admin` 和 `/admin/` 下的页面保留原请求凭证，其他页面的查询去除 Cookie 和 Authorization。路径不能代替鉴权。Vite 页面开发模式不提供此客户端。首页已移除绑定自检，后端由[隔离测试](../../tests/auth.test.mjs)验证。
 
 **验收。** 对同一接口分别通过 HTTP 和内部函数提交匿名、有效、过期、已撤销、跨源及非法参数请求，对照相同缓存状态下的结果、错误码、可见字段与副作用。覆盖直接访问子页面、并行加载、预加载及不同请求间身份隔离。检查依赖边界和适配器传参，构造无后端绑定的页面环境验证渲染。移除 SSR 后 HTTP API 测试仍须独立通过。
 

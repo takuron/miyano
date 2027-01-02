@@ -408,3 +408,104 @@ test('HTTP 阈值可一次跨越旧超时，并发提交仅一组生效', async 
 	const reset = await call(settings + '/http_check/reset', { degrade_ms_revision: 1, timeout_ms_revision: 1 });
 	assert.deepEqual(reset, { values: { degrade_ms: 500, timeout_ms: 5000 }, revisions: { degrade_ms: 2, timeout_ms: 2 } });
 });
+
+test('专属管理列表只返回风格零，诊断和运行健康仅向管理员开放', async () => {
+	await call(root, initial);
+	await call(root, undefined, 401, {});
+	await call(root + '?style=1', undefined, 400);
+	await call(root + '?page=1&page=1', undefined, 400);
+	const data = await call(root + '?page=1&page_size=1');
+	assert.deepEqual(data.items, [{ device_uuid: id, name: '测试', description: null, status: null }]);
+	assert.deepEqual(await read(page().adminDevices({ style: 0, page_size: 1 })), data);
+	await read(page(undefined, bearer, '/').adminDevices(), 401);
+	await call(path + '/diagnostics', undefined, 401, {});
+	const info = await read(page().deviceDiagnostics(id));
+	assert.equal(info.first_report_received, false);
+	assert.deepEqual(info.warnings, ['DISABLED']);
+	await call('/api/v1/admin/system/health', undefined, 401, {});
+	const health = await read(page().systemHealth());
+	assert.equal(health.components.schema, 'ok');
+	assert.equal(health.components.notification, 'disabled');
+	assert.equal(health.components.scheduler, 'error');
+	assert.ok(!JSON.stringify(health).includes(env.PSK_MASTER_KEY_V1));
+});
+
+test('状态按时间覆盖，流量严格检查分向权限、端点、连续段和大整数', async () => {
+	await call(root, { ...initial, visibility: 2, enabled: true, expected_report_interval_s: 60,
+		whitelist: ['net.tx_total_bytes.trend'] });
+	const start = Math.floor(Date.now() / 60_000) * 60 - 600;
+	for (const [i, status] of [[0,8],[1,4],[3,0]]) {
+		const at = start + i * 60;
+		const net = { u: (9999999999999999999n + BigInt(i)).toString(), us: start, d: '10', ds: at };
+		await db.prepare('INSERT INTO probe_history(device_uuid,slot,reported_at,status,net) VALUES(?,?,?,?,?)')
+			.bind(id, at / 60 % 43200, at, status, JSON.stringify(net)).run();
+	}
+	const params = { start, end: start + 240 };
+	const stats = await read(page().deviceStats(id, params));
+	assert.deepEqual(stats.stats, { normal_seconds: 60, degraded_seconds: 60, offline_seconds: 60,
+		unknown_seconds: 60, coverage_ratio: .75, availability_ratio: 2/3, normal_ratio: 1/3 });
+	const data = await read(page().deviceTraffic(id, params));
+	assert.deepEqual(data.traffic.tx, { first_at: start, last_at: start + 180, bytes: '3' });
+	assert.equal(data.traffic.rx.bytes, null);
+	const pub = await call(detail + '/traffic?range=24h', undefined, 200, {});
+	assert.deepEqual(pub.field_status, ['net.rx_total_bytes.trend']);
+	assert.equal(pub.traffic.rx, undefined);
+	assert.equal(pub.traffic.tx.bytes, '3');
+	assert.equal((await call(detail + '/stats', undefined, 200, {})).stats, null);
+	await call(detail + '/traffic?range=7d&start=1', undefined, 400);
+	await call(detail + '/stats?start=100&end=120', undefined, 400);
+	await call(detail + '/stats?range=31d', undefined, 400);
+	await call(detail + '/stats?range=30d');
+});
+
+test('清理必须显式确认并原子消费，保留配置与全库重置相互隔离', async () => {
+	const clear = '/api/v1/admin/system/clear';
+	const prepare = clear + '/prepare';
+	await call(root, initial);
+	await db.prepare('INSERT INTO probe_history(device_uuid,slot,reported_at,status) VALUES(?,1,60,8)').bind(id).run();
+	await db.prepare('INSERT INTO event_input(target_uuid,event_type) VALUES(?,101)').bind(id).run();
+	await call(prepare, { scope: 'all' }, 401, { origin });
+	await call(prepare, { scope: 'all' }, 403, await login('cookie'));
+	await call(clear, { scope: 'all' }, 400);
+	const { token } = await read(page({ scope: 'history' }).prepareClear());
+	await call(clear, { scope: 'all', token, confirm: 'CLEAR ALL' }, 409);
+	const body = { scope: 'history', token, confirm: 'CLEAR HISTORY' };
+	await call(clear, { ...body, confirm: 'CLEAR ALL' }, 400);
+	assert.ok(await db.prepare('SELECT 1 FROM probe_history').first());
+	assert.ok((await read(page(body).clearDatabase())).cleared);
+	assert.equal(await db.prepare('SELECT 1 FROM probe_history').first(), null);
+	assert.equal(await db.prepare('SELECT 1 FROM internal_events').first(), null);
+	await call(path);
+	await db.prepare('INSERT INTO event_input(target_uuid,event_type) VALUES(?,101)').bind(id).run();
+	await call(clear, body, 409);
+	assert.ok(await db.prepare('SELECT 1 FROM internal_events').first());
+	const next = await call(prepare, { scope: 'all' });
+	await call(clear, { scope: 'all', token: next.token, confirm: 'CLEAR ALL' });
+	assert.equal(await db.prepare('SELECT 1 FROM probe_devices').first(), null);
+	assert.equal(await db.prepare('SELECT 1 FROM board_settings').first(), null);
+	await call(root, undefined, 401);
+});
+
+test('确认码过期和 D1 中途失败不清除历史或事件，旧确认不能覆盖新申请', async () => {
+	await call(root, initial);
+	const url = '/api/v1/admin/system/clear';
+	const prepare = async () => ({ scope: 'history', confirm: 'CLEAR HISTORY',
+		token: (await call(url + '/prepare', { scope: 'history' })).token });
+	const expired = await prepare();
+	await db.prepare("UPDATE board_settings SET updated_at=unixepoch()-60 WHERE category='maintenance'").run();
+	await call(url, expired, 409);
+	const old = await prepare();
+	const current = await prepare();
+	await call(url, old, 409);
+	await db.prepare('INSERT INTO probe_history(device_uuid,slot,reported_at,status) VALUES(?,1,60,8)').bind(id).run();
+	await db.prepare('INSERT INTO event_input(target_uuid,event_type) VALUES(?,101)').bind(id).run();
+	await db.prepare("CREATE TRIGGER block_clear BEFORE DELETE ON probe_history BEGIN SELECT RAISE(ABORT,'blocked'); END").run();
+	try {
+		await call(url, current, 503);
+		assert.ok(await db.prepare('SELECT 1 FROM internal_events').first());
+		assert.ok(await db.prepare('SELECT 1 FROM probe_history').first());
+	} finally {
+		await db.prepare('DROP TRIGGER block_clear').run();
+	}
+	await call(url, current);
+});

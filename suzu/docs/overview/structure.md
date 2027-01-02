@@ -19,6 +19,7 @@ suzu/
 │   │   └── architecture.md
 │   ├── guide/
 │   │   ├── config.md
+│   │   ├── services.md
 │   │   └── probe.md
 │   └── assets/
 │       ├── config.example.toml
@@ -62,6 +63,7 @@ suzu/
     └── report/
         ├── policy.rs            字段分级表、权限模板、白名单、黑名单
         ├── suppression.rs       上位屏蔽表与冗余百分比筛选
+        ├── traffic.rs           授权计数、差分和确认起点
         └── builder.rs           构造目标专属字段集合
 ```
 
@@ -76,7 +78,7 @@ suzu/
 | 数据模型 | [data/mod.rs](../../src/data/mod.rs) | [snapshot.rs](../../src/data/snapshot.rs) 定义快照和字段，[store.rs](../../src/data/store.rs) 发布和读取最新快照，[network.rs](../../src/data/network.rs) 保存网卡选择与原始累计读数，[value.rs](../../src/data/value.rs) 约束文本和数值 |
 | 采集 | [probe/mod.rs](../../src/probe/mod.rs) | 各平台采集器在 `probe/` 内按类别组织；[linux.rs](../../src/probe/linux.rs) 共享内核表解析，[disk/](../../src/probe/disk) 和 [network/](../../src/probe/network) 包含平台实现，[status.rs](../../src/probe/status.rs) 读取本地状态文件 |
 | 控制器 | [controller/mod.rs](../../src/controller/mod.rs) | [runtime.rs](../../src/controller/runtime.rs) 管理任务期限，[schedule.rs](../../src/controller/schedule.rs) 提供单调时钟调度，[sampling.rs](../../src/controller/sampling.rs) 是唯一快照写者，[board.rs](../../src/controller/board.rs) 维护每个目标的汇报时钟，[worker.rs](../../src/controller/worker.rs) 处理投递和重试 |
-| 字段组装 | [report/mod.rs](../../src/report/mod.rs) | [policy.rs](../../src/report/policy.rs) 决定哪些字段可发，[builder.rs](../../src/report/builder.rs) 按策略选取字段并补充目标专属值，[suppression.rs](../../src/report/suppression.rs) 省略冗余使用率 |
+| 字段组装 | [report/mod.rs](../../src/report/mod.rs) | [policy.rs](../../src/report/policy.rs) 决定哪些字段可发，[builder.rs](../../src/report/builder.rs) 按策略选取字段并补充目标专属值，[traffic.rs](../../src/report/traffic.rs) 按单个 Board 维护流量起点和在途终点，[suppression.rs](../../src/report/suppression.rs) 省略冗余使用率 |
 | 协议 | [protocol.rs](../../src/protocol.rs) | 编码 v1 Report、冻结原始 JSON、签发和验证消息 |
 | 传输 | [transport.rs](../../src/transport.rs) | 管理 WSS 心跳、POST 请求和通道异常，不读取快照或解释指标 |
 

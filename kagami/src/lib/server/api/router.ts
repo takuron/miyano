@@ -1,3 +1,4 @@
+import { operations } from './operations.ts';
 import { matchNotifications, notificationsApi } from './notifications.ts';
 import type { Defer } from '../storage/series-cache.ts';
 import type * as CF from '@cloudflare/workers-types';
@@ -18,6 +19,9 @@ const checks = version + 'http-checks';
 const adminChecks = version + 'admin/http-checks';
 const settings = version + 'admin/settings';
 const notifications = version + 'admin/notifications/';
+const clear = version + 'admin/system/clear';
+const systemHealth = version + 'admin/system/health';
+const notificationHealth = notifications + 'health';
 const health = version + 'admin/scheduler/health';
 const adminDevices = version + 'admin/devices';
 const routes = new Map([['login', 'POST'], ['refresh', 'POST'], ['me', 'GET'], ['logout', 'POST']]);
@@ -73,22 +77,26 @@ async function readBody(request: CF.Request) {
 }
 
 async function dispatch(request: CF.Request, env: App.WorkerEnv, path: string, source: 'http' | 'page' = 'http', defer?: Defer) {
+	const operation = path === clear ? 'clear' : path === clear + '/prepare' ? 'prepare' :
+		path === systemHealth ? 'system' : path === notificationHealth ? 'notification' : null;
 	const devicePath = path === devices || path.startsWith(devices + '/');
 	const adminPath = path === adminDevices || path.startsWith(adminDevices + '/');
 	const check = matchHttpCheck(path);
 	const notify = matchNotifications(path);
 	const setting = matchSettings(path);
-	const cache = path === settings || path.startsWith(settings + '/') || notify || check || devicePath || adminPath || path === health ? 'private, no-store' : 'no-store';
+	const cache = operation || path === settings || path.startsWith(settings + '/') || notify || check || devicePath || adminPath || path === health ? 'private, no-store' : 'no-store';
 	try {
 		// 页面查询串只供页面路由使用。内部目标由客户端固定，仍校验原始来源、方法和请求体。
 		const url = new URL(request.url);
 		const action = path.slice(prefix.length);
 		const route = devicePath ? matchQuery(path.slice(devices.length)) : null;
-		const management = adminPath ? matchAdminDevice(path.slice(adminDevices.length)) : null;
-		const method = notify?.method ?? setting?.method ?? check?.method ?? management?.method ?? (route || path === health ? 'GET' : path.startsWith(prefix) && routes.get(action));
+		const management = adminPath ? matchAdminDevice(path.slice(adminDevices.length), request.method) : null;
+		const operationMethod = operation && (operation === 'prepare' || operation === 'clear' ? 'POST' : 'GET');
+		const method = operationMethod ?? notify?.method ?? setting?.method ?? check?.method ?? management?.method ??
+			(route || path === health ? 'GET' : path.startsWith(prefix) && routes.get(action));
 		if (!method) throw new ApiError(404, 'NOT_FOUND');
-		if (method !== request.method) throw new ApiError(405, 'METHOD_NOT_ALLOWED', { Allow: method });
-		const acceptsQuery = notify?.action === 'list' || path === settings || route || (check && (!check.admin || check.action === 'logs'));
+		if (method !== request.method) throw new ApiError(405, 'METHOD_NOT_ALLOWED', { Allow: path === adminDevices ? 'GET, POST' : method });
+		const acceptsQuery = management?.action === 'list' || notify?.action === 'list' || path === settings || route || (check && (!check.admin || check.action === 'logs'));
 		if (url.protocol !== 'https:' || (!acceptsQuery && source === 'http' && request.url.includes('?')) || request.url.includes('#') ||
 			request.url.includes('\\') || url.username || url.password || request.headers.has('Upgrade')) {
 			throw new ApiError(400, 'INVALID_REQUEST');
@@ -96,7 +104,8 @@ async function dispatch(request: CF.Request, env: App.WorkerEnv, path: string, s
 		if (request.bodyUsed) throw new ApiError(400, 'INVALID_REQUEST');
 		const body = await readBody(request);
 		let data;
-		if (notify) data = await notificationsApi(request, env, notify, url.searchParams, body);
+		if (operation) data = await operations(request, env, operation, body);
+		else if (notify) data = await notificationsApi(request, env, notify, url.searchParams, body);
 		else if (setting) data = await settingsApi(request, env, setting, body);
 		else if (check) data = await httpCheckApi(request, env, check, source === 'page' ? new URLSearchParams() : url.searchParams, body, defer);
 		else if (path === health) {
@@ -123,6 +132,7 @@ export function apiRequest(request: CF.Request, env: App.WorkerEnv, defer?: Defe
 }
 
 type Category = 'probe' | 'display' | 'scheduler' | 'http_check';
+type IntervalParams = { range?: '24h' | '1d' | '7d' | '30d'; start?: number; end?: number };
 type Selector = { fields?: string; category?: string };
 type WindowParams = { range: '24h' | '1d' | '7d' | '30d'; points: number; end?: number };
 
@@ -135,7 +145,7 @@ function deviceClient(request: CF.Request, env: App.WorkerEnv, defer?: Defer) {
 	function get(uuid: string | null, suffix: string, params: object, base = devices) {
 		const url = new URL(base, page);
 		// 不允许参数改变路由层级，格式错误由 HTTP 和内部客户端的同一校验处理。
-		if (uuid !== null || base === adminDevices) url.pathname += '/' + segment(uuid) + suffix;
+		if (uuid !== null || suffix) url.pathname += '/' + segment(uuid) + suffix;
 		for (const [key, value] of Object.entries(params)) {
 			if (value !== undefined) url.searchParams.append(key, String(value));
 		}
@@ -179,8 +189,18 @@ function deviceClient(request: CF.Request, env: App.WorkerEnv, defer?: Defer) {
 		createHttpCheck: () => write('', adminChecks),
 		updateHttpCheck: (id: string) => write('/' + segment(id) + '/update', adminChecks),
 		deleteHttpCheck: (id: string) => write('/' + segment(id) + '/delete', adminChecks),
-		notificationList: (kind: 'channels' | 'bindings' | 'events' | 'deliveries', before?: string) =>
-			get(null, '', { before }, notifications + settingPart(kind)),
+		prepareClear: () => write('/prepare', clear),
+		clearDatabase: () => write('', clear),
+		systemHealth: () => get(null, '', {}, systemHealth),
+		notificationHealth: () => get(null, '', {}, notificationHealth),
+		adminDevices: (params: { page?: number; page_size?: number; style?: number } = {}) => get(null, '', params, adminDevices),
+		deviceDiagnostics: (uuid: string) => get(uuid, '/diagnostics', {}, adminDevices),
+		deviceStats: (uuid: string, params: IntervalParams = {}) => get(uuid, '/stats', params),
+		deviceTraffic: (uuid: string, params: IntervalParams = {}) => get(uuid, '/traffic', params),
+		notificationList: (kind: 'channels' | 'bindings' | 'events' | 'deliveries', before?: string | number,
+			filters: { device_uuid?: string; http_check_uuid?: string; target_uuid?: string; target_type?: 'device' | 'http';
+				event_type?: number; channel_id?: string; event_id?: number; state?: string } = {}) =>
+			get(null, '', { ...filters, before }, notifications + settingPart(kind)),
 		notificationDetail: (kind: 'channels' | 'bindings', id: string) => get(id, '', {}, notifications + settingPart(kind)),
 		createNotification: (kind: 'channels' | 'bindings') => write('/create', notifications + settingPart(kind)),
 		updateNotification: (kind: 'channels' | 'bindings', id: string) => write('/' + segment(id) + '/update', notifications + settingPart(kind)),
@@ -188,7 +208,7 @@ function deviceClient(request: CF.Request, env: App.WorkerEnv, defer?: Defer) {
 		testNotification: (id: string) => write('/' + segment(id) + '/test', notifications + 'channels'),
 		schedulerHealth: () => get(null, '', {}, health),
 		registerDevice: () => write(''),
-		deviceConfig: (uuid: string) => get(uuid, '', {}, adminDevices),
+		deviceConfig: (uuid: string) => get(segment(uuid), '', {}, adminDevices),
 		updateDevice: (uuid: string) => write('/' + segment(uuid) + '/update'),
 		rotateDevicePsk: (uuid: string) => write('/' + segment(uuid) + '/rotate-psk'),
 		deleteDevice: (uuid: string) => write('/' + segment(uuid) + '/delete'),

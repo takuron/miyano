@@ -39,7 +39,7 @@ config_version = 1
 # 若不希望目标收到主机名和私网地址，设置 blacklist = ["system.hostname", "network.private_ip"]。
 # default 下如需发送状态公告，可设置 whitelist = ["message"]。
 # 如需分享本地采样时间，可将 "agent.sampled_at" 加入白名单。汇报时间始终随报告发送。
-# 区间流量功能实现后，按需将 whitelist 改为 ["net.window_start", "net.tx_bytes", "net.rx_bytes"]。
+# 如需区间流量，将 whitelist 改为 ["net.window_start", "net.tx_bytes", "net.rx_bytes"]。
 # whitelist = []
 # blacklist = []
 

@@ -9,6 +9,7 @@ mod linux;
 mod load;
 mod memory;
 mod network;
+pub(crate) use network::list_interfaces;
 mod os;
 #[cfg(target_os = "linux")]
 mod pressure;

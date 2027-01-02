@@ -258,7 +258,9 @@ test('保底唤醒恢复丢失提醒，HTTP 满批时只发一条，下一轮继
 	await remind('check');
 	await scheduler.alarm();
 	assert.equal(sent.length, 3);
-	assert.ok(sent[0].includes('一'));
+	// 同批并行投递，异步解密完成的先后顺序不固定。
+	assert.equal(sent.filter(text => text.includes('一')).length, 1);
+	assert.equal(sent.filter(text => text.includes('二')).length, 1);
 	await report(2, 0, '三');
 	await remind('events');
 	await remind('events');
@@ -316,4 +318,31 @@ test('邮件抑制、移除密钥与损坏凭证不会泄露错误详情或误�
 	assert.ok(items.every(j => j.state === 'failed'));
 	delete env.NOTIFICATION_MASTER_KEY_V1;
 	await call('channels/create', telegram, 503);
+});
+
+test('通知筛选、待发总量和成功摘要共享鉴权，投递删除后保留接受时间', async t => {
+	await call('health', undefined, 401, {});
+	const channel = await create(telegram);
+	await bind(channel);
+	for (let i = 0; i < 5; i++) await db.prepare('INSERT INTO event_input(target_uuid,event_type,message) VALUES(?,107,?)').bind(target, '公告' + i).run();
+	await matchEvents(db, Date.now());
+	assert.equal((await call('health')).counts.pending, 5);
+	const query = 'events?target_uuid=' + target + '&target_type=device&event_type=107';
+	const { items } = await call(query);
+	assert.equal(items.length, 5);
+	assert.equal((await call(query + '&before=' + items[1].id)).items.length, 3);
+	assert.equal((await call('events?target_type=http')).items.length, 0);
+	assert.equal((await call('bindings?device_uuid=' + target)).items.length, 1);
+	assert.equal((await call('deliveries?state=pending&event_id=' + items[0].id + '&channel_id=' + channel)).items.length, 1);
+	await call('events?state=pending', undefined, 400);
+	await call('deliveries?state=failed&state=retry', undefined, 400);
+	t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+	await dispatch(2);
+	const health = (await (await apiClient(request('/admin'), env).notificationHealth()).json()).data;
+	assert.equal(health.counts.pending, 3);
+	assert.equal(health.accepted_count, 2);
+	assert.equal((await call('channels/' + channel)).item.accepted_count, 2);
+	await call('channels/' + channel + '/delete', { revision: 1 });
+	assert.equal(await db.prepare("SELECT 1 FROM board_settings WHERE category GLOB 'notify:*'").first(), null);
+	assert.ok(health.last_accepted_at > 0);
 });

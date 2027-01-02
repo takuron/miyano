@@ -1,3 +1,4 @@
+import { intervalData, type Interval } from './intervals.ts';
 import type { D1Database } from '@cloudflare/workers-types';
 import { catalog, type Fields, type Groups } from '../ingest/catalog.ts';
 import { capacity } from '../ingest/snapshot.ts';
@@ -8,7 +9,7 @@ import { cachedSeries, type Defer } from './series-cache.ts';
 
 type Base = { admin: boolean; now: number };
 type Window = ReturnType<typeof alignedGrid> & { kind: 'trends' | 'status-dots'; origin: string; defer?: Defer };
-type HistoryRequest = { kind: 'history'; at: number } | Window;
+type HistoryRequest = Interval | { kind: 'history'; at: number } | Window;
 type QueryBase = Base & { uuid: string; ids: string[]; explicit: boolean };
 type DeviceQuery = QueryBase & ({ kind: 'detail' } | { kind: 'fields' } | HistoryRequest);
 
@@ -100,11 +101,14 @@ function historicalValue(id: string) {
 type Value = number | string | null;
 
 async function history(db: D1Database, input: QueryBase & HistoryRequest,
-	ids: string[], { reported_at: latest, generation }: Device) {
+	ids: string[], { reported_at: latest, generation, expected_report_interval_s: period }: Device) {
 	const { uuid, now } = input;
 	const last = Math.max(Math.floor(now / 60000), Math.floor((latest ?? 0) / 60));
 	const lower = (last - 43199) * 60;
 	const upper = (last + 1) * 60;
+	if (input.kind !== 'history' && !('points' in input)) {
+		return intervalData(db, input, ids, lower, period);
+	}
 	const values = ids.map(historicalValue);
 	if (input.kind === 'history') {
 		const select = `SELECT reported_at,${values.join(',')} FROM probe_history
@@ -139,6 +143,7 @@ export async function queryDevice(db: D1Database, input: DeviceQuery) {
 		projection = [summary, 'd.tags,d.group_name,d.region,d.location,d.provider,l.reported_at,l.edge_at_ms,l.edge_source',
 			...[...columns].map(key => 'l.' + key)].join(',');
 	} else if (kind !== 'fields') projection += ',l.reported_at';
+	if (kind === 'stats') projection += ',d.expected_report_interval_s';
 	if (kind === 'trends' || kind === 'status-dots') {
 		// 复用登记时的随机标识，防止删除后用同一 UUID 重新登记时命中旧曲线。
 		projection += ",(SELECT hex(nonce)||':'||d.history_revision FROM probe_credentials c WHERE c.device_uuid=d.device_uuid) AS generation";
@@ -167,4 +172,28 @@ export async function queryDevice(db: D1Database, input: DeviceQuery) {
 	const denied = input.explicit ? input.ids.filter(id => !canRead(id)) : [];
 	if (kind === 'detail') return detail(row, columns, ids, denied, now);
 	return { device_uuid: uuid, field_status: denied, ...await history(db, input, ids, row) };
+}
+
+/** 返回单机接入事实和可解释的异常，不根据未认证流量推断密钥错误。 */
+export async function diagnostics(db: D1Database, uuid: string, now: number) {
+	const row = await db.prepare(`SELECT ${summary},d.enabled,l.reported_at,c.updated_at,c.created_at,d.inspection_from_ms,
+		json_extract(l.agent,'$."agent.interval_s"') AS actual
+		FROM probe_devices d JOIN probe_credentials c USING(device_uuid)
+		LEFT JOIN probe_latest l USING(device_uuid) WHERE d.device_uuid=?`).bind(uuid)
+		.first<Summary & { enabled: number; reported_at: number | null; created_at: number; inspection_from_ms: number; updated_at: number; actual: number | null }>();
+	if (!row) return null;
+	const observed = inspection(row, now);
+	const warnings = [];
+	if (!row.enabled) warnings.push('DISABLED');
+	else if (observed === null) {
+		const elapsed = now - Math.max(row.created_at * 1000, row.inspection_from_ms);
+		warnings.push(elapsed >= row.expected_report_interval_s * row.offline_after_periods * 1000
+			? 'FIRST_REPORT_OVERDUE' : 'AWAITING_FIRST_REPORT');
+	} else if (observed !== 8) warnings.push('REPORT_OVERDUE');
+	if (row.actual != null && Number(row.actual) !== row.expected_report_interval_s) warnings.push('INTERVAL_MISMATCH');
+	return { device_uuid: uuid, enabled: !!row.enabled, observed_at: Math.floor(now / 1000),
+		first_report_received: row.received_ms !== null, last_reported_at: row.reported_at,
+		last_received_at: row.received_ms === null ? null : Math.floor(row.received_ms / 1000),
+		expected_interval_s: row.expected_report_interval_s, reported_interval_s: row.actual,
+		declared_status: row.status, inspection_status: observed, credential_updated_at: row.updated_at, warnings };
 }

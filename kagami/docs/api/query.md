@@ -1,6 +1,6 @@
 # MiyaNoKagami 数据查询 API v1
 
-**实现状态：已实现。** 六个 GET 接口共用可选管理员 Access JWT，展示页面尚未实现。仅接受 `/api/v1/*`，无版本和其他版本的路径返回 404。`{uuid}` 代表设备 UUID。
+**实现状态：已实现。** 八个 GET 接口共用可选管理员 Access JWT，展示页面尚未实现。仅接受 `/api/v1/*`，无版本和其他版本的路径返回 404。`{uuid}` 代表设备 UUID。
 
 | 路径 | 用途 | 主要参数 |
 |---|---|---|
@@ -10,6 +10,8 @@
 | `/api/v1/devices/{uuid}/history` | 查询离指定时刻最近的真实历史记录 | `at`，可选字段 |
 | `/api/v1/devices/{uuid}/trends` | 按指定点数绘制趋势 | `range`、`points`、可选 `end` 和字段 |
 | `/api/v1/devices/{uuid}/status-dots` | 绘制 Board 历史状态点图 | `range`、`points`、可选 `end` |
+| `/api/v1/devices/{uuid}/stats` | 可用性与覆盖率 | range 或 start，可选 end |
+| `/api/v1/devices/{uuid}/traffic` | 连续段流量 | range 或 start，可选 end |
 
 首页按风格分页获取机器，无需逐台请求权限。进入详情页时先取 `/fields`，按可读字段生成菜单，再请求选中的曲线。下文各例中的权限及历史数据均为示例。
 
@@ -32,7 +34,7 @@
 
 ## 2. 机器可见性和字段选择
 
-不带 Access JWT 时，列表先按[展示策略](../backend/display.md)排除私有、未配置及非列表公开的机器，再统计和分页。其余五个接口允许按 UUID 访问非列表公开机器。私有、未配置和不存在的机器对访客一律返回 404 `NOT_FOUND`。有效管理员可访问所有已登记机器，包括尚未命名或已停收的机器，跳过公开模板、黑白名单及 L2 限制。两种身份均遵守字段选择、分页、点数、时间窗口和留存限制。当前未另设查询频率配额。
+不带 Access JWT 时，列表先按[展示策略](../backend/display.md)排除私有、未配置及非列表公开的机器，再统计和分页。其余七个接口允许按 UUID 访问非列表公开机器。私有、未配置和不存在的机器对访客一律返回 404 `NOT_FOUND`。有效管理员可访问所有已登记机器，包括尚未命名或已停收的机器，跳过公开模板、黑白名单及 L2 限制。两种身份均遵守字段选择、分页、点数、时间窗口和留存限制。当前未另设查询频率配额。
 
 只接受各接口约定的查询参数。UUID 为小写 8-4-4-4-12 格式。整数为十进制非负安全整数，时间为 UTC Unix 整数秒。重复参数、空值、未知参数、格式错误和超限均返回 400 `INVALID_REQUEST`。沿用[错误契约](http.md#3-错误契约)，不回显原始输入。
 
@@ -348,7 +350,7 @@ GET /api/v1/devices/00000000-0000-4000-8000-000000000001/status-dots?range=7d&po
 
 | 验收场景 | 预期 |
 |---|---|
-| 六个接口分别使用匿名、有效 Cookie、有效 Bearer、无效 Access | 两种管理员结果一致，匿名依权限过滤，无效凭证 401 |
+| 八个接口分别使用匿名、有效 Cookie、有效 Bearer、无效 Access | 两种管理员结果一致，匿名依权限过滤，无效凭证 401 |
 | 公开、非列表公开、私有、未命名设备混排 | 先判可见性再分页，固定数据集拼接各页与全量一致，无越权总数 |
 | `category=mem`、`category=latency`、显式跨类、当前值混入趋势 | 分别包含获准的 Swap、三种延迟、点名字段，最后一种请求 400 |
 | 风格 0、全量指定其他风格、分页指定未知风格 | 前两者每行严格四项，后者 400 |
@@ -362,3 +364,17 @@ GET /api/v1/devices/00000000-0000-4000-8000-000000000001/status-dots?range=7d&po
 | 命中前权限收紧、设备重新登记、缓存故障 | 重新过滤、旧数据失效、正常回源 |
 | 同一状态区间含 8、4、0，邻区间缺报 | 分别返回 0 和 null |
 | 带管理员 Cookie 渲染公开页，再直接用该 Cookie 请求 API | 公开页只含公开结果，直接请求为管理员结果，两次响应不能共享缓存 |
+
+## 区间统计与流量
+
+`GET /api/v1/devices/{uuid}/stats` 和 `GET /api/v1/devices/{uuid}/traffic`，对应 `deviceStats(uuid, params)`、`deviceTraffic(uuid, params)`。沿用第 1、2 节的凭证、可见性和 field_status。只接受下列时间参数。返回 device_uuid、scope、field_status、start、end 和 stats 或 traffic。
+
+- 预设 range 为 24h（默认）、1d、7d、30d。自定义时传 start，不能同时传 range。end 默认 Board 当前秒，不能晚于当前秒。均为非负 UTC Unix 整数秒，跨度 60～2592000 秒。非法、重复或未知参数返回 400。自然日和结算日由调用者按时区转换后提交。
+- 统计按 [start, end) 计算，不对齐时间网格。需要 status.trend，无权时 stats 为 null。每个历史状态从该秒持续到下一点、当前配置的一个预期周期或窗口结束，取最早者。起点前仍覆盖窗口的点也计入。未观测、过期和间断部分均为未知。包括已写入的巡查补点，不追推缺口。修改预期周期会改变历史估算。
+- stats 返回 normal_seconds、degraded_seconds、offline_seconds、unknown_seconds，合计等于窗口长度。coverage_ratio 为已覆盖秒数占比。availability_ratio 为正常和降级秒数占已覆盖秒数的比例，normal_ratio 只计正常。无覆盖时后两项为 null。
+- 流量按方向要求 net.tx_total_bytes.trend 或 net.rx_total_bytes.trend。未授权方向不进入 traffic。分别在保留窗口与请求闭区间的交集中取最早和最晚有对应累计值的点。tx、rx 各含 first_at、last_at、bytes。前两项为实际端点，无点时为 null。仅两点不同、连续段相同且差值非负时返回十进制字节字符串，包括 "0"。否则 bytes 为 null。只代表 (first_at, last_at]，不得当作完整账期或用速率插值。见[连续段规则](../backend/database.md#53-任意两个历史点的流量差分)。
+
+```http
+GET /api/v1/devices/00000000-0000-4000-8000-000000000001/stats?range=7d
+GET /api/v1/devices/00000000-0000-4000-8000-000000000001/traffic?start=1798000000&end=1798086400
+```

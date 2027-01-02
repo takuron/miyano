@@ -53,10 +53,17 @@ const FIELD_LEVELS: &[(&str, Level)] = &[
     ("mem.used_bytes", L1),
     ("mem.used_pct", L0),
     ("message", L1),
+    ("net.rx_bytes", L1),
     ("net.rx_bytes_per_s", L1),
+    ("net.rx_dropped", L1),
+    ("net.rx_errors", L1),
     ("net.rx_packets_per_s", L1),
+    ("net.tx_bytes", L1),
     ("net.tx_bytes_per_s", L1),
+    ("net.tx_dropped", L1),
+    ("net.tx_errors", L1),
     ("net.tx_packets_per_s", L1),
+    ("net.window_start", L1),
     ("network.private_ip", L2),
     ("os.family", L0),
     ("os.kernel", L1),
@@ -149,19 +156,8 @@ mod tests {
         let mut expected = Vec::new();
         for entry in probe["entries"].as_array().unwrap() {
             let key = entry["id"].as_str().unwrap();
-            // 首版规划中尚未组装到报告的耗时和区间计数。
-            if matches!(
-                key,
-                "response_ms"
-                    | "agent.heartbeat_rtt_ms"
-                    | "net.window_start"
-                    | "net.tx_bytes"
-                    | "net.rx_bytes"
-                    | "net.tx_errors"
-                    | "net.rx_errors"
-                    | "net.tx_dropped"
-                    | "net.rx_dropped"
-            ) {
+            // 首版规划中尚未组装到报告的耗时。
+            if matches!(key, "response_ms" | "agent.heartbeat_rtt_ms") {
                 continue;
             }
             let level = match entry["level"].as_str().unwrap() {

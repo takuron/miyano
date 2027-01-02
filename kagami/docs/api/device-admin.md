@@ -8,13 +8,15 @@
 
 | 操作 | 方法与相对路径 | 成功结果 |
 |---|---|---|
+| 管理列表 | `GET` 集合根路径 | 200，仅风格 0 |
+| 接入诊断 | `GET /{uuid}/diagnostics` | 200，接收时间与异常提示 |
 | 登记机器 | `POST` 集合根路径，无尾斜杠 | 200，初始配置 |
 | 读取单机管理参数 | `GET /{uuid}` | 200，仅配置及版本，不含监控数据 |
 | 修改配置 | `POST /{uuid}/update` | 200，保存后的配置 |
 | 更换设备密钥 | `POST /{uuid}/rotate-psk` | 200，含新凭证标识的配置 |
 | 永久删除 | `POST /{uuid}/delete` | 200，删除回执 |
 
-管理页面尚未实现。客户端可先调用 `GET /api/v1/devices?page=1&page_size=50`，确认 `data.scope="admin"` 后展示机器。列表仍只含 UUID、名称、简介及展示状态，点开一台再读取配置。不得从离线状态推断是否停收。
+管理页面尚未实现。客户端可先调用 `GET /api/v1/admin/devices?page=1&page_size=50`，确认 `data.scope="admin"` 后展示机器。列表仍只含 UUID、名称、简介及展示状态，点开一台再读取配置。不得从离线状态推断是否停收。
 
 **管理员如何选择操作**
 
@@ -29,7 +31,7 @@
 
 - 仅 HTTPS。所有接口均须有效的管理员 Access JWT，逐次核验会话，先鉴权再判断设备是否存在。仅有 Refresh 或设备 PSK 不授予管理权限。无匿名降级，不隐式续期。
 - 沿用[凭证模式](http.md#22-传递凭证)。Cookie 模式 POST 必须携带同源 Origin，Bearer 不得混用认证 Cookie。任意模式若有 Origin 均须同源。
-- 精确路径，无查询参数。GET 无请求体。POST 为 UTF-8 `application/json` 扁平对象，最多 4096 字节，允许下文指定的字符串数组。拒绝未知键、重复键、嵌套对象、类型转换和越界整数。所有响应含错误均为 JSON，设置 `Cache-Control: private, no-store`。
+- 精确路径，除后台列表外无查询参数。GET 无请求体。POST 为 UTF-8 `application/json` 扁平对象，最多 4096 字节，允许下文指定的字符串数组。拒绝未知键、重复键、嵌套对象、类型转换和越界整数。所有响应含错误均为 JSON，设置 `Cache-Control: private, no-store`。
 - [SSR 客户端](http.md#11-ssr-访问边界)提供 `registerDevice()`、`deviceConfig(uuid)`、`updateDevice(uuid)`、`rotateDevicePsk(uuid)`、`deleteDevice(uuid)`，复用同一分派。写调用仅消费一次原始管理页面 POST，不从页面参数重建身份或请求体。加载和预取不得触发写操作。
 
 ## 2. 登记与读取管理参数
@@ -221,3 +223,16 @@
 ## 6. 兼容性
 
 [初始建表](../../migrations/0001_board.sql)包含巡查字段，Agent 报文保持兼容。登记、删除、启停、修改 P 或 X 成功后按 UUID 提醒调度器复查。仅修改展示资料不触发复查。提醒失败不回滚管理操作，由四小时 Cron 保底校验。内部工具登记的未命名私有设备仍可读取和编辑，公开前须补齐名称。同一 Suzu 的所有目标使用相同的设备 UUID，各 Board 分别登记并使用独立 PSK。注销后禁止把 UUID 转给另一台机器，现有数据库不保留注销记录，无法检查历史归属。
+
+## 后台列表
+
+`GET /api/v1/admin/devices?page=1&page_size=50&style=0` 和 `adminDevices(params)` 专供管理员，未登录返回 401。支持 page（从 1 开始）、page_size（1～500），默认分别为 1、50。仅支持 style 0（默认），不支持 all、筛选、未知参数或重复参数。结果沿用[风格零](query.md#3-机器列表)分页结构，scope 固定 admin。每项严格只有 device_uuid、name、description、status。管理参数在详情页单独获取。
+
+## 接入诊断
+
+`GET /api/v1/admin/devices/{uuid}/diagnostics` 和 `deviceDiagnostics(uuid)`。需管理员，无参数，未登记为 404。返回 device_uuid、enabled、observed_at、first_report_received、last_received_at、last_reported_at、expected_interval_s、reported_interval_s、declared_status、inspection_status、credential_updated_at 和 warnings。时间为 UTC 整秒，前者接收时间来自 Board，汇报时间来自 Agent。没有报告时观测值为 null，实际配置周期仅在 Agent 授权上报时可知。
+
+- DISABLED 表示停收，不能由展示状态反推。
+- AWAITING_FIRST_REPORT 表示等待首次有效报告。从登记和巡查起点中较晚的时间算起，达到期望周期乘离线期数改为 FIRST_REPORT_OVERDUE。诊断不生成事件。
+- REPORT_OVERDUE 表示已有报告且巡查结果为降级或离线。INTERVAL_MISMATCH 表示目标周期与预期不同。
+- 本接口没有未认证请求的归因数据。不能据缺报推断密钥或网络一定错误。

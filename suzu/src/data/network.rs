@@ -29,8 +29,8 @@ pub(crate) fn private_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// Absolute counters for future interval calculations, never report fields.
-// // 供后续计算区间差值的绝对计数，不进入可上报字段。
+/// Absolute counters for per-Board interval calculations, never report fields.
+// // 供分目标计算区间差值的绝对计数，不进入可上报字段。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Traffic {
     /// Snapshot sequence within this process.

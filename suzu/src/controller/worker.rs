@@ -10,7 +10,10 @@ use tokio::{
     time::{Instant, sleep_until, timeout},
 };
 
-type Input = watch::Receiver<Option<(u64, Status, Fields)>>;
+/// Authorized snapshot and counter inputs frozen at report time.
+// // 汇报到期时选定的已授权快照和计数。
+pub(super) type Prepared = (u64, Status, Fields, Option<crate::report::Reading>);
+type Input = watch::Receiver<Option<Prepared>>;
 
 #[derive(Default)]
 struct Backoff {
@@ -233,7 +236,11 @@ impl Channel {
         }
     }
 
-    async fn deliver(&mut self, state: &mut Delivery, rx: &Input) -> Result<Option<u64>, Failure> {
+    async fn deliver(
+        &mut self,
+        state: &mut Delivery,
+        rx: &Input,
+    ) -> Result<Option<crate::protocol::Ack>, Failure> {
         // 新报告只替换业务负载，通道选择取决于配置、实际连接和重连期限。
         if self.endpoint.websocket && self.socket.is_none() && self.reconnect.deadline.is_none() {
             match self.connect().await {
@@ -306,11 +313,8 @@ impl Channel {
     }
 }
 
-/// Drives one Board until shutdown or an unrecoverable configuration error.
-// // 驱动单个目标，直到关闭或遇到不可恢复的配置错误。
-pub(super) async fn run(board: usize, endpoint: Endpoint, mut rx: Input) -> Result<(), ()> {
-    // 升级失败的连接可能正在关闭，POST 必须新建连接。
-    let client = reqwest::Client::builder()
+fn client(endpoint: &Endpoint) -> Result<reqwest::Client, ()> {
+    reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .http1_only()
@@ -318,7 +322,59 @@ pub(super) async fn run(board: usize, endpoint: Endpoint, mut rx: Input) -> Resu
         .https_only(!endpoint.insecure)
         .danger_accept_invalid_certs(endpoint.insecure)
         .build()
-        .map_err(|_| ())?;
+        .map_err(|_| ())
+}
+
+/// Checks each configured endpoint without submitting a Report.
+// // 逐个检查配置的入口，不提交报告。
+pub(crate) async fn test_boards(boards: &[crate::config::BoardSettings]) -> bool {
+    let mut success = !boards.is_empty();
+    for (i, settings) in boards.iter().enumerate() {
+        let endpoint = &settings.endpoint;
+        let board = i + 1;
+        let check = async {
+            let client = client(endpoint)?;
+            if endpoint.websocket {
+                Socket::connect(board, &client, endpoint)
+                    .await
+                    .map_err(|_| ())?
+                    .close_test()
+                    .await;
+            } else {
+                // 不写入真实报告。405 只能确认路径和方法，不能验证 POST 凭证。
+                let response = client
+                    .head(format!("{}report", endpoint.base))
+                    .send()
+                    .await
+                    .map_err(|_| ())?;
+                if response.status() != 405
+                    || !response.headers().get("allow").is_some_and(|v| v == "POST")
+                {
+                    return Err(());
+                }
+            }
+            Ok(())
+        };
+        let ok = matches!(timeout(Duration::from_secs(15), check).await, Ok(Ok(())));
+        let mode = if endpoint.websocket {
+            "WebSocket handshake"
+        } else {
+            "POST route (credentials not tested)"
+        };
+        println!(
+            "Board {board}: {mode}: {}",
+            if ok { "OK" } else { "failed" }
+        );
+        success &= ok;
+    }
+    success
+}
+
+/// Drives one Board until shutdown or an unrecoverable configuration error.
+// // 驱动单个目标，直到关闭或遇到不可恢复的配置错误。
+pub(super) async fn run(board: usize, endpoint: Endpoint, mut rx: Input) -> Result<(), ()> {
+    // 升级失败的连接可能正在关闭，POST 必须新建连接。
+    let client = client(&endpoint)?;
     let limit = Duration::from_secs(endpoint.timeout);
     let mut channel = Channel {
         board,
@@ -329,6 +385,7 @@ pub(super) async fn run(board: usize, endpoint: Endpoint, mut rx: Input) -> Resu
         socket: None,
         reconnect: Backoff::default(),
     };
+    let mut traffic = crate::report::Window::default();
     let mut state = Delivery::new();
     loop {
         // 空闲或等待重试期间继续保活，迟到的有效确认可以取消重发。
@@ -337,7 +394,8 @@ pub(super) async fn run(board: usize, endpoint: Endpoint, mut rx: Input) -> Resu
             changed = rx.changed() => {
                 if changed.is_err() { return Ok(()); }
                 let latest = rx.borrow_and_update().clone();
-                if let Some((at, status, fields)) = latest {
+                if let Some((at, status, mut fields, reading)) = latest {
+                    traffic.prepare(at,reading,&mut fields);
                     let Some(report) = Report::encode(at, status, &fields) else {
                         state.finish_unconfirmed();
                         eprintln!("Board {board}: Report too large or invalid.");
@@ -376,8 +434,9 @@ pub(super) async fn run(board: usize, endpoint: Endpoint, mut rx: Input) -> Resu
             }
         };
         let failure = match result {
-            Ok(Some(at)) => {
-                if state.confirm(at, channel.socket.is_some(), &mut channel.reconnect) {
+            Ok(Some(ack)) => {
+                if state.confirm(ack.at, channel.socket.is_some(), &mut channel.reconnect) {
+                    traffic.confirm(ack.at, ack.stored);
                     channel.ws_ack_timeouts = 0;
                 }
                 continue;

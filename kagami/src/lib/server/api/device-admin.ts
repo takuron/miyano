@@ -1,3 +1,4 @@
+import { diagnostics, listDevices } from '../storage/queries.ts';
 import { notifyScheduler } from '../inspection/client.ts';
 import type { Request } from '@cloudflare/workers-types';
 import {
@@ -19,11 +20,12 @@ const defaults: DeviceConfig = {
 };
 
 /** 仅匹配管理集合、单机配置及固定写操作，UUID 在认证后校验。 */
-export function matchAdminDevice(tail: string) {
+export function matchAdminDevice(tail: string, method: string) {
+	if (!tail && method === 'GET') return { action: 'list', uuid: '', method: 'GET' } as const;
 	if (!tail) return { action: 'register', uuid: '', method: 'POST' } as const;
-	const match = /^\/([^/]+)(?:\/(update|rotate-psk|delete))?$/.exec(tail);
+	const match = /^\/([^/]+)(?:\/(update|rotate-psk|delete|diagnostics))?$/.exec(tail);
 	if (!match) return null;
-	return { action: match[2] ?? 'read', uuid: match[1], method: match[2] ? 'POST' : 'GET' };
+	return { action: match[2] ?? 'read', uuid: match[1], method: match[2] && match[2] !== 'diagnostics' ? 'POST' : 'GET' };
 }
 
 function text(value: unknown, limit: number) {
@@ -118,12 +120,27 @@ export async function manageDevice(request: Request, env: App.WorkerEnv,
 	route: NonNullable<ReturnType<typeof matchAdminDevice>>, body: Body) {
 	if (await queryScope(request, env) !== 'admin') throw new ApiError(401, 'AUTH_REQUIRED');
 	const { action, uuid } = route;
+	if (action === 'list') {
+		const params = new URL(request.url).searchParams;
+		for (const [key, value] of params) {
+			if (!['page', 'page_size', 'style'].includes(key) || params.getAll(key).length !== 1 || !/^\d+$/.test(value)) throw invalid();
+		}
+		const page = integer(Number(params.get('page') ?? 1), 1);
+		const size = integer(Number(params.get('page_size') ?? 50), 1, 500);
+		if (Number(params.get('style')) !== 0 || !Number.isSafeInteger((page - 1) * size)) throw invalid();
+		return { scope: 'admin', ...await stored(listDevices(env.DB, { now: Date.now(), admin: true, all: false, page, size })) };
+	}
 	if (action === 'register') {
 		const created = await register(env, body);
 		await notifyScheduler(env, created.device_uuid);
 		return created;
 	}
 	if (!uuidPattern.test(uuid)) throw invalid();
+	if (action === 'diagnostics') {
+		const result = await stored(diagnostics(env.DB, uuid, Date.now()));
+		if (!result) throw new ApiError(404, 'NOT_FOUND');
+		return result;
+	}
 	const device = await stored(readDeviceConfig(env.DB, uuid));
 	if (!device) throw new ApiError(404, 'NOT_FOUND');
 	const tag = await credentialTag(device.nonce);

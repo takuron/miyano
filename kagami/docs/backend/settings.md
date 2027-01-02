@@ -155,3 +155,7 @@ const saved = await saveSetting(env, 'http_check', 'degrade_ms', 750, current.re
 2. 验证三种策略的 Cache API 命中、缺失、损坏、不可用、强制回源、写入冲突和默认值恢复。单键未命中不得覆盖整类缓存。
 3. 验证认证数据不进入 probe 缓存或配置导出。另验两个会话并发刷新互不覆盖，同一会话同一代只有一次成功。
 4. 运行现有存储和跨通道回归，增加旧缓存、摘要重建、历史配置冲突重算和独立调试库重建用例。
+
+## 运维临时状态
+
+`board_settings` 的 maintenance/clear 存放[手动清理](../api/operations.md#手动清理)的一次性确认信息。notification_metrics 和每个 notify:渠道UUID 类别分别以 accepted、failure 为键，value 为 true，revision 记录自动投递对应结果次数，updated_at 记录最近 UTC 秒。摘要按投递租约与出队或失败更新一起提交。以上内部类别不经设置 API 暴露，不用缓存。

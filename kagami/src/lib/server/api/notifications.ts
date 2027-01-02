@@ -38,19 +38,49 @@ async function read(env: App.WorkerEnv, route: Route, params: URLSearchParams) {
 	const detail = action === 'detail';
 	const config = kind === 'channels' || kind === 'bindings';
 	const columns = {
-		channels: 'id,name,type,enabled,config,revision,created_at,updated_at',
+		channels: `id,name,type,enabled,config,revision,created_at,updated_at,
+			coalesce((SELECT revision FROM board_settings WHERE category='notify:'||notification_channels.id AND key='accepted'),0) AS accepted_count,
+			(SELECT updated_at FROM board_settings WHERE category='notify:'||notification_channels.id AND key='accepted') AS last_accepted_at,
+			(SELECT updated_at FROM board_settings WHERE category='notify:'||notification_channels.id AND key='failure') AS last_failure_at`,
 		bindings: 'id,device_uuid,http_check_uuid,channel_id,enabled,events,revision',
 		events: 'id,target_uuid,event_type,event_at,message',
 		deliveries: 'id,channel_id,binding_id,event_id,state,attempts,due_ms,last_error'
 	}[kind];
 	const table = kind === 'events' ? 'internal_events' : kind === 'deliveries' ? 'notification_outbox' : 'notification_' + kind;
 	const cursor = params.get('before');
-	if (params.size !== (cursor === null ? 0 : 1)) throw invalid();
 	const bound = cursor === null ? null : config ? uuid(cursor) : Number(cursor);
 	if (cursor !== null && !config && (!/^[1-9]\d*$/.test(cursor) || !Number.isSafeInteger(bound))) throw invalid();
-	const query = detail ? 'WHERE id=?' : (bound === null ? '' : 'WHERE id<? ') + 'ORDER BY id DESC LIMIT 101';
+	const filters: Record<string, string[]> = {
+		channels: [], bindings: ['channel_id', 'device_uuid', 'http_check_uuid'],
+		events: ['target_uuid', 'target_type', 'event_type'], deliveries: ['channel_id', 'event_id', 'state']
+	};
+	const clauses: string[] = [], values: (number | string)[] = [];
+	if (bound !== null) { clauses.push('id<?'); values.push(bound); }
+	for (const [key, value] of params) {
+		if (params.getAll(key).length !== 1) throw invalid();
+		if (key === 'before') continue;
+		if (!filters[kind].includes(key)) throw invalid();
+		if (key === 'target_type') {
+			if (!['device', 'http'].includes(value)) throw invalid();
+			clauses.push(value === 'device' ? 'event_type<200' : 'event_type>=200');
+			continue;
+		}
+		// 只有上述固定列名可进入 SQL，所有用户值均绑定。
+		clauses.push(key + '=?');
+		if (key === 'event_type' || key === 'event_id') {
+			if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value)) ||
+				(key === 'event_type' && !/^(10[1-7]|20[1-6])$/.test(value))) throw invalid();
+			values.push(Number(value));
+		} else if (key === 'state') {
+			if (!['pending', 'sending', 'retry', 'failed', 'cancelled'].includes(value)) throw invalid();
+			values.push(value);
+		} else values.push(uuid(value));
+	}
+	if (params.has('device_uuid') && params.has('http_check_uuid')) throw invalid();
+	const where = clauses.length ? 'WHERE ' + clauses.join(' AND ') : '';
+	const query = detail ? 'WHERE id=?' : where + ' ORDER BY id DESC LIMIT 101';
 	const stmt = env.DB.prepare(`SELECT ${columns} FROM ${table} ${query}`);
-	const result = await stored((detail ? stmt.bind(uuid(route.id)) : bound !== null ? stmt.bind(bound) : stmt).all<Body>());
+	const result = await stored((detail ? stmt.bind(uuid(route.id)) : values.length ? stmt.bind(...values) : stmt).all<Body>());
 	const items = result.results.map(row => {
 		if (config) row.enabled = !!row.enabled;
 		if (kind === 'channels') {
@@ -140,9 +170,12 @@ export async function notificationsApi(request: Request, env: App.WorkerEnv, rou
 	if (route.action === 'test' || route.action === 'delete') {
 		only(body, ['revision']);
 		if (route.action === 'delete') {
-			const deleted = await stored(env.DB.prepare(`DELETE FROM notification_${route.kind} WHERE id=? AND revision=? RETURNING id`)
-				.bind(id, revision).first());
-			if (!deleted) throw conflict();
+			const statements = [env.DB.prepare(`DELETE FROM notification_${route.kind} WHERE id=? AND revision=? RETURNING id`)
+				.bind(id, revision)];
+			if (route.kind === 'channels') statements.push(env.DB.prepare(
+				"DELETE FROM board_settings WHERE category=? AND changes()=1").bind('notify:' + id));
+			const [deleted] = await stored(env.DB.batch(statements));
+			if (!deleted.results.length) throw conflict();
 			return { deleted: true };
 		}
 		const row = await stored(env.DB.prepare(`UPDATE notification_channels SET test_after=unixepoch()+60

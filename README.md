@@ -1,6 +1,6 @@
 # miyano
 
-miyano 是一套服务器探针与监控面板。探针已实现启动信息缓存、周期采样和分目标签名上报；区间流量统计和往返耗时指标尚未实现。面板后端已实现 WSS 和 HTTPS POST 接收、签名 ACK 和 D1 存储。[数据查询 API](kagami/docs/api/query.md) 已支持列表、详情、权限发现、最近历史、趋势和状态点图。[后台巡查](kagami/docs/backend/inspection.md)会为持续缺报的设备补写历史状态，管理员可查询调度健康度。[HTTP 健康探测](kagami/docs/api/http-checks.md)按共享预算错峰请求获准的 HTTPS 服务，提供公开列表、状态散点和统计。[事件通知](kagami/README.md#事件通知)支持按目标订阅状态变化与公告，通过 Cloudflare 邮件或 Telegram 发送。旧开发库需备份并重建。登录、管理和展示页面尚未实现。
+miyano 是一套服务器探针与监控面板。探针已实现启动信息缓存、周期采样和分目标签名上报；已支持按目标确认区间流量，往返耗时指标尚未实现。面板后端已实现 WSS 和 HTTPS POST 接收、签名 ACK 和 D1 存储。[数据查询 API](kagami/docs/api/query.md) 已支持列表、详情、权限发现、最近历史、趋势和状态点图。[后台巡查](kagami/docs/backend/inspection.md)会为持续缺报的设备补写历史状态，管理员可查询调度健康度。[HTTP 健康探测](kagami/docs/api/http-checks.md)按共享预算错峰请求获准的 HTTPS 服务，提供公开列表、状态散点和统计。[事件通知](kagami/README.md#事件通知)支持按目标订阅状态变化与公告，通过 Cloudflare 邮件或 Telegram 发送。旧开发库需备份并重建。登录、管理和展示页面尚未实现。
 
 | 项目 | 角色 | 技术栈 |
 |---|---|---|
@@ -8,6 +8,8 @@ miyano 是一套服务器探针与监控面板。探针已实现启动信息缓�
 | [MiyaNoKagami](kagami/README.md) | Board，负责接收快照和展示状态 | SvelteKit、TypeScript、Cloudflare Workers、Durable Objects、D1、Cache API |
 
 双方按 [miyano 通信协议 v1](protocol/README.md) 交互。各项目的文档分类和实现状态见 [Suzu 文档](suzu/docs/README.md)、[Kagami 文档](kagami/docs/README.md)；通信契约见[协议总览](protocol/README.md)。
+
+[后端收尾清单与决策记录](docs/backend-review.md)汇总本轮交付、保留边界和文档。面板新增[后台列表与诊断](kagami/docs/api/device-admin.md)、[可用率及流量查询](kagami/docs/api/query.md#区间统计与流量)、[运行检查和手动清理](kagami/docs/api/operations.md)。
 
 ## 部署 MiyaNoKagami
 
@@ -22,6 +24,8 @@ miyano 是一套服务器探针与监控面板。探针已实现启动信息缓�
 ```sh
 cargo run --manifest-path suzu/Cargo.toml -- --config suzu/docs/assets/config.example.toml
 ```
+
+用 `--check-config` 校验指定配置，用 `--sample-once` 只查看一次本地快照。见[单次操作](suzu/docs/guide/config.md#单次操作)和[系统服务建议](suzu/docs/guide/services.md)。升级后 all 目标和已授权起点及计数的目标会新增区间网络数据，禁止发送时屏蔽 `net.window_start`。默认模板不变。
 
 启动时缓存静态信息，每轮尝试读取全部已实现的动态指标。即使没有配置 Board 或权限为 `none`，也会生成一份完整的[进程内快照](suzu/src/data/snapshot.rs)。各 Board 的权限只控制发送内容。
 

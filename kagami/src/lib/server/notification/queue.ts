@@ -70,15 +70,22 @@ async function send(env: App.WorkerEnv, job: Job, lease: string, until: number) 
 		return [finish('pending', Math.max(job.retry_after, Date.now()), null, 0)];
 	}
 	const outcome = await deliver(env, job, format(job), Math.min(5000, remaining));
+	// 统计与出队共用租约和事务，过期发送者不能污染摘要。
+	const metric = db.prepare(`INSERT INTO board_settings(category,key,value,updated_at)
+		SELECT category,?1,'true',unixepoch() FROM
+			(SELECT 'notification_metrics' AS category UNION ALL SELECT 'notify:'||?4) WHERE EXISTS(
+			SELECT 1 FROM notification_outbox WHERE id=?2 AND lease=?3)
+		ON CONFLICT(category,key) DO UPDATE SET updated_at=unixepoch(),revision=revision+1`)
+		.bind(outcome.state === 'sent' ? 'accepted' : 'failure', job.job, lease, job.id);
 	// 渠道接受后直接出队。到期重领的消息只能由新租约确认。
 	if (outcome.state === 'sent') {
-		return [db.prepare('DELETE FROM notification_outbox WHERE id=? AND lease=?').bind(job.job, lease)];
+		return [metric, db.prepare('DELETE FROM notification_outbox WHERE id=? AND lease=?').bind(job.job, lease)];
 	}
 	const retry = outcome.state === 'retry';
 	const state = retry && job.attempts >= 5 ? 'failed' : outcome.state;
 	const delay = Math.max(outcome.delay ?? 0, 30000 * 2 ** job.attempts);
 	const next = Date.now() + delay;
-	const statements: D1PreparedStatement[] = [];
+	const statements: D1PreparedStatement[] = [metric];
 	// 先按原租约更新渠道冷却，再释放该消息的租约。
 	if (outcome.delay) statements.push(db.prepare(`UPDATE notification_channels SET retry_after=max(retry_after,?)
 		WHERE id=? AND revision=? AND EXISTS(SELECT 1 FROM notification_outbox WHERE id=? AND lease=?)`)

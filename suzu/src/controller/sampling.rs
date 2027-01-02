@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 /// Owns the local observation clock and publishes complete snapshots.
 // // 管理本地观测时钟，负责发布完整快照。
-pub(super) struct Sampling {
+pub(crate) struct Sampling {
     schedule: Schedule,
     sampler: probe::Sampler,
     status_file: Option<PathBuf>,
@@ -26,7 +26,7 @@ impl Sampling {
 
     /// Sets up the local clock and sampling state without doing any I/O.
     // // 初始化本地时钟和采集状态，首次到期时再读取指标。
-    pub(super) fn new(
+    pub(crate) fn new(
         interval: NonZeroU64,
         network: NetworkOptions,
         status_file: Option<PathBuf>,
@@ -51,7 +51,7 @@ impl Sampling {
 
     /// Returns true only after a due snapshot has been published.
     // // 仅在本地采样到期且新快照已发布后返回真。
-    pub(super) fn tick(&mut self, elapsed: Duration) -> bool {
+    pub(crate) fn tick(&mut self, elapsed: Duration) -> bool {
         if !self.schedule.due(elapsed) {
             return false;
         }

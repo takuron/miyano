@@ -77,3 +77,19 @@ device_uuid 与 http_check_uuid 二选一，HTTP 使用公开 UUID。每个目�
 ## 4. SSR
 
 管理页通过请求专属客户端调用 `notificationList(kind, before?)`、`notificationDetail(kind, id)`、`createNotification(kind)`、`updateNotification(kind, id)`、`deleteNotification(kind, id)` 和 `testNotification(id)`。kind 对应路径中的复数名。写操作只在显式管理提交时转交原始请求。公开页面不转交管理员凭证。
+
+## 筛选和运行状态
+
+以下筛选可与 before 组合，先过滤再按原游标分页。只支持一次传入每项，多个条件取交集。SSR 使用 `notificationList(kind, before, filters)`。非法或未知筛选返回 400。
+
+| 列表 | 可选筛选 |
+|---|---|
+| events | target_uuid、target_type（device 或 http）、event_type（101～107、201～206） |
+| bindings | device_uuid 或 http_check_uuid 二选一，可同时指定 channel_id |
+| deliveries | channel_id、event_id、state（pending、sending、retry、failed、cancelled） |
+
+例如 `GET /api/v1/admin/notifications/events?target_type=device&event_type=103`。渠道列表和详情额外提供 accepted_count、last_accepted_at、last_failure_at。编辑时不要回传。
+
+`GET /api/v1/admin/notifications/health` 或 `notificationHealth()` 返回 key_status（ok、error、disabled）、dispatch_configured（密钥可载入）、enabled_channels、unmatched_events（当前仍在游标之后的事件数）、counts（实际各投递状态总量）、earliest_due_ms（最早到期或租约截止毫秒）、oldest_pending_event_at（未完成投递对应的最早事件秒），以及全局 accepted_count、last_accepted_at 和 last_failure_at。时间缺失为 null，未特别标注的时间均为 UTC 秒。
+
+自动派发从本版本开始统计。每次有有效租约的渠道接受或失败尝试与出队或重试在同一批次写入摘要，测试发送不计入。无逐条成功历史，渠道接受不保证用户实际收到。手动清历史会清零，删除渠道仅移除该渠道摘要。

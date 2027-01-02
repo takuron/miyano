@@ -39,7 +39,7 @@
 
 ## 采集范围
 
-[内置字段分级表](../../src/report/policy.rs)覆盖当前可上报的 62 项（L0 8 项、L1 52 项、L2 2 项）。下表统计首版计划，另含尚未上报的两项往返耗时、区间起点和六项区间计数。
+[内置字段分级表](../../src/report/policy.rs)覆盖当前可上报的 69 项（L0 8 项、L1 59 项、L2 2 项）。下表统计首版计划，另含尚未上报的两项往返耗时。
 
 按采集对象分组。权限按目标分别计算。L0 可作为公开候选，L1 默认隐藏，L2 在 `all` 或逐项授权时可发送，公开权限由 Board 单独控制。平台不支持或权限不足时省略相关项。
 
@@ -94,7 +94,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 
 ## 实时采集口径
 
-首版 71 个字段中，60 个可直接由本机快照提供，包括 11 个启动字段和 49 个动态字段。另有 6 个网络区间计数仅采集原始读数。`net.window_start`、`agent.interval_s`、`agent.heartbeat_rtt_ms`、`response_ms` 和 `message` 属于汇报或连接阶段。实际字段数随系统、可读权限和采样轮次变化。
+首版 71 个字段中，60 个可直接由本机快照提供，包括 11 个启动字段和 49 个动态字段。另有 6 个网络区间计数在本地采集原始值，由目标任务计算差值。`net.window_start`、`agent.interval_s`、`agent.heartbeat_rtt_ms`、`response_ms` 和 `message` 属于汇报或连接阶段。实际字段数随系统、可读权限和采样轮次变化。
 
 | 类别 | 采集实现 |
 |---|---|
@@ -105,7 +105,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 | [磁盘](../../src/probe/disk/mod.rs) | [Linux](../../src/probe/disk/linux.rs) 解析挂载表与整盘计数。[其他系统](../../src/probe/disk/portable.rs) 枚举本地卷，Unix 尝试读取 IO 字节数。Windows 只采容量 |
 | [网络](../../src/probe/network/mod.rs) | [Linux](../../src/probe/network/linux.rs) 读取 sysfs 拓扑和独立统计项，核对 ifindex。其他系统通过 sysinfo 读取地址、收发字节、包和错误，丢弃计数标为不支持 |
 
-`Snapshot.traffic` 保存当前选定网卡的累计读数、快照序号、单调观测时刻和连续区间编号。网卡集合或身份变化、单卡计数倒退时重建基线。临时读取失败的项保留上次有效值用于检测回退，本轮快照中该项仍缺失。原始计数始终与 `Snapshot::fields()` 分离，不按目标计算差值，不保存历史快照。
+`Snapshot.traffic` 保存当前选定网卡的累计读数、快照序号、单调观测时刻和连续区间编号。网卡集合或身份变化、单卡计数倒退时重建基线。临时读取失败的项保留上次有效值用于检测回退，本轮快照中该项仍缺失。原始计数始终与 `Snapshot::fields()` 分离，采集阶段不做分目标差分。各投递任务在首次编码前按授权计算差值，不保存历史快照。
 
 **CPU。** Linux 采用整机 CPU 时间增量。令 D 为第 6 条列出的八项增量之和。忙碌率为 `100 × (Δuser + Δnice + Δsystem + Δirq + Δsoftirq) / D`，扣除空闲、IO 等待和宿主机占用。user 包含 guest，nice 包含 guest_nice，不再另加。各分项仍以 D 为分母。首次观测、计数倒退或 D 为零时省略受影响的百分比。
 

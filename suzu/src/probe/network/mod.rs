@@ -128,6 +128,19 @@ fn selected<'a>(options: &NetworkOptions, links: &'a Links) -> BTreeSet<&'a str>
     names
 }
 
+/// Lists interface names and the effective selection without addresses.
+// // 列出网卡及实际选择结果，不包含地址。
+pub(crate) fn list_interfaces(options: &NetworkOptions) -> Option<Vec<(String, bool)>> {
+    let links = interfaces()?;
+    let names = selected(options, &links);
+    Some(
+        links
+            .keys()
+            .map(|name| (name.clone(), names.contains(name.as_str())))
+            .collect(),
+    )
+}
+
 fn address(options: &NetworkOptions, links: &Links, names: &BTreeSet<&str>) -> Option<String> {
     let mut candidates = BTreeSet::new();
     for (name, link) in links {

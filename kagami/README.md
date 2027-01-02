@@ -4,6 +4,12 @@ MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。S
 
 [后端实现与设计](docs/backend/ingestion.md)说明周期上报接收、缓存、流量累计、定时 HTTP 请求和数据分析轮换，以及验收计划。设备快照、历史流量差分、加密凭证和全局配置的字段与建表 SQL 见 [D1 数据库字段规范](docs/backend/database.md)。
 
+## 后台运行与维护
+
+管理员用 `GET /api/v1/admin/devices?style=0` 查看精简列表，再查[接入诊断](docs/api/device-admin.md#接入诊断)。[区间查询](docs/api/query.md#区间统计与流量)支持统计和流量，见[展示契约](docs/guide/presentation.md)。`GET /api/v1/admin/system/health` 查看部署状态，`GET /api/v1/admin/notifications/health` 查看通知积压。
+
+[手动清理](docs/api/operations.md#手动清理)要求管理员二次确认，支持只清历史和全部重置。全库重置会删除凭证和配置并使会话失效。操作前请备份，另见[稳定版升级方案](docs/guide/upgrades.md)。本轮接口无需新增数据库迁移。
+
 ## 事件通知
 
 [通知管理 API](docs/api/notifications.md)支持 Cloudflare 邮件和 Telegram Bot，无需单独创建 Queue。登录后访问 `GET /api/v1/admin/notifications/events` 查看机器、HTTP 状态变化和新公告。**开发库需先备份并重建**，通知表、基线和触发器直接合入[初始建表](migrations/0001_board.sql)，已执行旧版 0001 的库不会自动更新。见[重建说明](docs/backend/database.md#82-分类配置与本地重建)。

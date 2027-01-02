@@ -151,7 +151,7 @@ pub(crate) async fn post(
     endpoint: &Endpoint,
     packet: Vec<u8>,
     reported_at: u64,
-) -> Result<u64, Failure> {
+) -> Result<protocol::Ack, Failure> {
     let mut response = client
         .post(format!("{}report", endpoint.base))
         .header("content-type", "application/octet-stream")
@@ -185,9 +185,9 @@ fn post_ack(
     bytes: &[u8],
     time: u64,
     reported_at: u64,
-) -> Result<u64, Failure> {
+) -> Result<protocol::Ack, Failure> {
     protocol::ack(endpoint, bytes, time)
-        .filter(|at| *at == reported_at)
+        .filter(|ack| ack.at == reported_at)
         .ok_or(Failure::Invalid)
 }
 
@@ -261,6 +261,12 @@ impl Socket {
         })
     }
 
+    /// Closes a diagnostic connection without a report.
+    // // 正常关闭诊断连接，不发送报告。
+    pub(crate) async fn close_test(mut self) {
+        let _ = tokio::time::timeout(Duration::from_secs(1), self.stream.close(None)).await;
+    }
+
     /// Attempts a protocol-error close before dropping an invalid connection.
     // // 丢弃异常连接前尝试发送协议错误关闭帧，避免无限等待。
     pub(crate) async fn close_invalid(mut self) {
@@ -303,7 +309,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
         event: Event,
         endpoint: &Endpoint,
         limit: Option<Instant>,
-    ) -> Result<Option<u64>, Failure> {
+    ) -> Result<Option<protocol::Ack>, Failure> {
         let mut deadline = Instant::now() + Duration::from_secs(15);
         if let Some(end) = limit {
             deadline = deadline.min(end);
@@ -364,7 +370,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
         packet: Vec<u8>,
         at: u64,
         deadline: Instant,
-    ) -> Result<Option<u64>, Failure> {
+    ) -> Result<Option<protocol::Ack>, Failure> {
         // 写入与确认共用业务截止时间。部分写入超时必须废弃连接。
         let end = self.pong_due.map_or(deadline, |due| due.min(deadline));
         timeout_at(end, self.stream.send(Message::Binary(packet.into())))
@@ -375,8 +381,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
             let Ok(event) = timeout_at(deadline, self.next_event()).await else {
                 return Ok(None);
             };
-            if self.handle(event?, endpoint, Some(deadline)).await? == Some(at) {
-                return Ok(Some(at));
+            if let Some(ack) = self.handle(event?, endpoint, Some(deadline)).await?
+                && ack.at == at
+            {
+                return Ok(Some(ack));
             }
             // 即使错误回显或控制帧连续可读，也不能延长本轮确认期限。
             if Instant::now() >= deadline {
@@ -420,7 +428,13 @@ mod tests {
                 .step_by(2)
                 .map(|i| u8::from_str_radix(&tag[i..i + 2], 16).unwrap()),
         );
-        assert_eq!(post_ack(&endpoint, &ack, time, time), Ok(time));
+        assert_eq!(
+            post_ack(&endpoint, &ack, time, time),
+            Ok(protocol::Ack {
+                at: time,
+                stored: true
+            })
+        );
         assert_eq!(
             post_ack(&endpoint, &ack, time, time + 60),
             Err(Failure::Invalid)
@@ -606,6 +620,6 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(result, Ok(Some(at)));
+        assert_eq!(result, Ok(Some(protocol::Ack { at, stored: false })));
     }
 }
