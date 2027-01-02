@@ -4,6 +4,14 @@ MiyaNoKagami 是 [miyano](https://github.com/takuron/miyano) 的监控面板。S
 
 [后端实现与设计](docs/backend/ingestion.md)说明周期上报接收、缓存、流量累计、定时 HTTP 请求和数据分析轮换，以及验收计划。设备快照、历史流量差分、加密凭证和全局配置的字段与建表 SQL 见 [D1 数据库字段规范](docs/backend/database.md)。
 
+## 事件通知
+
+[通知管理 API](docs/api/notifications.md)支持 Cloudflare 邮件和 Telegram Bot，无需单独创建 Queue。登录后访问 `GET /api/v1/admin/notifications/events` 查看机器、HTTP 状态变化和新公告。**开发库需先备份并重建**，通知表、基线和触发器直接合入[初始建表](migrations/0001_board.sql)，已执行旧版 0001 的库不会自动更新。见[重建说明](docs/backend/database.md#82-分类配置与本地重建)。
+
+1. 只记录事件无需通知密钥。发送时用 `openssl rand -base64 32` 生成独立主密钥，作为 Worker Secret `NOTIFICATION_MASTER_KEY_V1` 注入，单独备份。不得复用 PSK 主密钥或 JWT 密钥。丢失后需要重填渠道凭证。
+2. 通过管理员 API 建立渠道并执行测试，再为目标 UUID 订阅[事件编号](docs/backend/notifications.md#2-事件目录与记录)。每个渠道独立提交 Token，D1 加密保存。订阅 107 会向该渠道发送原始公告。
+3. 内部事件共用 32,768 个槽位，写满后只在新事件写入时覆盖旧事件。渠道接受后立即删除对应待发记录，保留事件。事件被覆盖时，其尚未完成的投递也会丢弃。故障只按日志变化通知，短期缺报可能不产生事件，无持续提醒。
+
 ## 查询设备
 
 认证和查询只使用 HTTPS 下的 `/api/v1/*` 路径。没有管理员凭证时可读取允许公开的内容。传入有效管理员 Access Cookie 或 Bearer 后按请求字段返回完整结果，无效凭证返回错误。私有及非列表公开设备不会出现在访客列表中。管理员可通过[单机管理 API](docs/api/device-admin.md)设置公开范围。
@@ -124,7 +132,7 @@ pnpm debug:serve
 
 **初始化**
 
-1. [初始建表](migrations/0001_board.sql)直接创建七张业务表并包含巡查字段。普通本地库执行 `pnpm db:migrate`，隔离调试库执行 `pnpm debug:seed`。旧开发库若缺少巡查字段或 HTTP 探测表，见[本地重建说明](docs/backend/database.md#82-分类配置与本地重建)。
+1. [初始建表](migrations/0001_board.sql)直接创建十一张业务表并包含巡查字段。普通本地库执行 `pnpm db:migrate`，隔离调试库执行 `pnpm debug:seed`。旧开发库若缺少通知表、日志基线或事件触发器，见[本地重建说明](docs/backend/database.md#82-分类配置与本地重建)。
 2. 先迁移目标 D1，再切换 Worker。自定义部署配置同步[模板](wrangler.jsonc)中的 `SCHEDULER` 绑定、SQLite 类迁移和 `0 */4 * * *` Cron。无需新增密钥或修改 Suzu。测试与离线脚本使用[独立 D1 配置](wrangler.storage.jsonc)。
 3. 管理 API 登记、删除、切换启停或修改巡查规则时按设备提醒调度器，后端保存调度配置也会通知。已有设备的部署也可等待下一次 UTC 四小时整点检查自动启动。用管理员 Access JWT 调用[调度健康度接口](docs/api/scheduler.md)，首次初始化前返回 `unknown`。读取接口不会启动任务。
 
@@ -134,7 +142,7 @@ curl -H "Authorization: Bearer ${ACCESS_TOKEN}" 'https://board.example/api/v1/ad
 
 [调度 DO](docs/backend/inspection.md)按最近期限设置 Alarm。基础时间格 `scheduler.tick_s` 默认 60 秒。平时只复查到期或配置有变化的设备，没有到期工作时跳过空轮。DO 先保存巡查进度和先入先出的补点队列，再按预算消费。队列最多容纳 542 项，每格最多处理 30 项，写入失败独立重试。队列满时轮换设备顺序，未入队的点在下一格复查。时钟或队列丢失时，从 D1 最新收报和每台设备至多两个候选历史槽恢复。旧时钟页首次使用时自动重建，无需新增绑定或迁移。
 
-每格的 100 点由所有任务共享。固定巡查每次 5 点，补点启动 3 点，每开始 10 项再加 2 点，空队列不扣费。[管理员健康度](docs/api/scheduler.md)分开显示固定任务和队列积压，新增 `recent.lease_deferred` 记录剩余租约不足而暂缓的 HTTP 请求数，原有预算预测字段返回 null。HTTP 排期每次 3 点，探测每项 8 点。通知和 Queues 仍预留。
+每格的 100 点由所有任务共享。固定巡查每次 5 点，补点启动 3 点，每开始 10 项再加 2 点，空队列不扣费。[管理员健康度](docs/api/scheduler.md)分开显示固定任务和队列积压，新增 `recent.lease_deferred` 记录剩余租约不足而暂缓的 HTTP 请求数，原有预算预测字段返回 null。HTTP 排期每次 3 点，探测每项 8 点。通知匹配每批 3 点，发送每项 8 点，每轮最多 3 项，与 HTTP 探测合计最多 4 项。
 
 设备期望汇报周期 P 默认 300 秒，离线周期数 X 默认 3。[实时状态](docs/api/query.md#展示状态与巡查)满 2P 降级、满 XP 离线。[历史补点](docs/backend/inspection.md#补点规则方案-a)以最后收到的有效报告为基准，保留最近一期给真实报告，只尝试为此前两个周期补写降级或离线状态。恢复后放弃旧缺口。漏跑、队列过载或设备恢复都可能留下空格。补点不改变最后汇报时间，历史点不再保证对应一份报告。
 
@@ -157,6 +165,7 @@ Vite 开发页面不注入后端绑定。Wrangler 预览直接运行 Worker，�
 | `DB` | D1，保存最新快照、历史点、加密凭证、配置、管理员会话、限流和 HTTP 探测日志 |
 | `HTTP_CHECK_ALLOWED_URLS` | 后端变量，模板默认 `public`，可设完整 HTTPS 地址 JSON 数组字符串限制目标，`[]` 禁用 |
 | `PROBE_PATH` | Worker Secret，带前导斜杠的随机父路径。每段仅用英文字母、数字、下划线或短横线。初始化使用 24 个随机字节的无填充 Base64URL |
+| `NOTIFICATION_MASTER_KEY_V1` | 可选独立通知主密钥，用于封装 D1 中的渠道凭证，见[事件通知](#事件通知) |
 | `PSK_MASTER_KEY_V1` | Worker Secret，版本 1 的 AES-256-GCM 主密钥，32 个随机字节的规范 Base64，包含末尾 `=` 且填充位为零。本地调试脚本使用相同校验 |
 | `ADMIN_USERNAME` | 管理员用户名 |
 | `ADMIN_PASSWORD_PHC` | 管理员 PBKDF2-HMAC-SHA256 密码记录 |

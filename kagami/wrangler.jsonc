@@ -16,6 +16,7 @@
 	},
 
 	// 由 Workers Secrets 或本地 .dev.vars 注入 PROBE_PATH 和 PSK_MASTER_KEY_V1。
+	// 启用通知时另设 NOTIFICATION_MASTER_KEY_V1，渠道凭证仅加密保存在 D1。
 	// 管理认证独立注入 ADMIN_USERNAME、ADMIN_PASSWORD_PHC 和 ADMIN_JWT_SECRET。
 	// 公共模板保留自动创建资源，不在 vars 中设置密钥或路径。
 	// public 允许管理员直接登记公网 HTTPS 目标。显式 [] 关闭，非空 JSON 数组限定完整地址。

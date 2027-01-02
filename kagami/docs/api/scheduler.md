@@ -48,7 +48,7 @@
 | `alarm_at`、`expected_wake_at` | 实际 Alarm 与根据当前计划、退避和本轮余额推导的下一唤醒时间。各自不存在时为 null。执行中要结合 `running` 判断 |
 | `running`、`reconciling` | 当前是否有有效执行批次、是否有尚未完成的声明校验。首次初始化持有有效租约时，状态仍为 `unknown`，`running` 为 true |
 | `tasks` | 固定任务总数、到期可运行数、其中已等满一个 T 的数量、退避中数量。最长等待从最早就绪项的原始期限计算，无就绪项时为 0 |
-| `queues` | 消费队列汇总。pending 为未确认的待办数，ready 为排除退避后下一批可领取数，retrying 为退避中的队列数，oldest_wait_s 为最久就绪等待秒数。无就绪项时为 0，未初始化时整个对象为 null |
+| `queues` | 消费队列汇总。pending 为未确认的待办数（通知只计到期索引前 3 项，含未来项，全部记录见[投递日志](notifications.md)），ready 为排除退避后下一批可领取数，retrying 为退避中的队列数，oldest_wait_s 为最久就绪等待秒数。无就绪项时为 0，未初始化时整个对象为 null |
 | `budget` | 每轮共享 100 点。取消全局预测后保留 mean_planned、peak_planned，均为 null。资源点不表示 CPU 时间 |
 | `recent` | 最早样本时间、执行轮数、完成及失败的执行单元数、因预算、上限或执行时间不足顺延的单元次数、固定巡查最大开始迟延和单轮最大消耗点数。固定任务与消费批次各算一个执行单元。lease_deferred 为因剩余租约不足而暂缓的 HTTP 请求数，整批暂缓不计入 completed。processed 为实际处理的候选项数，HTTP 只计算已处理的新结果与重放结果，written 为实际写入点数，expired 为模块剔除的过窗数，overflow 为本轮因容量不足暂缓入队的候选数。同一点跨轮受阻可重复计数，过窗前仍可重试 |
 

@@ -18,7 +18,7 @@ kagami/
 ├── wrangler.storage.jsonc     测试与离线脚本的独立 D1 配置
 ├── README.md                  本地开发、部署和调试说明
 ├── migrations/
-│   └── 0001_board.sql         七张业务表，含巡查起点、历史修订号和分钟历史
+│   └── 0001_board.sql         十一张业务表，含巡查起点、历史修订号和分钟历史
 ├── src/
 │   ├── worker.ts              入口：API、探针上报、Cron、DO 和 SvelteKit 分派
 │   ├── app.html
@@ -61,9 +61,10 @@ kagami/
 | HTTP 健康探测 | [接口](../src/lib/server/api/http-checks.ts)与[存储](../src/lib/server/storage/http-checks.ts) | [展示缓存](../src/lib/server/storage/http-cache.ts)仅在权限核验后复用近期点、散点和统计。[队列](../src/lib/server/inspection/http-checks.ts)与管理接口共用[出站地址策略](../src/lib/server/inspection/http-probe.ts)，按[轮号和相位](../src/lib/server/inspection/http-phases.ts)错峰，调用[出站判定](../src/lib/server/inspection/http-probe.ts)，按全局阈值判定并循环覆盖固定分钟槽。见[集成测试](../tests/http-checks.test.mjs)和[判定测试](../tests/http-probe.test.mjs) |
 | 定时巡查 | [src/lib/server/inspection/](../src/lib/server/inspection/) | [scheduler.ts](../src/lib/server/inspection/scheduler.ts) 管理 DO、Alarm、预算、租约校验和事务提交后的缓存更新，[plan.ts](../src/lib/server/inspection/plan.ts) 按[共享预算](backend/inspection.md#3-每轮分配与唤醒)选取固定任务并分配消费数量，[modules.ts](../src/lib/server/inspection/modules.ts) 按 DO 实例注册设备巡查、HTTP 排期与各自的消费者，[clock-pages.ts](../src/lib/server/inspection/clock-pages.ts) 复用实例内存和 DO SQLite 时钟页，[rolling.ts](../src/lib/server/inspection/rolling.ts) 从收报时间和历史槽恢复设备时钟、轮换入队并维护 FIFO 队列，[client.ts](../src/lib/server/inspection/client.ts) 提供后端提醒入口 |
 | 页面与组件 | [src/routes/](../src/routes/)、[src/lib/](../src/lib/) | 页面、布局和可复用组件。页面只能通过请求专属的 API 客户端读取后端数据；登录、管理和展示页面尚未实现 |
-| 数据库迁移 | [migrations/](../migrations/) | [0001_board.sql](../migrations/0001_board.sql) 定义七张表、约束、索引和历史修订号 |
+| 数据库迁移 | [migrations/](../migrations/) | [0001_board.sql](../migrations/0001_board.sql) 定义十一张表、约束、索引、事件写入视图与触发器和历史修订号 |
 | 离线脚本 | [scripts/](../scripts/) | [admin-password.mjs](../scripts/admin-password.mjs) 生成 PHC 密码；[debug.mjs](../scripts/debug.mjs) 初始化和登记调试设备；[client.mjs](../scripts/client.mjs) 提供调试客户端；[send.mjs](../scripts/send.mjs) 发送样例；[check-transport.mjs](../scripts/check-transport.mjs) 检查 WSS、POST 和重传 |
 | HTTP 排期基准 | [scripts/http-rebuild/](../scripts/http-rebuild/) | [cases.mjs](../scripts/http-rebuild/cases.mjs) 定义样本、查询和相位重建。[workerd.mjs](../scripts/http-rebuild/workerd.mjs) 驱动 [worker.mjs](../scripts/http-rebuild/worker.mjs) 在临时 D1 和 DO 上测 CPU。[sqlite.mjs](../scripts/http-rebuild/sqlite.mjs) 在内存 SQLite 上单独测量查询和计算。 |
+| 内部事件与通知 | [notification/](../src/lib/server/notification/) | [管理接口](../src/lib/server/api/notifications.ts)校验订阅和渠道，[queue.ts](../src/lib/server/notification/queue.ts)推进游标、领取待办并在渠道接受后出队，[provider.ts](../src/lib/server/notification/provider.ts)封装凭证并投递。事件触发器在初始建表中，见[隔离测试](../tests/notifications.test.mjs) |
 | 通知发送基准 | [scripts/notification-budget/](../scripts/notification-budget/) | [workerd.mjs](../scripts/notification-budget/workerd.mjs) 在临时 DO 与 D1 对比 HTTP 消费者和[发送原型](../scripts/notification-budget/worker.mjs)，拦截全部出站请求。仅作预算实验 |
 | 隔离测试 | [tests/](../tests/) | 协议向量、认证、查询、设备管理、存储、缓存、分类配置、跨通道、调度与补点测试，均使用临时 D1 或本地模拟 |
 | 文档 | [docs/](README.md) | 接口契约、后端规范与实现状态；从文档索引进入 |

@@ -1,3 +1,4 @@
+import { schedulerRequest } from '../inspection/client.ts';
 import type { ReportHints } from '../storage/reports.ts';
 import type { ExecutionContext } from '@cloudflare/workers-types';
 import { commitReport, InvalidReport, type ReportSession } from '../storage/index.ts';
@@ -21,7 +22,11 @@ export async function receiveReport(
 		let auth = await authenticate(env, ctx, packet, 'report', channel.origin);
 		const report = decodeReport(packet);
 		const submit = () => commitReport(env.DB, packet.uuid, auth.revision, report,
-			{ ...auth, observe: channel.observe }, channel.session);
+			{ ...auth, observe: channel.observe, onEvent: () => {
+				if (env.SCHEDULER && env.NOTIFICATION_MASTER_KEY_V1) {
+					ctx.waitUntil(schedulerRequest(env, 'events').catch(() => {}));
+				}
+			} }, channel.session);
 		let decision = await submit();
 		// 凭证可能仅重新封装。首次身份不匹配时未占配额，允许回源重验同一个包。
 		if (decision === 'unauthorized') {

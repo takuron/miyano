@@ -108,6 +108,7 @@
 | `ADMIN_PASSWORD_PHC` | Secret，在 `kagami/` 执行 `pnpm admin:password`，交互输入新密码，保存工具输出的完整 PHC 记录。不要填写明文密码。 |
 | `ADMIN_JWT_SECRET` | Secret，独立随机的 32 字节，标准 Base64 编码。按[管理员配置步骤](../README.md#管理员认证-api)生成新值并替换。 |
 | `PROBE_PATH` | Secret，随机父路径，以斜杠开头，每段仅限英文字母、数字、下划线和短横线，禁止占用 `/api` 及其子路径。缺失或非法时入口关闭。更换后同步各 Agent 的 `base_url`。 |
+| `NOTIFICATION_MASTER_KEY_V1` | 可选 Secret，独立 32 字节随机数的标准 Base64，仅用于 D1 [通知渠道](api/notifications.md)凭证封装。无此项仍记录事件，不启动自动派发。 |
 | `PSK_MASTER_KEY_V1` | Secret，独立的 32 个随机字节，规范标准 Base64，末尾保留 `=`。首次部署时配置。已有设备时直接替换会导致原凭证无法解密，恢复时应使用原密钥。 |
 | `HTTP_CHECK_ALLOWED_URLS` | Worker 变量，模板预设 `public`，无需逐条配置。如需收紧范围，填写完整 HTTPS 地址组成的 JSON 数组字符串。显式 `[]`、变量缺失、格式错误或任一地址非法时关闭出站。仅允许公网域名、443 端口和固定路径，不含凭证、查询串或片段。按[HTTP 健康探测说明](../README.md#http-健康探测)更新，无法隔离内网访问时保持空数组。 |
 

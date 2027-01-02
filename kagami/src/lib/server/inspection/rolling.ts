@@ -228,10 +228,10 @@ export async function consumePoints(db: D1Database, storage: DurableObjectStorag
 		throw new QueueRecovery('补点队列与摘要不符');
 	}
 	const points = queue.slice(0, count).filter(entry => !expired(entry, now));
-	const written = await writePoints(db, points.map(entry => entry.point), now);
+	const { written, events } = await writePoints(db, points.map(entry => entry.point), now);
 	const rest = queue.slice(count);
 	return {
-		queue: snapshot(rest), written, expired: count - points.length,
+		queue: snapshot(rest), written, events, expired: count - points.length,
 		save: (tx: DurableObjectTransaction) => saveQueue(tx, rest)
 	};
 }

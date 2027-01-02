@@ -1,6 +1,6 @@
 # MiyaNoKagami · D1 数据库字段规范 v1
 
-**实现状态：七张表和迁移已实现，服务端收集、存储与[设备及历史读取](../api/query.md)已接入。** 第 9 节给出[迁移目录](../../migrations/)和本地验证步骤。展示界面、外部指标拉取和[端点流量差分](#53-任意两个历史点的流量差分后续读取规则)仍为后续设计。账号和探针入口不在本规范内。
+**实现状态：十一张表和迁移已实现，服务端收集、存储与[设备及历史读取](../api/query.md)已接入。** 第 9 节给出[迁移目录](../../migrations/)和本地验证步骤。展示界面、外部指标拉取和[端点流量差分](#53-任意两个历史点的流量差分后续读取规则)仍为后续设计。账号和探针入口不在本规范内。
 
 依据 [Report v1](https://github.com/takuron/miyano/blob/main/protocol/report.md)、[传输规范第 6 节](https://github.com/takuron/miyano/blob/main/protocol/transport.md)、[字段规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md) 和[字段总表修订 10](https://github.com/takuron/miyano/blob/main/protocol/field-registry.json)。线上格式不变。数据库的类型转换、摘要和历史短键仅在 Board 内使用。
 
@@ -17,6 +17,12 @@
 | `board_settings` | `(category, key)` | 每个类别内的配置项一行，无设备外键 |
 | `http_checks` | `id` | 自增且不复用的内部整数键，唯一 `public_id` 用于[目标管理](../api/http-checks.md#3-管理接口) |
 | `http_check_logs` | `(check_id, slot)` | 关联探测目标，级联删除。每目标固定 43,201 个[实际发起分钟槽](http-checks.md#30-天保留与容量)，按需写入并循环覆盖，不定时删除 |
+| `internal_events` | `id` | 事件 ID 递增，状态转换和新公告共享 32,768 个循环槽位 |
+| `notification_channels` | `id` | 渠道 UUID、类型、设置、加密凭证、修订号与冷却 |
+| `notification_bindings` | `id` | 目标和渠道的唯一绑定、事件编号数组和匹配进度 |
+| `notification_outbox` | `id` | 每个事件与渠道唯一，按到期毫秒和 ID 恢复，渠道接受后删除 |
+
+[通知系统](notifications.md)在 `probe_latest` 和 `http_checks` 维护最近实际入槽的 `last_logged_status`、`last_logged_at`。后者为日志点 UTC 秒。`board_settings` 内部键 `notification/cursor` 保存最近消费的事件 ID，不能由设置 API 改写。
 
 快照、历史和凭证各自通过 `device_uuid` 引用设备主表。登记时在同一事务创建主行、空快照和凭证。缺凭证或禁用的设备拒绝认证。禁用保留数据，注销删除主行并级联清除快照、历史和凭证。全局设置独立保留。
 
@@ -397,11 +403,11 @@ const rxBytes = a.d != null && b.d != null && a.ds != null && a.ds === b.ds
 
 [初始建表 SQL](../../migrations/0001_board.sql) 使用联合主键，支持按 category 读取整类及按 (category, key) 定位单行。例如旧键 `probe.summary_fields` 拆成类别 `probe` 和键 `summary_fields`。值结构、缓存与版本策略见[分类配置](settings.md)。
 
-开发阶段仅维护一份初始建表。设备表 `permissions` 已放宽至 0～6，移除了未被查询或巡查使用的 `probe.offline_timeout_s`。旧行会导致 probe 整类校验失败。旧开发库若仍有该行、权限约束仅允许 0～3，或缺少 HTTP 探测两表、`inspection_from_ms` 或 `history_revision`，应先备份再重建。重跑已登记的初始迁移不会修改旧表。设备主表、分类配置和分钟历史直接定义在初始建表中，没有额外升级脚本。停服并确认数据可丢弃后，仅删除 kagami 下 `.wrangler/state/v3/`、`.local-debug/state/v3/` 以及旧版 `.local-debug/state/` 内的 d1 和 kv 子目录。此操作会清空本地设备、历史和配置。保留 `.dev.vars`、调试客户端配置和证书。普通库执行 `pnpm db:migrate`，隔离库按[本地调试流程](../../README.md#本地上报调试)执行 `pnpm debug:seed`。`pnpm debug:clear` 只注销调试设备。
+开发阶段仅维护一份初始建表。设备表 `permissions` 已放宽至 0～6，移除了未被查询或巡查使用的 `probe.offline_timeout_s`。旧行会导致 probe 整类校验失败。旧开发库若仍有该行、权限约束仅允许 0～3，仍使用旧版双循环表，或缺少通知表、事件写入视图 `event_input`、日志基线、触发器、HTTP 探测两表、`inspection_from_ms` 或 `history_revision`，应先备份再重建。重跑已登记的初始迁移不会修改旧表。设备主表、分类配置和分钟历史直接定义在初始建表中，没有额外升级脚本。停服并确认数据可丢弃后，仅删除 kagami 下 `.wrangler/state/v3/`、`.local-debug/state/v3/` 以及旧版 `.local-debug/state/` 内的 d1 和 kv 子目录。此操作会清空本地设备、历史和配置。保留 `.dev.vars`、调试客户端配置和证书。普通库执行 `pnpm db:migrate`，隔离库按[本地调试流程](../../README.md#本地上报调试)执行 `pnpm debug:seed`。`pnpm debug:clear` 只注销调试设备。
 
 ## 9. 建表与验证
 
-[0001_board.sql](../../migrations/0001_board.sql) 一次创建七张表，直接采用分钟槽位。全部使用 STRICT，除自增主键的 `http_checks` 外均使用 WITHOUT ROWID，在数据库中约束 UUID 格式、分类 JSON 类型、累计列与 JSON 一致性、历史槽位和累计短键配对。字段来源、值转换与业务关系由 [ingest](../../src/lib/server/ingest/) 校验。
+[0001_board.sql](../../migrations/0001_board.sql) 一次创建十一张表，直接采用分钟槽位。全部使用 STRICT，在数据库中约束 UUID 格式、分类 JSON 类型、累计列与 JSON 一致性、历史槽位和累计短键配对。字段来源、值转换与业务关系由 [ingest](../../src/lib/server/ingest/) 校验。
 
 设备主表直接包含 `inspection_from_ms` 和 `history_revision`。巡查时钟与待补点队列放在调度 DO。补点写入和历史修订号使用同一个 D1 批次，收包不会写入额外的巡查进度。见[巡查规则](inspection.md#补点规则方案-a)。
 

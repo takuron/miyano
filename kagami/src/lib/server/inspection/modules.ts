@@ -1,3 +1,4 @@
+import { dispatchNotifications, sendSnapshot } from '../notification/queue.ts';
 import type { D1Database, DurableObjectStorage, DurableObjectTransaction } from '@cloudflare/workers-types';
 import { consumePoints, createDeviceInspection } from './rolling.ts';
 import type { Consumer, Declaration, QueueSnapshot } from './plan.ts';
@@ -30,8 +31,27 @@ type PeriodicModule = {
 type QueueModule = Consumer & {
 	release?: (snapshot: QueueSnapshot, now: number) => QueueSnapshot;
 	consume: (db: D1Database, storage: DurableObjectStorage, now: number, pending: number, count: number, tick: number, execution: ExecutionContext) =>
-		Promise<Result & { written: number; processed?: number; deferred?: number; leaseDeferred?: number }>;
+		Promise<Result & { written: number; events?: boolean; processed?: number; deferred?: number; leaseDeferred?: number }>;
 };
+
+/** 通知队列与两类探测共用调度预算。 */
+export const sendId = 'notification.send';
+
+function notificationModule(env: App.WorkerEnv): QueueModule {
+	return {
+		id: sendId, priority: 2, cost: n => 8 * n,
+		release: q => ({ ...q, ready: 1, oldestReadyAt: q.nextReadyAt, nextReadyAt: null }),
+		async consume(db, _storage, _now, _pending, count, _tick, execution) {
+			if (!env.NOTIFICATION_MASTER_KEY_V1) return {
+				queue: { pending: 0, ready: 0, oldestReadyAt: null, nextReadyAt: null },
+				written: 0, processed: 0, expired: 0, save: async () => {}
+			};
+			const processed = await dispatchNotifications(env, count, execution.until);
+			return { queue: await sendSnapshot(db, Date.now()), written: processed, processed,
+				expired: 0, save: async () => {} };
+		}
+	};
+}
 
 const backfill = 'device.backfill';
 
@@ -51,5 +71,5 @@ export const consumers: QueueModule[] = [{
 /** 每个 DO 单独构建注册表，隔离设备和 HTTP 时钟页。 */
 export function createModules(env: App.WorkerEnv): { periodic: PeriodicModule[]; consumers: QueueModule[] } {
 	const http = httpModules(env.HTTP_CHECK_ALLOWED_URLS ?? '[]');
-	return { periodic: [deviceModule(), ...http.periodic], consumers: [...consumers, ...http.consumers] };
+	return { periodic: [deviceModule(), ...http.periodic], consumers: [...consumers, ...http.consumers, notificationModule(env)] };
 }

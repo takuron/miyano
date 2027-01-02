@@ -243,14 +243,15 @@ export function httpModules(raw: string) {
 			if (completed.length) await execution.checkpoint(tx => tx.put(journalKey, completed));
 		}
 		const replay = completed.slice(0, count);
-		const written = await recordChecks(db, replay);
+		let events = false;
+		const written = await recordChecks(db, replay, () => { events = true; });
 		for (const item of replay) {
 			state.remember(item);
 			// 重放旧版本结果不得确认配置变更后产生的新待办。
 			if (state.pending.get(item.id)?.revision === item.revision) state.pending.delete(item.id);
 		}
 		const remaining = completed.length ? completed.slice(count) : state.journal;
-		return { queue: state.select(tick, remaining).queue, written, processed: replay.length, deferred, leaseDeferred,
+		return { queue: state.select(tick, remaining).queue, written, events, processed: replay.length, deferred, leaseDeferred,
 			expired: 0, save: state.save(state.token, remaining) };
 	}
 

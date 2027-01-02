@@ -10,6 +10,7 @@ declare global {
 			PROBE_PATH?: string;
 			HTTP_CHECK_ALLOWED_URLS?: string;
 			PSK_MASTER_KEY_V1?: string;
+			NOTIFICATION_MASTER_KEY_V1?: string;
 			ADMIN_USERNAME?: string;
 			ADMIN_PASSWORD_PHC?: string;
 			ADMIN_JWT_SECRET?: string;

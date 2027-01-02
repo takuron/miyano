@@ -48,7 +48,10 @@ beforeEach(async () => {
 test('宽限期整秒边界，漏跑恢复只补至倒数第二期，既不续期也不改变快照', async () => {
 	assert.equal((await run(0)).written, 0);
 	assert.equal(await report(0), 'stored');
-	const latest = () => db.prepare('SELECT * FROM probe_latest').first();
+	const latest = async () => {
+		const { last_logged_at, last_logged_status, ...snapshot } = await db.prepare('SELECT * FROM probe_latest').first();
+		return snapshot;
+	};
 	const old = await latest();
 	assert.equal((await run(10 - 1 / minute)).written, 0);
 	assert.equal((await run(10)).written, 1);

@@ -338,7 +338,7 @@ test('下一批按最新全局阈值判定，旧日志不重算，旧版清理�
 	await scheduler.alarm();
 	const plan = await storage.get('schedule');
 	assert.deepEqual(plan.tasks.map(t => t.id), ['device.inspection', 'http.schedule']);
-	assert.deepEqual(Object.keys(plan.queues).sort(), ['device.backfill', 'http.check']);
+	assert.deepEqual(Object.keys(plan.queues).sort(), ['device.backfill', 'http.check', 'notification.send']);
 	t.mock.method(globalThis, 'fetch', async () => {
 		t.mock.timers.tick(200);
 		return Response.json({ status: 0 });

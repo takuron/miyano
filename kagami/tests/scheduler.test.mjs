@@ -75,7 +75,7 @@ function harness(targets = []) {
 		async batch(statements) {
 			await onWrite?.();
 			batches.push(JSON.parse(statements[1].input).length);
-			return [{}, { meta: { changes: batches.at(-1) } }];
+			return [{}, { results: Array(batches.at(-1)), meta: { changes: batches.at(-1) } }];
 		},
 		prepare(sql) {
 			return {

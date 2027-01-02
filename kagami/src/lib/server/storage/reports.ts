@@ -8,12 +8,13 @@ const slots = 30 * 24 * 60;
 const windowMs = 60000;
 const guardMs = 1000;
 const stateColumns = `revision, reported_at, received_ms, traffic_state, tx_total_bytes, rx_total_bytes,
-	edge_at_ms, edge_source, json_extract(latency, '$."edge.rtt_ms"') AS rtt`;
+	edge_at_ms, edge_source, json_extract(sys, '$.message') AS announcement, json_extract(latency, '$."edge.rtt_ms"') AS rtt`;
 
 /** 只有 stored 和 ignored 可供传输层签发成功 ACK。 */
 export type Decision = 'stored' | 'ignored' | 'interval' | 'rate' | 'unauthorized' | 'busy';
 
 interface State extends TrafficRow {
+	announcement: string | null;
 	revision: number;
 	reported_at: number | null;
 	received_ms: number | null;
@@ -90,6 +91,8 @@ export interface ReportHints {
 	observe?: (settings: CollectionPolicy) => { peer: Peer; edge?: EdgeObservation & { source: 'post' } };
 	/** POST 到达时由 Board 独立取得的延迟，时间和读数均为毫秒。 */
 	postEdge?: EdgeObservation & { source: 'post' };
+	/** 仅在有效提交产生新事件时请求异步复核。 */
+	onEvent?: () => void;
 	onFull: (untilMs: number) => void;
 }
 
@@ -132,6 +135,7 @@ export async function commitReport(
 		let configGuard = '';
 		const guardValues = [...credentials, state.revision];
 		const statements = [];
+		let announced = false;
 
 		if (decision === 'stored') {
 			const settings = await readProbeSettings(db, cache);
@@ -159,6 +163,14 @@ export async function commitReport(
 			guardValues.push(settings.revisions.summary_fields, settings.revisions.history_fields,
 				settings.revisions.collection_categories, settings.revisions.collection_blacklist);
 			statements.push(insertHistory(db, uuid, token, state.revision + 1, history));
+			// 公告独立于历史曲线，先过滤再比较，仅允许本次成功更新的快照生成事件。
+			const message = latest.sys?.message;
+			if (typeof message === 'string' && message !== state.announcement) {
+				announced = true;
+				statements.push(db.prepare(`INSERT INTO event_input(target_uuid,event_type,message)
+					SELECT device_uuid,107,? FROM probe_latest WHERE device_uuid=? AND write_token=? AND revision=?`)
+					.bind(message, uuid, token, state.revision + 1));
+			}
 		}
 
 		// 在同一 SQL 语句中取一次毫秒时钟，按旧值移动三个名额。
@@ -169,16 +181,18 @@ export async function commitReport(
 		UPDATE probe_latest SET t3=t2, t2=t1, t1=clock.ms, revision=revision+1, write_token=?
 			${assignments} FROM clock WHERE ${guard}
 			AND (t1 IS NULL OR t1<=clock.ms) AND (t3 IS NULL OR clock.ms-t3>=${windowMs})
-			RETURNING t1, t3, ${session ? stateColumns : 'revision'}`).bind(...values, uuid, ...guardValues);
+			RETURNING t1, t3, last_logged_status, ${session ? stateColumns : 'revision'}`).bind(...values, uuid, ...guardValues);
 
 		// 未命中时区分版本变化和配额已满，绝不单凭更新零行判为限流。
 		const check = db.prepare(`SELECT t1, t3, CAST(round(unixepoch('subsec') * 1000) AS INTEGER) AS ms
 			FROM probe_latest WHERE ${guard}`).bind(uuid, ...guardValues);
 		const results = await db.batch([update, ...statements, check]);
-		const admitted = results[0].results[0] as (State & { t1: number; t3: number | null }) | undefined;
+		const admitted = results[0].results[0] as (State & { t1: number; t3: number | null; last_logged_status: number | null }) | undefined;
 		if (admitted) {
 			// 整批提交成功才更新连接缓存，绝不缓存未通过版本检查的候选值。
-			const { t1, t3, ...committed } = admitted;
+			const { t1, t3, last_logged_status, ...committed } = admitted;
+			if (announced || (decision === 'stored' && results[1].meta.changes &&
+				last_logged_status !== null && last_logged_status !== report.status)) hints?.onEvent?.();
 			if (session && hints) {
 				session.last = { uuid, nonce: hints.nonce, state: committed };
 				// 身份以 D1 裁决为准，避免回源重验或事务回滚前丢失观测。

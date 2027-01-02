@@ -10,6 +10,8 @@
 
 [HTTP 探测 API](http-checks.md)提供独立的公开列表、详情、散点和比率统计。管理员可读取所有可见性级别的目标，管理配置并分页查看日志。
 
+[通知管理 API](notifications.md)提供管理员渠道配置、事件订阅、测试发送及事件和投递记录查询。
+
 [周期任务健康度 API](scheduler.md) 提供 `GET /api/v1/admin/scheduler/health` 和请求专属的 `schedulerHealth()`。仅管理员 Access JWT 可读，返回调度计划、积压、预算及近期内存统计。
 
 ## 1. 路由与权限

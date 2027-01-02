@@ -32,6 +32,9 @@ CREATE TABLE probe_devices (
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE probe_latest (
+    -- 仅记录已入槽点，不改变设备声明和 HTTP 配置版本。
+    last_logged_status INTEGER CHECK(last_logged_status IN (0,4,8)),
+    last_logged_at INTEGER,
     device_uuid TEXT PRIMARY KEY REFERENCES probe_devices(device_uuid) ON DELETE CASCADE,
     status INTEGER CHECK (status IN (0, 4, 8)),
     reported_at INTEGER CHECK (reported_at BETWEEN 1 AND 9007199254740991),
@@ -141,6 +144,9 @@ CREATE TABLE board_settings (
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE http_checks (
+    -- 仅记录已入槽点，不改变设备声明和 HTTP 配置版本。
+    last_logged_status INTEGER CHECK(last_logged_status IN (0,4,8)),
+    last_logged_at INTEGER,
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     public_id TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
@@ -167,3 +173,126 @@ CREATE TABLE http_check_logs (
     PRIMARY KEY (check_id, slot),
     CHECK (slot = (observed_at / 60) % 43201)
 ) STRICT, WITHOUT ROWID;
+
+CREATE TABLE internal_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slot INTEGER GENERATED ALWAYS AS ((id-1)%32768) VIRTUAL UNIQUE,
+    target_uuid TEXT NOT NULL,
+    event_type INTEGER NOT NULL CHECK (event_type BETWEEN 101 AND 107 OR event_type BETWEEN 201 AND 206),
+    event_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    message TEXT,
+    CHECK ((event_type=107) = (message IS NOT NULL))
+) STRICT;
+CREATE INDEX events_target ON internal_events(target_uuid,id DESC);
+CREATE INDEX events_time ON internal_events(event_at);
+
+-- 机器、HTTP 和公告共用写入口。槽位重复时原位更新，游标始终使用递增的事件 ID。
+CREATE VIEW event_input AS SELECT target_uuid,event_type,message FROM internal_events;
+CREATE TRIGGER event_write INSTEAD OF INSERT ON event_input BEGIN
+    INSERT INTO internal_events(target_uuid,event_type,message)
+    VALUES(NEW.target_uuid,NEW.event_type,NEW.message)
+    ON CONFLICT(slot) DO UPDATE SET id=excluded.id,target_uuid=excluded.target_uuid,
+        event_type=excluded.event_type,event_at=excluded.event_at,message=excluded.message;
+END;
+
+-- 历史入槽后才推进基线。覆盖同分钟补点时，即使真实报告时间更早也允许纠正。
+CREATE TRIGGER device_log_insert AFTER INSERT ON probe_history BEGIN
+    UPDATE probe_latest SET last_logged_status=NEW.status,last_logged_at=NEW.reported_at
+    WHERE device_uuid=NEW.device_uuid AND (last_logged_at IS NULL OR last_logged_at<NEW.reported_at);
+END;
+CREATE TRIGGER device_log_update AFTER UPDATE ON probe_history BEGIN
+    UPDATE probe_latest SET last_logged_status=NEW.status,last_logged_at=NEW.reported_at
+    WHERE device_uuid=NEW.device_uuid AND (last_logged_at IS NULL OR last_logged_at/60<=NEW.reported_at/60);
+END;
+CREATE TRIGGER device_transition AFTER UPDATE OF last_logged_status ON probe_latest
+WHEN OLD.last_logged_status<>NEW.last_logged_status BEGIN
+    INSERT INTO event_input(target_uuid,event_type) VALUES(NEW.device_uuid,
+        CASE OLD.last_logged_status*10+NEW.last_logged_status
+            WHEN 84 THEN 101 WHEN 80 THEN 102 WHEN 40 THEN 103
+            WHEN 48 THEN 104 WHEN 4 THEN 105 WHEN 8 THEN 106 END);
+END;
+
+CREATE TRIGGER http_log_insert AFTER INSERT ON http_check_logs BEGIN
+    UPDATE http_checks SET last_logged_status=NEW.status,last_logged_at=NEW.observed_at
+    WHERE id=NEW.check_id AND (last_logged_at IS NULL OR last_logged_at<NEW.observed_at);
+END;
+CREATE TRIGGER http_log_update AFTER UPDATE ON http_check_logs BEGIN
+    UPDATE http_checks SET last_logged_status=NEW.status,last_logged_at=NEW.observed_at
+    WHERE id=NEW.check_id AND (last_logged_at IS NULL OR last_logged_at<NEW.observed_at);
+END;
+CREATE TRIGGER http_transition AFTER UPDATE OF last_logged_status ON http_checks
+WHEN OLD.last_logged_status<>NEW.last_logged_status BEGIN
+    INSERT INTO event_input(target_uuid,event_type) VALUES(NEW.public_id,
+        CASE OLD.last_logged_status*10+NEW.last_logged_status
+            WHEN 84 THEN 201 WHEN 80 THEN 202 WHEN 40 THEN 203
+            WHEN 48 THEN 204 WHEN 4 THEN 205 WHEN 8 THEN 206 END);
+END;
+
+CREATE TABLE notification_channels (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL CHECK(type IN ('telegram','cloudflare_email')),
+    enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+    config TEXT NOT NULL CHECK(json_valid(config)),
+    cipher BLOB NOT NULL,
+    nonce BLOB NOT NULL CHECK(length(nonce)=12),
+    key_version INTEGER NOT NULL DEFAULT 1,
+    credential_revision INTEGER NOT NULL DEFAULT 1,
+    revision INTEGER NOT NULL DEFAULT 1,
+    after_id INTEGER NOT NULL,
+    test_after INTEGER NOT NULL DEFAULT 0,
+    retry_after INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+
+CREATE TABLE notification_bindings (
+    id TEXT PRIMARY KEY,
+    device_uuid TEXT REFERENCES probe_devices(device_uuid) ON DELETE CASCADE,
+    http_check_uuid TEXT REFERENCES http_checks(public_id) ON DELETE CASCADE,
+    channel_id TEXT NOT NULL REFERENCES notification_channels(id) ON DELETE CASCADE,
+    enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+    events TEXT NOT NULL CHECK(json_valid(events) AND json_type(events)='array'),
+    revision INTEGER NOT NULL DEFAULT 1,
+    after_id INTEGER NOT NULL,
+    CHECK ((device_uuid IS NULL)<>(http_check_uuid IS NULL))
+) STRICT;
+CREATE UNIQUE INDEX notify_device ON notification_bindings(device_uuid,channel_id) WHERE device_uuid IS NOT NULL;
+CREATE UNIQUE INDEX notify_http ON notification_bindings(http_check_uuid,channel_id) WHERE http_check_uuid IS NOT NULL;
+CREATE INDEX notify_channel ON notification_bindings(channel_id);
+
+CREATE TABLE notification_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id INTEGER NOT NULL REFERENCES internal_events(id) ON DELETE CASCADE,
+    channel_id TEXT NOT NULL REFERENCES notification_channels(id) ON DELETE CASCADE,
+    binding_id TEXT NOT NULL REFERENCES notification_bindings(id) ON DELETE CASCADE,
+    channel_revision INTEGER NOT NULL,
+    binding_revision INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','sending','retry','failed','cancelled')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    due_ms INTEGER,
+    lease TEXT,
+    last_error TEXT,
+    UNIQUE(event_id,channel_id)
+) STRICT;
+CREATE INDEX notify_due ON notification_outbox(due_ms,id) WHERE due_ms IS NOT NULL;
+CREATE INDEX notify_by_binding ON notification_outbox(binding_id);
+CREATE INDEX notify_by_channel ON notification_outbox(channel_id);
+
+-- 删除监控对象时同步清理公告，避免 UUID 再注册后看到旧记录。
+CREATE TRIGGER device_events_delete AFTER DELETE ON probe_devices BEGIN
+    DELETE FROM internal_events WHERE target_uuid=OLD.device_uuid AND event_type<200;
+END;
+CREATE TRIGGER http_events_delete AFTER DELETE ON http_checks BEGIN
+    DELETE FROM internal_events WHERE target_uuid=OLD.public_id AND event_type>=200;
+END;
+
+-- 覆盖前只撤销旧事件的投递，防止旧任务引用新正文。
+CREATE TRIGGER event_overwrite BEFORE UPDATE OF id ON internal_events WHEN OLD.id<>NEW.id BEGIN
+    DELETE FROM notification_outbox WHERE event_id=OLD.id;
+END;
+
+-- 入队即推进绑定的匹配进度。成功消息删除后，重放全局游标仍能跳过已匹配事件。
+CREATE TRIGGER binding_progress AFTER INSERT ON notification_outbox BEGIN
+    UPDATE notification_bindings SET after_id=NEW.event_id WHERE id=NEW.binding_id AND after_id<NEW.event_id;
+END;

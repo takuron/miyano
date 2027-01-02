@@ -1,11 +1,12 @@
 import type { DurableObjectState, DurableObjectTransaction } from '@cloudflare/workers-types';
 import { readSettingFresh } from '../storage/settings.ts';
-import { createModules, type Commit, type ExecutionContext } from './modules.ts';
+import { matchEvents, sendSnapshot } from '../notification/queue.ts';
+import { createModules, sendId, type Commit, type ExecutionContext } from './modules.ts';
 import { advance, allocate, budget, QueueRecovery, reconcile, select, type QueueSnapshot, type Task } from './plan.ts';
 
 const key = 'schedule';
 const fourHours = 4 * 3600000;
-const version = 5;
+const version = 6;
 type Retry = { retryAt: number; failures: number };
 type Plan = {
 	version: number; tasks: Task[]; tick: number; revision: number; checked: number;
@@ -13,6 +14,7 @@ type Plan = {
 	queues: Record<string, QueueSnapshot & Retry>; used: number; overloaded: boolean;
 	dirty: Record<string, { ids: string[] | null; generation: number }>;
 	globalRefresh?: boolean;
+	eventsAt?: number; eventGeneration?: number;
 	refreshGeneration: number; lease?: { id: string; until: number };
 };
 type Sample = {
@@ -29,6 +31,7 @@ function expected(plan: Plan) {
 	if (plan.lease) return plan.lease.until;
 	if (plan.version !== version) return plan.refreshAt;
 	let wake = plan.refreshAt ?? Infinity;
+	if (plan.eventsAt !== undefined) wake = Math.min(wake, Math.max(plan.eventsAt, plan.nextRound));
 	for (const t of plan.tasks) {
 		if (t.due !== null) wake = Math.min(wake, Math.max(t.due, t.retryAt, plan.nextRound));
 	}
@@ -70,7 +73,7 @@ export class InspectionScheduler {
 	async fetch(request: Request) {
 		const path = new URL(request.url).pathname;
 		if (path === '/health' && request.method === 'GET') return Response.json(await this.health());
-		if (request.method !== 'POST' || (path !== '/check' && path !== '/refresh')) return new Response(null, { status: 404 });
+		if (request.method !== 'POST' || (path !== '/check' && path !== '/refresh' && path !== '/events')) return new Response(null, { status: 404 });
 		const targets = this.modules.periodic.filter(m => m.header && request.headers.has(m.header));
 		const target = targets[0];
 		const uuid = target && request.headers.get(target.header!);
@@ -95,7 +98,10 @@ export class InspectionScheduler {
 				version: 0, tasks: [], dirty: {}, queues: {}, used: 0, overloaded: false, tick: 60000, revision: -1, checked: -1, nextRound: 0, refreshAt: null, retry: false, refreshGeneration: 0
 			};
 			if (plan.lease && plan.lease.until <= now) delete plan.lease;
-			if (path === '/refresh' || window > plan.checked || plan.version !== version) {
+			if (path === '/events' && plan.version === version) {
+				plan.eventGeneration = (plan.eventGeneration ?? 0) + 1;
+				plan.eventsAt = now;
+			} else if (path === '/refresh' || window > plan.checked || plan.version !== version) {
 				if (target && uuid && plan.version === version) {
 					const change = plan.dirty[target.declaration.id] ??= { ids: [], generation: 0 };
 					change.generation++;
@@ -150,13 +156,14 @@ export class InspectionScheduler {
 					p.refreshAt = null;
 				} else if (setting && setting.revision >= p.revision) {
 					const tick = setting.value * 1000;
-					// 第 4 版队列格式兼容。只移除已注销的消费者，保留其余待办和退避。
-					const reset = p.version !== version && p.version !== 4;
+					// 第 4、5 版队列格式兼容。只移除已注销的消费者，保留其余待办和退避。
+					const reset = p.version !== version && p.version !== 4 && p.version !== 5;
 					if (reset) {
 						p.dirty = {};
 						p.queues = {};
 					}
 					p.globalRefresh = false;
+					if (this.env.NOTIFICATION_MASTER_KEY_V1) p.eventsAt = now;
 					p.tasks = reconcile(reset ? [] : p.tasks, this.modules.periodic.map(m => m.declaration), tick, now, true);
 					for (const id of Object.keys(p.queues)) {
 						if (!this.modules.consumers.some(m => m.id === id)) delete p.queues[id];
@@ -184,7 +191,7 @@ export class InspectionScheduler {
 				const q = p.queues[m.id];
 				if (m.release && q.nextReadyAt !== null && q.nextReadyAt <= now) Object.assign(q, m.release(q, now));
 			}
-			if (!selection.chosen.length && !Object.values(p.queues).some(q => q.ready && q.retryAt <= now)) {
+			if (!selection.chosen.length && (p.eventsAt ?? Infinity) > now && !Object.values(p.queues).some(q => q.ready && q.retryAt <= now)) {
 				await save(tx, p, now);
 				return;
 			}
@@ -218,6 +225,11 @@ export class InspectionScheduler {
 			const current = await tx.get<Plan>(key);
 			if (!current?.lease || current.lease.id !== plan.lease?.id || Date.now() >= current.lease.until) return;
 			const next = { ...plan };
+			// 并发到达的事件提醒不能被旧一轮的空摘要覆盖。
+			if (current.eventGeneration !== plan.eventGeneration) {
+				next.eventGeneration = current.eventGeneration;
+				next.eventsAt = current.eventsAt;
+			}
 			if (current.refreshGeneration !== plan.refreshGeneration) {
 				next.refreshGeneration = current.refreshGeneration;
 				next.refreshAt = current.refreshAt;
@@ -280,10 +292,32 @@ export class InspectionScheduler {
 			}
 		}
 
+		// 只在提醒或保底恢复时增量匹配。该页和发送消费分别计费。
+		if ((plan.eventsAt ?? Infinity) <= now) {
+			delete plan.eventsAt;
+			if (this.env.NOTIFICATION_MASTER_KEY_V1) {
+				if (plan.used + 3 > budget) plan.eventsAt = plan.nextRound;
+				else {
+					plan.used += 3;
+					try {
+						if (await matchEvents(this.env.DB, now)) plan.eventsAt = plan.nextRound;
+						Object.assign(plan.queues[sendId], await sendSnapshot(this.env.DB, now));
+					} catch {
+						sample.failed++;
+						plan.eventsAt = plan.nextRound;
+					}
+				}
+			}
+		}
+
 		const ready = this.modules.consumers.flatMap(m => {
 			const queue = plan.queues[m.id];
 			return queue.retryAt <= now && queue.ready ? [{ ...m, ...queue }] : [];
 		});
+		// 先给 HTTP 保留至多三个名额，仅缩减本轮副本，未获批的消息仍留在队列。
+		const send = ready.find(q => q.id === sendId);
+		const probes = ready.find(q => q.id === 'http.check')?.ready ?? 0;
+		if (send) send.ready = Math.min(send.ready, 3, 4 - Math.min(probes, 3));
 		const allocation = allocate(ready, budget - plan.used, now, plan.tick);
 		plan.used += allocation.used;
 		plan.overloaded ||= allocation.deferred > 0 || sample.overflow > 0;
@@ -300,6 +334,7 @@ export class InspectionScheduler {
 				const module = this.modules.consumers.find(m => m.id === queue.id)!;
 				const result = await module.consume(this.env.DB, this.state.storage, now, state.pending, count, plan.tick, execution);
 				consumed.push(result.save);
+				if (result.events && this.env.NOTIFICATION_MASTER_KEY_V1) plan.eventsAt = plan.nextRound;
 				Object.assign(state, result.queue);
 				state.retryAt = state.failures = 0;
 				sample.processed += result.processed ?? count;

@@ -1,3 +1,4 @@
+import { matchNotifications, notificationsApi } from './notifications.ts';
 import type { Defer } from '../storage/series-cache.ts';
 import type * as CF from '@cloudflare/workers-types';
 import { schedulerRequest } from '../inspection/client.ts';
@@ -16,6 +17,7 @@ const devices = version + 'devices';
 const checks = version + 'http-checks';
 const adminChecks = version + 'admin/http-checks';
 const settings = version + 'admin/settings';
+const notifications = version + 'admin/notifications/';
 const health = version + 'admin/scheduler/health';
 const adminDevices = version + 'admin/devices';
 const routes = new Map([['login', 'POST'], ['refresh', 'POST'], ['me', 'GET'], ['logout', 'POST']]);
@@ -74,18 +76,19 @@ async function dispatch(request: CF.Request, env: App.WorkerEnv, path: string, s
 	const devicePath = path === devices || path.startsWith(devices + '/');
 	const adminPath = path === adminDevices || path.startsWith(adminDevices + '/');
 	const check = matchHttpCheck(path);
+	const notify = matchNotifications(path);
 	const setting = matchSettings(path);
-	const cache = path === settings || path.startsWith(settings + '/') || check || devicePath || adminPath || path === health ? 'private, no-store' : 'no-store';
+	const cache = path === settings || path.startsWith(settings + '/') || notify || check || devicePath || adminPath || path === health ? 'private, no-store' : 'no-store';
 	try {
 		// 页面查询串只供页面路由使用。内部目标由客户端固定，仍校验原始来源、方法和请求体。
 		const url = new URL(request.url);
 		const action = path.slice(prefix.length);
 		const route = devicePath ? matchQuery(path.slice(devices.length)) : null;
 		const management = adminPath ? matchAdminDevice(path.slice(adminDevices.length)) : null;
-		const method = setting?.method ?? check?.method ?? management?.method ?? (route || path === health ? 'GET' : path.startsWith(prefix) && routes.get(action));
+		const method = notify?.method ?? setting?.method ?? check?.method ?? management?.method ?? (route || path === health ? 'GET' : path.startsWith(prefix) && routes.get(action));
 		if (!method) throw new ApiError(404, 'NOT_FOUND');
 		if (method !== request.method) throw new ApiError(405, 'METHOD_NOT_ALLOWED', { Allow: method });
-		const acceptsQuery = path === settings || route || (check && (!check.admin || check.action === 'logs'));
+		const acceptsQuery = notify?.action === 'list' || path === settings || route || (check && (!check.admin || check.action === 'logs'));
 		if (url.protocol !== 'https:' || (!acceptsQuery && source === 'http' && request.url.includes('?')) || request.url.includes('#') ||
 			request.url.includes('\\') || url.username || url.password || request.headers.has('Upgrade')) {
 			throw new ApiError(400, 'INVALID_REQUEST');
@@ -93,7 +96,8 @@ async function dispatch(request: CF.Request, env: App.WorkerEnv, path: string, s
 		if (request.bodyUsed) throw new ApiError(400, 'INVALID_REQUEST');
 		const body = await readBody(request);
 		let data;
-		if (setting) data = await settingsApi(request, env, setting, body);
+		if (notify) data = await notificationsApi(request, env, notify, url.searchParams, body);
+		else if (setting) data = await settingsApi(request, env, setting, body);
 		else if (check) data = await httpCheckApi(request, env, check, source === 'page' ? new URLSearchParams() : url.searchParams, body, defer);
 		else if (path === health) {
 			if (await queryScope(request, env) !== 'admin') throw new ApiError(401, 'AUTH_REQUIRED');
@@ -175,6 +179,13 @@ function deviceClient(request: CF.Request, env: App.WorkerEnv, defer?: Defer) {
 		createHttpCheck: () => write('', adminChecks),
 		updateHttpCheck: (id: string) => write('/' + segment(id) + '/update', adminChecks),
 		deleteHttpCheck: (id: string) => write('/' + segment(id) + '/delete', adminChecks),
+		notificationList: (kind: 'channels' | 'bindings' | 'events' | 'deliveries', before?: string) =>
+			get(null, '', { before }, notifications + settingPart(kind)),
+		notificationDetail: (kind: 'channels' | 'bindings', id: string) => get(id, '', {}, notifications + settingPart(kind)),
+		createNotification: (kind: 'channels' | 'bindings') => write('/create', notifications + settingPart(kind)),
+		updateNotification: (kind: 'channels' | 'bindings', id: string) => write('/' + segment(id) + '/update', notifications + settingPart(kind)),
+		deleteNotification: (kind: 'channels' | 'bindings', id: string) => write('/' + segment(id) + '/delete', notifications + settingPart(kind)),
+		testNotification: (id: string) => write('/' + segment(id) + '/test', notifications + 'channels'),
 		schedulerHealth: () => get(null, '', {}, health),
 		registerDevice: () => write(''),
 		deviceConfig: (uuid: string) => get(uuid, '', {}, adminDevices),

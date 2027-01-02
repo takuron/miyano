@@ -1,8 +1,8 @@
 # MiyaNoKagami 后端周期接收、HTTP 请求与分析轮换
 
-面向个人自部署、每台设备通常 300 秒上报一次的场景。首版沿用一个 SvelteKit Worker 和一个 D1 数据库。范围限于 Agent 周期上报接收、Board 定时 HTTP 请求、数据分析与轮换。HTTP 请求分为[服务健康探测](http-checks.md)与外部指标拉取，后者的具体来源和格式待定。Cache API 缓存加密凭证、解禁时间和全局设置。Worker 可提前拒绝超额报告，只有 D1 可以批准提交。现有接收路径不依赖调度器。[定时巡查](inspection.md)使用单个 Durable Object（DO）和 Alarm，通知队列预留。
+面向个人自部署、每台设备通常 300 秒上报一次的场景。首版沿用一个 SvelteKit Worker 和一个 D1 数据库。范围限于 Agent 周期上报接收、Board 定时 HTTP 请求、数据分析与轮换。HTTP 请求分为[服务健康探测](http-checks.md)与外部指标拉取，后者的具体来源和格式待定。Cache API 缓存加密凭证、解禁时间和全局设置。Worker 可提前拒绝超额报告，只有 D1 可以批准提交。现有接收路径不依赖调度器。[定时巡查](inspection.md)使用单个 Durable Object（DO）和 Alarm，[事件发送](notifications.md)共用调度预算。
 
-**实现状态：接收与存储已实现。** 已实现 [D1 七表建库](../../migrations/)、业务字段转换、按设备裁决、流量累计和历史槽位写入。入口为服务端 [commitReport](../../src/lib/server/storage/reports.ts)，调用边界见[开发说明](../../README.md)。第 2 节已实现 WSS 和 HTTPS POST 接入、验签、签名 ACK 和[本地联调](../../README.md#本地上报调试)。HTTP 服务探测与固定槽覆盖已实现，外部指标拉取和独立分析轮换仍属计划，已提供[数据查询 API](../api/query.md)。
+**实现状态：接收与存储已实现。** 已实现 [D1 十一表建库](../../migrations/)、业务字段转换、按设备裁决、流量累计和历史槽位写入。入口为服务端 [commitReport](../../src/lib/server/storage/reports.ts)，调用边界见[开发说明](../../README.md)。第 2 节已实现 WSS 和 HTTPS POST 接入、验签、签名 ACK 和[本地联调](../../README.md#本地上报调试)。HTTP 服务探测与固定槽覆盖已实现，外部指标拉取和独立分析轮换仍属计划，已提供[数据查询 API](../api/query.md)。
 
 协议依据为 [v1 总览](https://github.com/takuron/miyano/blob/main/protocol/README.md)、[传输规范](https://github.com/takuron/miyano/blob/main/protocol/transport.md) 第 5～9 节、[Report 封装](https://github.com/takuron/miyano/blob/main/protocol/report.md) 和[字段规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md)。下文的表名、保留期、调度周期和部署步骤均为 Board 设计选择，不改变 v1 报文。
 
@@ -84,7 +84,7 @@ DO Alarm → 按预算分派 → 设备巡查模块 → D1 状态检查与批量
 - `probe_devices` 以 `device_uuid` 登记设备，保存启停、展示资料、权限与巡查周期。登记时原子创建主行、空快照和凭证。注销时级联删除快照、历史及凭证。
 - `probe_latest` 每台已登记设备一行，维护接收配额、当前快照、接入观测和流量进度。上报只替换 Agent 提供的当前数据，不能覆盖 Board 独立观测。
 - `probe_history` 逐份保存窗口内的 stored 报告，按 `reported_at` 所在的 UTC 分钟定位，按 `(device_uuid, slot)` 循环使用每台设备的 43,200 个槽位。无指标时也可保留状态。
-- [滚动巡查](inspection.md)按需读取最新收报时间。报告提交不通知 DO、不写巡查进度。恢复收报后旧待补点不再生效。
+- [滚动巡查](inspection.md)按需读取最新收报时间。报告不写巡查进度。启用通知时仅在产生事件后异步提醒 DO。恢复收报后旧待补点不再生效。
 - `board_settings` 按类别与键保存配置和状态，与设备生命周期独立。
 - `probe_credentials` 按设备 UUID 保存加密凭证，启停设备只更新设备主行，轮换凭证更新凭证版本，让并发提交能核对验签时的有效凭证。禁止向日志或缓存暴露明文密钥、认证头和完整入口。
 

@@ -7,7 +7,7 @@ declare const AbortController: typeof Workers.AbortController;
 export type SchedulerBinding = { SCHEDULER?: Workers.DurableObjectNamespace };
 
 /** 通知唯一调度器复核声明或读取健康快照。time 为 UTC 毫秒，刷新可指定发生变更的设备或 HTTP 目标 UUID。 */
-export async function schedulerRequest(env: SchedulerBinding, action: 'check' | 'refresh' | 'health', time = Date.now(), target?: string, kind: 'device' | 'http' = 'device') {
+export async function schedulerRequest(env: SchedulerBinding, action: 'check' | 'refresh' | 'health' | 'events', time = Date.now(), target?: string, kind: 'device' | 'http' = 'device') {
 	if (!env.SCHEDULER) throw new Error('缺少调度器绑定');
 	const stub = env.SCHEDULER.getByName('global');
 	const controller = new AbortController();

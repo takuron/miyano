@@ -58,17 +58,20 @@ const eligible = `WITH candidates AS (
 			AND h.reported_at/60>=s.at_s/60)
 )`;
 
-/** 按本轮 UTC 毫秒截止时间原子复核补点，返回实际写入的历史点数。 */
+/** 按本轮 UTC 毫秒截止时间原子复核补点，返回实际写入的历史点数与事件提醒。 */
 export async function writePoints(db: D1Database, points: PendingPoint[], now: number) {
-	if (!points.length) return 0;
+	if (!points.length) return { written: 0, events: false };
 	const input = JSON.stringify(points);
 	const [, result] = await db.batch([
 		db.prepare(eligible + ` UPDATE probe_devices SET history_revision=history_revision+1
 			WHERE device_uuid IN (SELECT uuid FROM missing)`).bind(input, now),
 		db.prepare(eligible + ` INSERT OR REPLACE INTO probe_history(device_uuid,slot,reported_at,status)
-			SELECT uuid,slot,at_s,status FROM missing`).bind(input, now)
+			SELECT uuid,slot,at_s,status FROM missing ORDER BY uuid,at_s RETURNING slot`).bind(input, now)
 	]);
-	return result.meta.changes;
+	// D1 的 changes 包含触发器更新，只统计真正写入的历史点。
+	const written = result.results.length;
+	// 每点至多一次基线更新，超出部分表示有事件。提醒仅作加速，丢失时按游标恢复。
+	return { written, events: result.meta.changes > 2 * written };
 }
 
 /** 计划点先向上取整到秒，再取 UTC 分钟，与写入 SQL 的 reported_at 一致。 */

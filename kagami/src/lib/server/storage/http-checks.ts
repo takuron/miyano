@@ -27,12 +27,14 @@ export async function saveCheck(db: D1Database, config: CheckConfig, old?: Check
 		(name,description,url,enabled,interval_s,style,visibility,sort_order,public_id,activated_ms)
 		VALUES (?,?,?,?,?,?,?,?,?,?) RETURNING *`).bind(...values, crypto.randomUUID(), Date.now()).first<CheckRow>();
 	const statements = [];
-	if (old.url !== config.url || old.style !== config.style) {
+	const reset = old.url !== config.url || old.style !== config.style;
+	if (reset) {
 		statements.push(db.prepare(`DELETE FROM http_check_logs WHERE check_id =
 			(SELECT id FROM http_checks WHERE id=? AND revision=?)`).bind(old.id, old.revision));
 	}
 	statements.push(db.prepare(`UPDATE http_checks SET name=?,description=?,url=?,enabled=?,interval_s=?,
-		style=?,visibility=?,sort_order=?,activated_ms=?,revision=revision+1 WHERE id=? AND revision=? RETURNING *`)
+		style=?,visibility=?,sort_order=?,activated_ms=?,revision=revision+1
+		${reset ? ',last_logged_at=NULL,last_logged_status=NULL' : ''} WHERE id=? AND revision=? RETURNING *`)
 		.bind(...values, config.enabled && !old.enabled ? Date.now() : old.activated_ms, old.id, old.revision));
 	const batch = await db.batch<CheckRow>(statements);
 	return batch[batch.length - 1].results[0];
@@ -47,11 +49,11 @@ export function readCheck(db: D1Database, id: string, admin: boolean) {
 /** 按配置版本删除，外键同步清除所有槽。 */
 export async function deleteCheck(db: D1Database, old: CheckRow) {
 	return (await db.prepare('DELETE FROM http_checks WHERE id=? AND revision=?')
-		.bind(old.id, old.revision).run()).meta.changes === 1;
+		.bind(old.id, old.revision).run()).meta.changes > 0;
 }
 
 /** 一批结果共用一次 D1 提交，每项仍独立校验目标版本和环形槽。返回实际写入数。 */
-export async function recordChecks(db: D1Database, items: readonly { id: string; revision: number; result: Observation }[]) {
+export async function recordChecks(db: D1Database, items: readonly { id: string; revision: number; result: Observation }[], onEvent?: () => void) {
 	const now = Math.floor(Date.now() / 1000);
 	const valid = items.map(({ id, revision, result }) => ({
 		id, revision, result, time: Math.floor(result.started / 1000)
@@ -64,6 +66,8 @@ export async function recordChecks(db: D1Database, items: readonly { id: string;
 			status=excluded.status,http_code=excluded.http_code
 			WHERE excluded.observed_at/60 > http_check_logs.observed_at/60`)
 			.bind(slot(time), time, result.status, result.code, id, revision)));
+	// 每项最多写一条日志和一次基线，触发器另写事件时才提醒。
+	if (writes.some(w => w.meta.changes > 2)) onEvent?.();
 	let written = 0;
 	for (const [i, write] of writes.entries()) {
 		if (write.meta.changes) {
