@@ -149,7 +149,7 @@ GET /api/v1/http-checks/00000000-0000-4000-8000-000000000001/status-dots?start=1
 ```
 
 - 必填 `name, url, enabled, interval_s, style`。名称去首尾空白后占 1～128 个 UTF-8 字节。说明为可空纯文本，最多 512 个 UTF-8 字节，默认 null。可见性为整数 0、1 或 2，默认 0。排序为有符号 32 位整数，默认 0。
-- 地址遵守[出站限制](../backend/http-checks.md#4-出站请求与存储)，示例域名仅作占位。开关为布尔值。风格限整数 0、101 或 102。Board 固定发送 `User-Agent: MiyaNoKagami-HTTP-Probe/1.0`，目标站可按[标识前缀](../backend/http-checks.md#固定探测标识)拒绝。
+- 新部署默认允许管理员直接添加合规的公网 HTTPS 地址。若 `readonly.http_check_url_policy` 为 `allowlist`，仅接受部署者许可的完整 URL；为 `disabled` 时不能新增。地址遵守[出站限制](../backend/http-checks.md#4-出站请求与存储)，示例域名仅作占位。开关为布尔值。风格限整数 0、101 或 102。Board 固定发送 `User-Agent: MiyaNoKagami-HTTP-Probe/1.0`，目标站可按[标识前缀](../backend/http-checks.md#固定探测标识)拒绝。
 - `interval_s` 为至少 60 的安全整数秒，换算及期限计算不得溢出。允许 90 秒等非整分钟值。它表示期望间隔，[HTTP 模块](../backend/http-checks.md#3-调度接入)按全局调度轮次错峰。周期短于全局调度周期时每轮最多一次。目标周期按最近的整轮换算，半轮向上，至少一轮。全局周期为 60 秒时，90 秒从旧版交替间隔 1、2 轮改为每 2 轮一次，接口仍返回原始配置 90。实际请求至少相隔 60 秒，受预算和冷却限制，漏跑不补发。未提供强制定时或手动绕过冷却的入口。
 - 拒绝未知字段（含 `user_agent`、`headers`）、重复键、字符串数字、非整数和越界值，返回 400。版本冲突返回 409 `HTTP_CHECK_CONFLICT`。若部署者已撤销许可，仍可保留原地址停用或删除目标。更换 URL 或风格清除旧日志，界面提交前提示。改名、改周期、排序、停用或调整可见性保留日志。保存后提醒调度器，提醒丢失由全量复核修复。
 

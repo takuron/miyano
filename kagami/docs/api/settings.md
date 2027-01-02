@@ -2,6 +2,8 @@
 
 [设置接口](../../src/lib/server/api/settings.ts)通过[统一分派](../../src/lib/server/api/router.ts)供 HTTP 和 SSR 使用。基础路径为 `/api/v1/admin/settings`，无尾斜杠。所有操作均需管理员 Access JWT 和有效会话，沿用[单机管理请求边界](device-admin.md#请求边界)。Cookie 写入须同源。成功与错误均返回 JSON 和 `Cache-Control: private, no-store`。管理页面尚未实现。
 
+各项默认值、取值范围、部署变量和修改步骤见[全局配置表](../config.md)。
+
 ## 1. 读取
 
 下表路径相对于基础路径。GET 不带请求体。仅根路径接受可选的单个 `include_readonly=true` 或 `false`，默认 false。
@@ -33,7 +35,11 @@
 {"ok":true,"data":{"category":"readonly","key":"admin_username","value":"admin","readonly":true}}
 ```
 
-`readonly` 还提供 `probe_path_configured`、`psk_master_key_configured`（按各自格式校验的布尔值，不保证实际连通）、`http_check_allowed_url_count`（有效许可地址去重数量，无效列表为 0）、`api_version`（"v1"）、`protocol_version`（1）、`field_registry_revision` 和 `permission_templates_revision`（整数）。这些值来自部署配置和程序常量，不落库。禁止返回入口原文、许可地址列表、密码记录、密钥、会话及限流数据。
+`readonly` 还提供 `probe_path_configured`、`psk_master_key_configured`（按各自格式校验的布尔值，不保证实际连通）、`http_check_url_policy`（`public`、`allowlist` 或 `disabled`）、`http_check_allowed_url_count`（名单中有效地址去重数量，其他模式为 0）、`api_version`（"v1"）、`protocol_version`（1）、`field_registry_revision` 和 `permission_templates_revision`（整数）。这些值来自部署配置和程序常量，不落库。不返回许可地址列表、密码记录、密钥、会话及限流数据。
+
+**单独查看汇报地址。** 管理员显式请求 `GET /api/v1/admin/settings/readonly/probe_base_url` 或调用 `setting('readonly', 'probe_base_url')`。成功响应的 `data.value` 是可填入 Suzu `base_url` 的 HTTPS 父入口，末尾含斜杠。路径未配置或无效时返回 null。地址使用本次 API 请求的来源（含非默认端口），忽略转发头。存在多个域名时，请从探针可访问的域名查询。此值不代表凭证配置或连通性检查通过。
+
+整组 `/readonly` 和 `?include_readonly=true` 均省略该项。管理界面应在管理员主动查看时单独请求，不写入页面初始数据、日志、持久缓存或错误消息。
 
 ## 2. 展示编辑
 

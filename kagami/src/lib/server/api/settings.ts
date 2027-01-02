@@ -1,5 +1,5 @@
 import type { Request } from '@cloudflare/workers-types';
-import { allowedUrls } from '../inspection/http-probe.ts';
+import { httpCheckPolicy } from '../inspection/http-probe.ts';
 import { probeBase } from '../protocol/router.ts';
 import { masterKey } from '../storage/devices.ts';
 import { displayFields, displayLevel, displayTemplates, globalFields, historyFields, type DisplayPolicy } from '../storage/display.ts';
@@ -30,8 +30,14 @@ export function matchSettings(path: string) {
 	return { category, key, id, method: write ? 'POST' : 'GET' };
 }
 
-// 只读项按需计算，不遍历环境绑定，也不返回入口、许可地址或密钥。
-function readonlySettings(env: App.WorkerEnv, key?: string) {
+// 只有管理员显式读取单项时才拼接入口，避免批量配置和页面初始数据携带随机路径。
+function readonlySettings(request: Request, env: App.WorkerEnv, key?: string) {
+	if (key === 'probe_base_url') {
+		const base = probeBase(env.PROBE_PATH);
+		const value = base ? new URL(request.url).origin + base : null;
+		return { category: 'readonly', key, value, readonly: true };
+	}
+	const policy = httpCheckPolicy(env.HTTP_CHECK_ALLOWED_URLS);
 	const readers: Record<string, () => unknown> = {
 		admin_username: () => env.ADMIN_USERNAME,
 		probe_path_configured: () => probeBase(env.PROBE_PATH) !== null,
@@ -39,7 +45,8 @@ function readonlySettings(env: App.WorkerEnv, key?: string) {
 			try { masterKey(env, 1).fill(0); return true; }
 			catch { return false; }
 		},
-		http_check_allowed_url_count: () => allowedUrls(env.HTTP_CHECK_ALLOWED_URLS).size,
+		http_check_url_policy: () => policy.mode,
+		http_check_allowed_url_count: () => policy.urls.size,
 		api_version: () => 'v1',
 		protocol_version: () => 1,
 		field_registry_revision: () => 10,
@@ -115,9 +122,9 @@ export async function settingsApi(request: Request, env: App.WorkerEnv,
 		const include = params.get('include_readonly');
 		if (params.size && (params.size !== 1 || (include !== 'true' && include !== 'false'))) throw invalid();
 		const entries = await stored(Promise.all(categories.map(async name => [name, await readCategoryFresh(env.DB, name)])));
-		return { ...Object.fromEntries(entries), ...(include === 'true' ? { readonly: readonlySettings(env) } : {}) };
+		return { ...Object.fromEntries(entries), ...(include === 'true' ? { readonly: readonlySettings(request, env) } : {}) };
 	}
-	if (category === 'readonly') return readonlySettings(env, key);
+	if (category === 'readonly') return readonlySettings(request, env, key);
 	const defaults = fixedDefaults(category)!;
 	if (!key) return stored(readCategoryFresh(env.DB, category));
 	if (category === 'display') {

@@ -234,6 +234,37 @@ async function phaseTarget(n) {
 	return { ...row, id };
 }
 
+test('公网模式无需逐条许可，登记和调度均过滤非法地址，收紧后取消出站', async t => {
+	const tick = 60000, start = Math.ceil(Date.now() / (5 * tick)) * 5 * tick;
+	t.mock.timers.enable({ apis: ['Date'], now: start });
+	const policy = '/api/v1/admin/settings/readonly/http_check_url_policy';
+	for (const raw of [undefined, '[]', 'oops', '["invalid"]']) {
+		env.HTTP_CHECK_ALLOWED_URLS = raw;
+		assert.equal((await call(policy)).value, 'disabled');
+		await call(root, initial, 400);
+	}
+	env.HTTP_CHECK_ALLOWED_URLS = 'public';
+	assert.equal((await call(policy)).value, 'public');
+	await call(root, initial, 401, { origin });
+	for (const url of ['http://a.test/', 'https://127.0.0.1/', 'https://metadata.google.internal/', urls[0] + '?x']) {
+		await call(root, { ...initial, url }, 400);
+	}
+	await phaseTarget(5);
+	const bad = await call(root, { ...initial, url: urls[1] });
+	await db.prepare("UPDATE http_checks SET url='https://127.0.0.1/' WHERE public_id=?").bind(bad.id).run();
+	const storage = memory();
+	const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ status: 0 }));
+	const scheduler = new InspectionScheduler({ storage }, env);
+	await scheduler.fetch(new Request('https://scheduler/check', { method: 'POST', body: String(start) }));
+	await scheduler.alarm();
+	t.mock.timers.setTime(start + tick + 3100);
+	await scheduler.alarm();
+	assert.deepEqual(fetch.mock.calls.map(c => c.arguments[0]), [urls[0]]);
+	t.mock.timers.setTime(start + 6 * tick + 3100);
+	await new InspectionScheduler({ storage }, { ...env, HTTP_CHECK_ALLOWED_URLS: JSON.stringify([urls[1]]) }).alarm();
+	assert.equal(fetch.mock.callCount(), 1);
+});
+
 test('D1 结果未知时重启仅重放写入，原时间不变，撤销地址许可后停止出站', async t => {
 	const tick = 60000, start = Math.ceil(Date.now() / (5 * tick)) * 5 * tick;
 	t.mock.timers.enable({ apis: ['Date'], now: start });

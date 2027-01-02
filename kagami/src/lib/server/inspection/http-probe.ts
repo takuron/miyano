@@ -36,6 +36,19 @@ export function allowedUrls(raw?: string) {
 	return urls;
 }
 
+/** 统一登记、排期与实际出站的地址策略。只有显式 public 放开逐项许可，配置错误时关闭。 */
+export function httpCheckPolicy(raw?: string) {
+	const urls = raw === 'public' ? new Set<string>() : allowedUrls(raw);
+	const mode = raw === 'public' ? 'public' : urls.size ? 'allowlist' : 'disabled';
+	return {
+		mode, urls,
+		allows(address: string) {
+			// 调度器从 D1 取出的地址也须是已规范化的合规地址。
+			return mode === 'public' ? publicUrl(address) === address : urls.has(address);
+		}
+	};
+}
+
 function matches(text: string, style: number) {
 	const value = JSON.parse(text);
 	if (!value || Array.isArray(value) || !Object.hasOwn(value, 'status') ||

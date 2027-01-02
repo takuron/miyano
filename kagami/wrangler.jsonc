@@ -4,7 +4,7 @@
 	"main": "src/worker.ts",
 	"alias": { "kagami-adapter": "./.svelte-kit/cloudflare/_worker.js" },
 	"compatibility_date": "2026-12-01",
-	"compatibility_flags": ["nodejs_compat"],
+	"compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
 	"build": {
 		"command": "pnpm run build",
 		"watch_dir": ["src", "static"]
@@ -18,7 +18,8 @@
 	// 由 Workers Secrets 或本地 .dev.vars 注入 PROBE_PATH 和 PSK_MASTER_KEY_V1。
 	// 管理认证独立注入 ADMIN_USERNAME、ADMIN_PASSWORD_PHC 和 ADMIN_JWT_SECRET。
 	// 公共模板保留自动创建资源，不在 vars 中设置密钥或路径。
-	"vars": { "HTTP_CHECK_ALLOWED_URLS": "[]" },
+	// public 允许管理员直接登记公网 HTTPS 目标。显式 [] 关闭，非空 JSON 数组限定完整地址。
+	"vars": { "HTTP_CHECK_ALLOWED_URLS": "public" },
 	"triggers": { "crons": ["0 */4 * * *"] },
 	"durable_objects": {
 		"bindings": [{ "name": "SCHEDULER", "class_name": "InspectionScheduler" }]

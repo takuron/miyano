@@ -293,7 +293,7 @@ test('面板配置只向管理员开放固定项，单项和整类读取隔离�
 	const full = await read(client.settings({ include_readonly: true }));
 	assert.deepEqual(full.readonly, {
 		admin_username: 'admin', probe_path_configured: true, psk_master_key_configured: true,
-		http_check_allowed_url_count: 1, api_version: 'v1', protocol_version: 1,
+		http_check_url_policy: 'allowlist', http_check_allowed_url_count: 1, api_version: 'v1', protocol_version: 1,
 		field_registry_revision: 10, permission_templates_revision: 1
 	});
 	assert.deepEqual(await call(settings + '/readonly'), full.readonly);
@@ -304,6 +304,32 @@ test('面板配置只向管理员开放固定项，单项和整类读取隔离�
 	const info = await call(settings + '/readonly');
 	assert.equal(info.probe_path_configured, false);
 	assert.equal(info.psk_master_key_configured, false);
+});
+
+test('汇报父入口仅管理员单独查询可见，取当前 HTTPS 来源并忽略转发头', async () => {
+	const key = 'probe_base_url';
+	const endpoint = settings + '/readonly/' + key;
+	const cookie = await login('cookie');
+	const client = page(undefined, cookie);
+	assert.equal((await call(endpoint)).value, null);
+	env.PROBE_PATH = '/' + randomUUID();
+	await call(endpoint, undefined, 401, {});
+	await call(endpoint, undefined, 401, { Authorization: 'Bearer invalid' });
+	await call(endpoint, undefined, 403, { ...cookie, origin: 'https://other.test' });
+	await call(endpoint + '?url=1', undefined, 400);
+	await read(page(undefined, cookie, '/').setting('readonly', key), 401);
+	const expected = origin + env.PROBE_PATH + '/';
+	const result = await call(endpoint, undefined, 200, { ...bearer, 'X-Forwarded-Host': 'other.test' });
+	assert.ok(result.value === expected && result.readonly && result.key === key);
+	env.PROBE_PATH += '/';
+	assert.ok((await read(client.setting('readonly', key))).value === expected);
+	for (const suffix of ['/readonly', '?include_readonly=true']) {
+		const response = await call(settings + suffix);
+		assert.ok(!JSON.stringify(response).includes(env.PROBE_PATH));
+		assert.ok(!Object.hasOwn(response.readonly ?? response, key));
+	}
+	env.PROBE_PATH = '/api';
+	assert.equal((await call(endpoint)).value, null);
 });
 
 test('面板单键保存与重置核对版本，单项直读不受同组坏行影响', async () => {

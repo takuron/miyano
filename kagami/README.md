@@ -25,14 +25,16 @@ curl 'https://board.example/api/v1/devices/00000000-0000-4000-8000-000000000001/
 [探测 API](docs/api/http-checks.md)独立于设备上报。目标默认为私有，访客只能列出列表公开的服务。管理员可查看所有目标和原始日志。每条记录保存真实发起秒。每个目标固定 43,201 个分钟槽，按需占用，循环覆盖。只查询最近 30 天，不定时清理。界面尚未实现。
 
 1. 使用包含 `http_checks` 和 `http_check_logs` 的[初始迁移](migrations/0001_board.sql)。已有旧版开发库需先[备份并重建](docs/backend/database.md#82-分类配置与本地重建)。
-2. 默认许可列表为空，禁止出站。仅在部署环境能限制出站到公网时，将 Worker 变量 `HTTP_CHECK_ALLOWED_URLS` 设为完整 HTTPS 地址组成的 JSON 数组字符串。只登记自己信任、无凭证、允许重复 GET 的固定健康检查地址。不要向公开模板提交实际地址。地址比对不固定 DNS 解析结果，无法隔离内网的环境请保持空数组。
+2. 新部署模板已将 Worker 变量 `HTTP_CHECK_ALLOWED_URLS` 设为 `public`，管理员可以直接添加公网 HTTPS 目标，无需逐一配置许可。只登记自己信任、无凭证、允许重复 GET 的固定健康检查地址。不要向公开模板提交实际地址。地址比对不固定 DNS 解析结果，无法隔离内网的环境请保持空数组。
 3. 使用管理员身份向 `POST /api/v1/admin/http-checks` 提交[示例配置](docs/api/http-checks.md#3-管理接口)。周期最少 60 秒，按全局调度周期就近舍入到整轮，半轮向上。例如默认 60 秒一轮时，90 秒按 2 轮调度。实际发起受预算与主机冷却约束。目标站可按固定标识 `MiyaNoKagami-HTTP-Probe/1.0` 拒绝请求。详见[调度与存储](docs/backend/http-checks.md)。
 
 HTTP 排期和设备巡查在实例内存中复用时钟，重启后从调度 DO 自带的 SQLite 分页恢复。缓存失效或四小时复核时从 D1 重建。HTTP 重排只检查最近两个调度周期的执行记录。已有 HTTP 探测表无需迁移。公开页面和管理员使用相同的[展示缓存](docs/backend/http-checks.md#展示缓存)，新探测结果可能延迟显示。最近点最多缓存 60 秒，统计最多 300 秒，散点按跨度最多 60、300 或 1800 秒。权限、管理配置和原始日志实时读取。
 
 [全局阈值](docs/backend/settings.md#http-探测阈值)使用 `board_settings` 的 `http_check` 分类。默认达到 500 ms 降级，达到 5,000 ms 超时。两项均按毫秒设置，下一批生效。
 
-本地 `.dev.vars` 的许可配置示例如下。请用自己控制的公网只读地址替换占位值，重启本地 Worker 后生效。
+**升级前核对出站权限。** 旧模板默认 `[]`，使用新模板部署会切换到 `public`，此前因名单限制而未执行的启用目标可能恢复探测。需要继续禁止出站或保留限制时，请在部署配置中保留 `[]` 或原有 JSON 数组。变量缺失或无效时关闭出站。通过 `GET /api/v1/admin/settings/readonly/http_check_url_policy` 可查看实际模式。普通探针上报不依赖此变量。
+
+如需限制为指定完整 URL，本地 `.dev.vars` 的许可配置示例如下。请用自己控制的公网只读地址替换占位值，重启本地 Worker 后生效。
 
 ```dotenv
 HTTP_CHECK_ALLOWED_URLS='["https://search.example.com/health"]'
@@ -153,7 +155,7 @@ Vite 开发页面不注入后端绑定。Wrangler 预览直接运行 Worker，�
 | 绑定 | 用途 |
 |---|---|
 | `DB` | D1，保存最新快照、历史点、加密凭证、配置、管理员会话、限流和 HTTP 探测日志 |
-| `HTTP_CHECK_ALLOWED_URLS` | 后端变量，允许探测的完整 HTTPS 地址 JSON 数组字符串，默认 `[]` |
+| `HTTP_CHECK_ALLOWED_URLS` | 后端变量，模板默认 `public`，可设完整 HTTPS 地址 JSON 数组字符串限制目标，`[]` 禁用 |
 | `PROBE_PATH` | Worker Secret，带前导斜杠的随机父路径。每段仅用英文字母、数字、下划线或短横线。初始化使用 24 个随机字节的无填充 Base64URL |
 | `PSK_MASTER_KEY_V1` | Worker Secret，版本 1 的 AES-256-GCM 主密钥，32 个随机字节的规范 Base64，包含末尾 `=` 且填充位为零。本地调试脚本使用相同校验 |
 | `ADMIN_USERNAME` | 管理员用户名 |
@@ -229,7 +231,9 @@ if (await saveSetting(env, 'probe', 'collection_blacklist', ids, blocked.revisio
 
 ### 面板设置 API
 
-使用管理员 Access JWT 访问[面板设置 API](docs/api/settings.md)。例如读取 `GET /api/v1/admin/settings?include_readonly=true` 查看四类配置和只读信息，或用 `GET /api/v1/admin/settings/readonly/admin_username` 单独读取管理员用户名。查看 `GET /api/v1/admin/settings/display/templates` 获取六种模板。全局默认仍为 2，单机默认 0 继承全局。保存前可用 `POST /api/v1/admin/settings/display/preview` 核对可见字段。
+[全局配置表](docs/config.md)列出每项设置的默认值、作用、约束、生效时间和修改方法。
+
+使用管理员 Access JWT 访问[面板设置 API](docs/api/settings.md)。例如读取 `GET /api/v1/admin/settings?include_readonly=true` 查看四类配置和只读信息，或用 `GET /api/v1/admin/settings/readonly/admin_username` 单独读取管理员用户名。管理员在探针可访问的域名下单独请求 `GET /api/v1/admin/settings/readonly/probe_base_url`，将 `data.value` 填入 Suzu 的 `base_url`。返回 null 时先配置有效的 `PROBE_PATH`。汇报地址不会随整组配置返回，请勿分享含路径的截图或日志。查看 `GET /api/v1/admin/settings/display/templates` 获取六种模板。全局默认仍为 2，单机默认 0 继承全局。保存前可用 `POST /api/v1/admin/settings/display/preview` 核对可见字段。
 
 **开发库变更。** 设备权限约束从 0～3 扩展至 0～6，移除未生效的全局离线超时。请[备份并重建旧开发库](docs/backend/database.md#82-分类配置与本地重建)。离线规则只在单机管理中配置。
 

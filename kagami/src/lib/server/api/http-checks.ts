@@ -1,6 +1,6 @@
 import type { Request } from '@cloudflare/workers-types';
 import { notifyScheduler } from '../inspection/client.ts';
-import { allowedUrls, publicUrl } from '../inspection/http-probe.ts';
+import { httpCheckPolicy, publicUrl } from '../inspection/http-probe.ts';
 import {
 	checkDots, checkList, checkLogs, checkStats, deleteCheck, readCheck, retention, saveCheck,
 	type CheckConfig, type CheckRow
@@ -51,7 +51,7 @@ function validate(env: App.WorkerEnv, patch: Record<string, unknown>, old?: Chec
 		typeof enabled !== 'boolean' || typeof style !== 'number' || ![0, 101, 102].includes(style)) throw invalid();
 	const address = publicUrl(url);
 	// 撤销许可后仍允许管理员停用原配置。
-	if (!address || (!allowedUrls(env.HTTP_CHECK_ALLOWED_URLS).has(address) &&
+	if (!address || (!httpCheckPolicy(env.HTTP_CHECK_ALLOWED_URLS).allows(address) &&
 		!(old && !enabled && old.url === address))) throw invalid();
 	return {
 		name: name.trim(), description, url: address, enabled, style,

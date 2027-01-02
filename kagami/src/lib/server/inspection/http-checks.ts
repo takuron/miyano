@@ -1,7 +1,7 @@
 import type { D1Database, DurableObjectStorage, DurableObjectTransaction } from '@cloudflare/workers-types';
 import { checkTargets, recordChecks, scheduleTargets } from '../storage/http-checks.ts';
 import { allocatePhases, httpPeriod, dueRound, type HttpClock } from './http-phases.ts';
-import { allowedUrls, probeHttp, type Observation } from './http-probe.ts';
+import { httpCheckPolicy, probeHttp, type Observation } from './http-probe.ts';
 import type { QueueSnapshot } from './plan.ts';
 import { ClockPages } from './clock-pages.ts';
 import type { ExecutionContext, InspectionInput } from './modules.ts';
@@ -121,7 +121,7 @@ async function restore(storage: DurableObjectStorage, now: number) {
 
 /** 创建仅属于本 DO 实例的 HTTP 排期器和消费器，共用全局时钟和预算。 */
 export function httpModules(raw: string) {
-	const allowed = allowedUrls(raw);
+	const allowed = httpCheckPolicy(raw);
 	const pages = new ClockPages<HttpClock>('http:clock:page:', clockSize, validClock);
 	let policy: string | undefined;
 	let clocks = new Map<string, HttpClock>();
@@ -130,15 +130,15 @@ export function httpModules(raw: string) {
 	async function run(db: D1Database, input: InspectionInput) {
 		const { now, round, tick, dirty, checked, storage } = input;
 		const state = await restore(storage, now);
-		policy ??= await policyKey(allowed);
+		policy ??= allowed.mode === 'public' ? 'public' : await policyKey(allowed.urls);
 		const index = state.index;
 		const valid = index?.version === 1 && index.policy === policy && index.tick === tick &&
 			index.checked === checked && dirty !== null;
 		const hot = valid && epoch?.token === state.token;
 		const prior = hot ? clocks : valid ? await readClocks(storage, pages, index) : undefined;
 		const full = !prior;
-		const rows = allowed.size ? await scheduleTargets(db, now, tick, full ? undefined : dirty ?? []) : [];
-		const active = new Map(rows.filter(row => allowed.has(row.url)).map(row => [row.public_id, row]));
+		const rows = allowed.mode !== 'disabled' ? await scheduleTargets(db, now, tick, full ? undefined : dirty ?? []) : [];
+		const active = new Map(rows.filter(row => allowed.allows(row.url)).map(row => [row.public_id, row]));
 		const next = new Map<string, HttpClock>(prior);
 		const added: HttpClock[] = [];
 		const recent = new Set<string>();
@@ -222,7 +222,7 @@ export function httpModules(raw: string) {
 			const tasks: Promise<Completed>[] = [];
 			for (const job of jobs) {
 				const row = rows.find(row => row.public_id === job.id);
-				if (!row || row.revision !== job.revision || !allowed.has(row.url) || new URL(row.url).hostname !== job.host) {
+				if (!row || row.revision !== job.revision || !allowed.allows(row.url) || new URL(row.url).hostname !== job.host) {
 					state.pending.delete(job.id);
 					continue;
 				}
