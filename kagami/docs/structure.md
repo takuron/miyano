@@ -64,6 +64,7 @@ kagami/
 | 数据库迁移 | [migrations/](../migrations/) | [0001_board.sql](../migrations/0001_board.sql) 定义七张表、约束、索引和历史修订号 |
 | 离线脚本 | [scripts/](../scripts/) | [admin-password.mjs](../scripts/admin-password.mjs) 生成 PHC 密码；[debug.mjs](../scripts/debug.mjs) 初始化和登记调试设备；[client.mjs](../scripts/client.mjs) 提供调试客户端；[send.mjs](../scripts/send.mjs) 发送样例；[check-transport.mjs](../scripts/check-transport.mjs) 检查 WSS、POST 和重传 |
 | HTTP 排期基准 | [scripts/http-rebuild/](../scripts/http-rebuild/) | [cases.mjs](../scripts/http-rebuild/cases.mjs) 定义样本、查询和相位重建。[workerd.mjs](../scripts/http-rebuild/workerd.mjs) 驱动 [worker.mjs](../scripts/http-rebuild/worker.mjs) 在临时 D1 和 DO 上测 CPU。[sqlite.mjs](../scripts/http-rebuild/sqlite.mjs) 在内存 SQLite 上单独测量查询和计算。 |
+| 通知发送基准 | [scripts/notification-budget/](../scripts/notification-budget/) | [workerd.mjs](../scripts/notification-budget/workerd.mjs) 在临时 DO 与 D1 对比 HTTP 消费者和[发送原型](../scripts/notification-budget/worker.mjs)，拦截全部出站请求。仅作预算实验 |
 | 隔离测试 | [tests/](../tests/) | 协议向量、认证、查询、设备管理、存储、缓存、分类配置、跨通道、调度与补点测试，均使用临时 D1 或本地模拟 |
 | 文档 | [docs/](README.md) | 接口契约、后端规范与实现状态；从文档索引进入 |
 
