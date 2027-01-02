@@ -57,7 +57,7 @@
 
 - 指定多个 ID 时按请求顺序列出被拒绝项，拒绝项不进入 `metrics` 或 `series`。状态点图视为点名 `status.trend`。全部或大类查询只展开可读字段，因此数组为空。管理员的数组始终为空。
 - **前端必须逐字段校验。** 任何业务字段和单个采样点都可能是 null。先检查被拒绝列表，再检查键是否存在、类型及值是否有效。已授权但缺值时保留键并返回 null。不得把 0、false 或空数组当成缺值，不再返回空值或不可用字段清单。
-- 资源不可用按[容量规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md#5-容量和使用率的判定)处理。若获准读取 `swap.total_bytes` 且上报总量为 0，保留 0，使用率为 null。前端先判断分母，不能除以零。未获准读取总量时不能靠 null 推断总量是 0。
+- 资源不可用按[容量规则](https://github.com/takuron/miyano/blob/main/protocol/spec/fields.md#5-容量和使用率的判定)处理。若获准读取 `swap.total_bytes` 且上报总量为 0，保留 0，使用率为 null。前端先判断分母，不能除以零。未获准读取总量时不能靠 null 推断总量是 0。
 
 例如点名四项，其中主机名无权访问，Swap 总量为零，内存使用率未提供，返回的设备对象包含以下字段。
 
@@ -171,7 +171,7 @@ Authorization: Bearer <access-jwt>
 ### 当前指标
 
 - `metrics` 以完整字段 ID 为键，使用[最新快照的业务类型](../backend/database.md#32-分类数据与摘要)。保留 0、false 和数组。累计字节数用十进制字符串。有权但缺失时保留 null，未授权则省略。已获授权的容量使用率若明确不可用则为 null。公告只作纯文本。只返回本次快照可提供或计算的值。
-- 使用率按[容量规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md#5-容量和使用率的判定)计算，返回使用率不附带隐藏的容量原值。详情直接读取所选的最新分类，按需计算使用率。当前 `summary_fields` 默认为空，不能以摘要缺键判定设备未提供数据。
+- 使用率按[容量规则](https://github.com/takuron/miyano/blob/main/protocol/spec/fields.md#5-容量和使用率的判定)计算，返回使用率不附带隐藏的容量原值。详情直接读取所选的最新分类，按需计算使用率。当前 `summary_fields` 默认为空，不能以摘要缺键判定设备未提供数据。
 - `platform` 可查询 `location.country`、`location.region`、`location.city`、`network.asn`（整数）、`network.as_name`。`net` 可查询 `network.ipv4`、`network.ipv6`。除 ASN 外均为字符串。这些[接入观测](../backend/settings.md#接入观测黑名单)仅有当前值，独立于管理员维护的位置和服务商。默认模板仅公开其中的国家代码。
 - 返回 `edge.rtt_ms` 时同时在机器对象中附 `edge_source`（`post` 或 `upgrade`）及 `edge_at`（观测毫秒向下取整到秒）。该指标为空或被过滤时一并省略这两项。
 

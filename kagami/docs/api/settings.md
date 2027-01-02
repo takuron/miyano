@@ -2,7 +2,7 @@
 
 [设置接口](../../src/lib/server/api/settings.ts)通过[统一分派](../../src/lib/server/api/router.ts)供 HTTP 和 SSR 使用。基础路径为 `/api/v1/admin/settings`，无尾斜杠。所有操作均需管理员 Access JWT 和有效会话，沿用[单机管理请求边界](device-admin.md#请求边界)。Cookie 写入须同源。成功与错误均返回 JSON 和 `Cache-Control: private, no-store`。管理页面尚未实现。
 
-各项默认值、取值范围、部署变量和修改步骤见[全局配置表](../config.md)。
+各项默认值、取值范围、部署变量和修改步骤见[全局配置表](../guide/config.md)。
 
 ## 1. 读取
 

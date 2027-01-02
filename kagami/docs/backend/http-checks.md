@@ -107,7 +107,7 @@ User-Agent: MiyaNoKagami-HTTP-Probe/1.0
 
 部署的 Worker 启用 [global_fetch_strictly_public](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#global-fetch-strictly-public)，同区域请求经公网入口处理。该标志不适用于本地 workerd。本地及自管环境若无法保证出站隔离，请显式配置 `[]`。
 
-所有模式都校验规范化 HTTPS URL，限 443，拒绝用户信息、查询串、片段、IP 字面量、本机及内部目标。应用层不固定 DNS 解析结果。部署环境的出站层必须能阻止解析到私网、回环、链路本地或元数据地址的连接，无法保证时禁止放行。禁用自动跳转和缓存复用，不转发 Cookie、认证头、PSK 或入站请求头。仅检查无凭证的只读端点。日志和错误响应不含地址、正文及原始异常。
+所有模式都校验规范化 HTTPS URL，限 443，拒绝用户信息、查询串、片段、IP 字面量、本机及内部目标。URL 解析会先把整数、八进制和十六进制 IPv4 写法规范化为点分十进制，再按末段全数字的 IP 字面量拒绝。应用层不固定 DNS 解析结果。部署环境的出站层必须能阻止解析到私网、回环、链路本地或元数据地址的连接，无法保证时禁止放行。禁用自动跳转和缓存复用，不转发 Cookie、认证头、PSK 或入站请求头。仅检查无凭证的只读端点。日志和错误响应不含地址、正文及原始异常。
 
 ### 每个状态点的实际探测时间
 

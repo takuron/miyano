@@ -1,6 +1,6 @@
 # miyano v1 传输与交互规范
 
-[协议总览](README.md) · [Report 负载规范](report.md) · [结构校验文件](report-v1.schema.json)
+[协议总览](../README.md) · [Report 负载规范](report.md) · [结构校验文件](../schemas/report-v1.schema.json)
 
 **适用范围**　Agent 主动发送最新监控快照，Board 接收并确认。主通道为 WSS，降级通道为 HTTPS POST。本文规定线上字节、消息顺序、超时、拒绝与重试行为。双方以第 1～9 节及配套 Report 负载规范为准，第 10 节仅解释设计选择。
 

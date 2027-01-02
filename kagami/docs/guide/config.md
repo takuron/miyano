@@ -1,13 +1,13 @@
 # MiyaNoKagami 全局配置表
 
-面板提供 **10 项可在线修改的设置**和 **10 项只读信息**。用管理员身份请求 `GET /api/v1/admin/settings?include_readonly=true` 可查看其中 19 项，汇报地址需单独读取。省略查询参数时只返回可修改设置。当前尚无设置页面，读写使用[面板设置 API](api/settings.md)。
+面板提供 **10 项可在线修改的设置**和 **10 项只读信息**。用管理员身份请求 `GET /api/v1/admin/settings?include_readonly=true` 可查看其中 19 项，汇报地址需单独读取。省略查询参数时只返回可修改设置。当前尚无设置页面，读写使用[面板设置 API](../api/settings.md)。
 
 | 想做的事 | 去哪里修改 |
 |---|---|
 | 选择采集项、历史曲线、公开字段，调整调度周期或探测阈值 | [在线设置](#1-在线设置)，通过 API 写入 D1 |
 | 改管理员用户名、更换密码、调整探针入口或 HTTP 探测许可 | [部署配置](#3-部署配置)，更新 Worker Secret 或变量 |
 | 核对配置状态、程序和模板版本 | [只读信息](#2-只读信息)，版本随程序发布 |
-| 调整某台设备的可见性、上报周期、离线判定或权限覆盖 | [单机管理 API](api/device-admin.md)，按设备 UUID 修改 |
+| 调整某台设备的可见性、上报周期、离线判定或权限覆盖 | [单机管理 API](../api/device-admin.md)，按设备 UUID 修改 |
 
 表中 `类别.键名` 对应读取路径 `/api/v1/admin/settings/类别/键名`。例如 `display.permissions` 对应 `GET /api/v1/admin/settings/display/permissions`。下面列出的默认值只在缺行或重置时使用，实际值以当前面板的响应为准。
 
@@ -44,7 +44,7 @@
 
 例如希望保留国家信息并排除城市，先将 `location.city` 加入黑名单，再开启 `platform`。该大类还会启用地区、ASN 和自治系统名称，如不需要也要逐项排除。
 
-[接入观测](backend/settings.md#接入观测黑名单)按 D1 当前策略过滤后再写入。WSS 只在握手时取对端属性，缓存最长 3600 秒，新开放的属性可能需等缓存更新再重连。停采不会抹去已有记录。若要立即限制访客访问，请同时检查下面的展示权限和单机覆盖。
+[接入观测](../backend/settings.md#接入观测黑名单)按 D1 当前策略过滤后再写入。WSS 只在握手时取对端属性，缓存最长 3600 秒，新开放的属性可能需等缓存更新再重连。停采不会抹去已有记录。若要立即限制访客访问，请同时检查下面的展示权限和单机覆盖。
 
 ### 公开展示
 
@@ -67,7 +67,7 @@
 
 通过 `GET /api/v1/admin/settings/display/fields` 获取可选 ID 和风险等级，通过 `GET /api/v1/admin/settings/display/templates` 获取各模板完整字段。当前值和历史单独授权，例如 `cpu.used_pct` 和 `cpu.used_pct.trend`。公开趋势可能暴露最近读数。
 
-**全局黑名单仍可能被单机白名单覆盖。** 设备选择独立模板时，完全跳过全局模板和名单。保存前可[预览全局权限](api/settings.md#2-展示编辑)，再根据[单机覆盖规则](backend/display.md)检查具体设备。要隐藏整台设备，请设为私有。
+**全局黑名单仍可能被单机白名单覆盖。** 设备选择独立模板时，完全跳过全局模板和名单。保存前可[预览全局权限](../api/settings.md#2-展示编辑)，再根据[单机覆盖规则](../backend/display.md)检查具体设备。要隐藏整台设备，请设为私有。
 
 ### 调度和 HTTP 探测
 
@@ -77,7 +77,7 @@
 | `http_check.degrade_ms` | `500` 毫秒 | 耗时达到此值，即使检查成功也判为降级（4）。 |
 | `http_check.timeout_ms` | `5000` 毫秒 | 耗时达到此值判为超时（0），终止未完成的请求。 |
 
-两个 HTTP 阈值必须整组保存或重置，均为整数毫秒，满足 `1 ≤ degrade_ms < timeout_ms ≤ 25000`。从下一批探测开始使用，旧结果不重算。地址、周期和检查风格按[具体探测目标](api/http-checks.md)设置。
+两个 HTTP 阈值必须整组保存或重置，均为整数毫秒，满足 `1 ≤ degrade_ms < timeout_ms ≤ 25000`。从下一批探测开始使用，旧结果不重算。地址、周期和检查风格按[具体探测目标](../api/http-checks.md)设置。
 
 ## 2. 只读信息
 
@@ -96,7 +96,7 @@
 | `readonly.field_registry_revision` | 整数 `10` | 当前面板采用的字段总表修订号，维护字段实现和分级时同步更新。 |
 | `readonly.permission_templates_revision` | 整数 `1` | 内置展示模板修订号，维护模板时同步更新。 |
 
-后四项由[设置接口](../src/lib/server/api/settings.ts)报告。修改版本数字不会改变实际能力。内置模板由[展示模块](../src/lib/server/storage/display.ts)手工维护，公共 JSON 仅供参考。部署者选择模板只需修改 `display.permissions`。
+后四项由[设置接口](../../src/lib/server/api/settings.ts)报告。修改版本数字不会改变实际能力。内置模板由[展示模块](../../src/lib/server/storage/display.ts)手工维护，公共 JSON 仅供参考。部署者选择模板只需修改 `display.permissions`。
 
 ## 3. 部署配置
 
@@ -106,11 +106,11 @@
 |---|---|
 | `ADMIN_USERNAME` | Secret，1～128 个 UTF-8 字节，精确匹配，保留空白。直接替换为新用户名。 |
 | `ADMIN_PASSWORD_PHC` | Secret，在 `kagami/` 执行 `pnpm admin:password`，交互输入新密码，保存工具输出的完整 PHC 记录。不要填写明文密码。 |
-| `ADMIN_JWT_SECRET` | Secret，独立随机的 32 字节，标准 Base64 编码。按[管理员配置步骤](../README.md#管理员认证-api)生成新值并替换。 |
+| `ADMIN_JWT_SECRET` | Secret，独立随机的 32 字节，标准 Base64 编码。按[管理员配置步骤](../../README.md#管理员认证-api)生成新值并替换。 |
 | `PROBE_PATH` | Secret，随机父路径，以斜杠开头，每段仅限英文字母、数字、下划线和短横线，禁止占用 `/api` 及其子路径。缺失或非法时入口关闭。更换后同步各 Agent 的 `base_url`。 |
-| `NOTIFICATION_MASTER_KEY_V1` | 可选 Secret，独立 32 字节随机数的标准 Base64，仅用于 D1 [通知渠道](api/notifications.md)凭证封装。无此项仍记录事件，不启动自动派发。 |
+| `NOTIFICATION_MASTER_KEY_V1` | 可选 Secret，独立 32 字节随机数的规范标准 Base64，且不得与 PSK 主密钥或 JWT 密钥相同。仅用于 D1 [通知渠道](../api/notifications.md)凭证封装。无此项仍记录事件，不启动自动派发；丢失后需重新录入渠道凭证。 |
 | `PSK_MASTER_KEY_V1` | Secret，独立的 32 个随机字节，规范标准 Base64，末尾保留 `=`。首次部署时配置。已有设备时直接替换会导致原凭证无法解密，恢复时应使用原密钥。 |
-| `HTTP_CHECK_ALLOWED_URLS` | Worker 变量，模板预设 `public`，无需逐条配置。如需收紧范围，填写完整 HTTPS 地址组成的 JSON 数组字符串。显式 `[]`、变量缺失、格式错误或任一地址非法时关闭出站。仅允许公网域名、443 端口和固定路径，不含凭证、查询串或片段。按[HTTP 健康探测说明](../README.md#http-健康探测)更新，无法隔离内网访问时保持空数组。 |
+| `HTTP_CHECK_ALLOWED_URLS` | Worker 变量，模板预设 `public`，无需逐条配置。如需收紧范围，填写完整 HTTPS 地址组成的 JSON 数组字符串。显式 `[]`、变量缺失、格式错误或任一地址非法时关闭出站。仅允许公网域名、443 端口和固定路径，不含凭证、查询串或片段。按[HTTP 健康探测说明](../../README.md#http-健康探测)更新，无法隔离内网访问时保持空数组。 |
 
 三个管理员 Secret 必须同时有效。修改任何一项都会使原会话失效，需要重新登录。管理员认证配置缺失或无效时，先在部署环境修复。探针上报使用独立凭证。
 
@@ -154,6 +154,6 @@
 {"ok":true,"data":{"values":{"degrade_ms":750,"timeout_ms":5000},"revisions":{"degrade_ms":3,"timeout_ms":2}}}
 ```
 
-要整组恢复默认值，向 `POST /api/v1/admin/settings/http_check/reset` 提交 `{"degrade_ms_revision":3,"timeout_ms_revision":2}`。展示策略同理，提交三个值及其版本，重置时仅提交三个版本，见[展示策略请求示例](api/settings.md#3-保存与重置)。
+要整组恢复默认值，向 `POST /api/v1/admin/settings/http_check/reset` 提交 `{"degrade_ms_revision":3,"timeout_ms_revision":2}`。展示策略同理，提交三个值及其版本，重置时仅提交三个版本，见[展示策略请求示例](../api/settings.md#3-保存与重置)。
 
-版本冲突时返回 409 `SETTING_CONFLICT`，整次修改不生效。重新读取、合并自己的变更后再提交。400 表示请求结构或设置值有误，405 表示方法不支持，其他错误见[接口约定](api/settings.md)。重置会写回默认值并递增版本，不会退回版本 0。
+版本冲突时返回 409 `SETTING_CONFLICT`，整次修改不生效。重新读取、合并自己的变更后再提交。400 表示请求结构或设置值有误，405 表示方法不支持，其他错误见[接口约定](../api/settings.md)。重置会写回默认值并递增版本，不会退回版本 0。

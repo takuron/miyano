@@ -90,6 +90,6 @@ mod tests {
             assert!(opts.interfaces.contains("test"));
             assert_eq!(opts.private_ip_address.unwrap().to_string(), ip);
         }
-        assert!(parse(include_str!("../../docs/config.example.toml")).is_ok());
+        assert!(parse(include_str!("../../docs/assets/config.example.toml")).is_ok());
     }
 }

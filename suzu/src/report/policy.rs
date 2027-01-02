@@ -141,7 +141,7 @@ mod tests {
     #[test]
     fn templates_match_implemented_probe_entries() {
         let probe: serde_json::Value =
-            serde_json::from_str(include_str!("../../docs/probe.json")).unwrap();
+            serde_json::from_str(include_str!("../../docs/assets/probe.json")).unwrap();
         let default = Policy::new(Template::Default, BTreeSet::new(), BTreeSet::new());
         let all = Policy::new(Template::All, BTreeSet::new(), BTreeSet::new());
         let none = Policy::new(Template::None, BTreeSet::new(), BTreeSet::new());

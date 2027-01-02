@@ -1,37 +1,37 @@
 # MiyaNoSuzu 首版探针参数与采集规则
 
-[配置](config.md) · [参数 JSON](probe.json) · [字段总表](../../protocol/field-registry.md) · [Report 负载规范](../../protocol/report.md)
+[配置](config.md) · [参数 JSON](../assets/probe.json) · [字段总表](../../../protocol/reference/field-registry.md) · [Report 负载规范](../../../protocol/spec/report.md)
 
 **实现状态：启动信息采集、本地周期采样和分目标网络上报已实现。** 优先覆盖 Linux VPS 和物理机。首版 Suzu 计划支持 71 个可选字段，另列 8 个 Board 独立观测项。每个目标只接收获授权且本轮可用的字段，可以只报状态。字段总表修订 10 与软件发行版本、协议版本分别管理。
 
 ## 已实现的启动快照
 
-[采集入口](../src/probe/mod.rs)首次执行时缓存静态信息。启动时尝试采集以下 11 个本机字段。读取失败、无法可靠判断或值不符合协议时省略该项，不填充占位值。
+[采集入口](../../src/probe/mod.rs)首次执行时缓存静态信息。启动时尝试采集以下 11 个本机字段。读取失败、无法可靠判断或值不符合协议时省略该项，不填充占位值。
 
 | 源码 | 字段 | 读取方式 |
 |---|---|---|
-| [操作系统](../src/probe/os.rs) | `os.family`、`os.name`、`os.version`、`os.kernel` | 系统家族用小写平台名。Linux 从发行版信息读取名称和版本，保留版本字符串。Unix 取 `uname.release`，Windows 取内核构建号 |
-| [主机身份](../src/probe/host.rs) | `system.hostname` | 调用本机接口，不查询 DNS。使用 `all` 或逐项授权时可发送 |
-| [处理器](../src/probe/cpu.rs) | `cpu.arch`、`cpu.model`、`cpu.cores`、`cpu.online_threads` | Unix 取 `uname.machine`，其他平台用系统架构接口。可见型号不一致时省略型号。Linux 按物理插槽与核心编号去重，拓扑缺失时省略物理核数 |
-| [物理内存](../src/probe/memory.rs) | `mem.total_bytes` | 读取操作系统可见的物理内存总字节数，不套用 cgroup 限额 |
-| [探针自身](../src/probe/agent.rs) | `agent.version` | 取 Cargo 包版本 |
+| [操作系统](../../src/probe/os.rs) | `os.family`、`os.name`、`os.version`、`os.kernel` | 系统家族用小写平台名。Linux 从发行版信息读取名称和版本，保留版本字符串。Unix 取 `uname.release`，Windows 取内核构建号 |
+| [主机身份](../../src/probe/host.rs) | `system.hostname` | 调用本机接口，不查询 DNS。使用 `all` 或逐项授权时可发送 |
+| [处理器](../../src/probe/cpu.rs) | `cpu.arch`、`cpu.model`、`cpu.cores`、`cpu.online_threads` | Unix 取 `uname.machine`，其他平台用系统架构接口。可见型号不一致时省略型号。Linux 按物理插槽与核心编号去重，拓扑缺失时省略物理核数 |
+| [物理内存](../../src/probe/memory.rs) | `mem.total_bytes` | 读取操作系统可见的物理内存总字节数，不套用 cgroup 限额 |
+| [探针自身](../../src/probe/agent.rs) | `agent.version` | 取 Cargo 包版本 |
 
 ### 数据模型与快照读写
 
-[数据模块](../src/data/mod.rs)集中管理以下类型和通用校验。采集器通过 `probe::Sampler::sample()` 构造快照，数据模块不依赖采集器或 Board 配置。
+[数据模块](../../src/data/mod.rs)集中管理以下类型和通用校验。采集器通过 `probe::Sampler::sample()` 构造快照，数据模块不依赖采集器或 Board 配置。
 
 | 源码 | 职责 |
 |---|---|
-| [snapshot.rs](../src/data/snapshot.rs) | `Snapshot` 表示一份本地快照，`Fields` 定义快照与发送侧共用的键值表类型 |
-| [store.rs](../src/data/store.rs) | `SnapshotStore` 通过读写锁发布和读取最新快照 |
-| [value.rs](../src/data/value.rs) | 校验纯文本，检查数字范围，格式化计数、百分比和速率 |
-| [network.rs](../src/data/network.rs) | `NetworkOptions` 定义本地接口范围，`Traffic` 保存有版本和连续区间编号的原始读数 |
+| [snapshot.rs](../../src/data/snapshot.rs) | `Snapshot` 表示一份本地快照，`Fields` 定义快照与发送侧共用的键值表类型 |
+| [store.rs](../../src/data/store.rs) | `SnapshotStore` 通过读写锁发布和读取最新快照 |
+| [value.rs](../../src/data/value.rs) | 校验纯文本，检查数字范围，格式化计数、百分比和速率 |
+| [network.rs](../../src/data/network.rs) | `NetworkOptions` 定义本地接口范围，`Traffic` 保存有版本和连续区间编号的原始读数 |
 
-[采样控制器](../src/controller/sampling.rs)持有一份 `Arc<SnapshotStore>`。无论目标数量、权限模板或名单如何，本地只维护一份全量快照。没有目标时也照常采集。快照不保存入口、密钥或认证头，不落盘，不向外部进程开放。
+[采样控制器](../../src/controller/sampling.rs)持有一份 `Arc<SnapshotStore>`。无论目标数量、权限模板或名单如何，本地只维护一份全量快照。没有目标时也照常采集。快照不保存入口、密钥或认证头，不落盘，不向外部进程开放。
 
 1. 采集端在锁外完成采集和校验。`publish` 在写锁内整体替换 `Arc<Snapshot>`，解锁后才释放旧引用。首次采样后按本地周期发布，每轮仅复用启动字段。
-2. [主循环](../src/controller/runtime.rs)先处理本地采样时钟。同刻到期的目标通过 `latest` 共用一份引用。读锁只保护引用的克隆，返回时已释放。旧读者可继续使用一致的旧版本，写者无需等待编码或网络操作。目标单独到期不会触发采集。
-3. [目标控制器](../src/controller/board.rs)调用 [`report_fields`](../src/report/builder.rs)，按目标过滤只读快照，并在获准时补入本目标的 `agent.interval_s`。只有过滤后的字段可以进入报文。后续重试复用该次编码的原始 JSON，不重新读取快照。
+2. [主循环](../../src/controller/runtime.rs)先处理本地采样时钟。同刻到期的目标通过 `latest` 共用一份引用。读锁只保护引用的克隆，返回时已释放。旧读者可继续使用一致的旧版本，写者无需等待编码或网络操作。目标单独到期不会触发采集。
+3. [目标控制器](../../src/controller/board.rs)调用 [`report_fields`](../../src/report/builder.rs)，按目标过滤只读快照，并在获准时补入本目标的 `agent.interval_s`。只有过滤后的字段可以进入报文。后续重试复用该次编码的原始 JSON，不重新读取快照。
 
 该读写锁供同一 Suzu 进程内的线程或异步任务使用。若未来把连接任务拆成独立操作系统进程，不能直接使用这个锁。当前没有跨进程接口。
 
@@ -39,7 +39,7 @@
 
 ## 采集范围
 
-[内置字段分级表](../src/report/policy.rs)覆盖当前可上报的 62 项（L0 8 项、L1 52 项、L2 2 项）。下表统计首版计划，另含尚未上报的两项往返耗时、区间起点和六项区间计数。
+[内置字段分级表](../../src/report/policy.rs)覆盖当前可上报的 62 项（L0 8 项、L1 52 项、L2 2 项）。下表统计首版计划，另含尚未上报的两项往返耗时、区间起点和六项区间计数。
 
 按采集对象分组。权限按目标分别计算。L0 可作为公开候选，L1 默认隐藏，L2 在 `all` 或逐项授权时可发送，公开权限由 Board 单独控制。平台不支持或权限不足时省略相关项。
 
@@ -98,12 +98,12 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 
 | 类别 | 采集实现 |
 |---|---|
-| [主机](../src/probe/host.rs)和[探针](../src/probe/agent.rs) | 系统运行时间、进程常驻内存及 Linux 线程数。采集入口记录进程运行时间、本次耗时和采样完成时间 |
-| [CPU](../src/probe/cpu.rs)和[负载](../src/probe/load.rs) | Linux 共用本轮 `/proc/stat`，另取 `/proc/loadavg`。其他平台使用系统支持的整体利用率和负载 |
-| [内存](../src/probe/memory.rs)和[Swap](../src/probe/swap.rs) | Linux 共用 `/proc/meminfo`。换页速率使用 `/proc/vmstat` 与本机页大小。其他平台按可用接口取容量 |
-| [压力](../src/probe/pressure.rs)和[cgroup](../src/probe/cgroup.rs) | Linux 读取 PSI 的 `some avg300`，结合当前进程挂载表和所属路径定位 cgroup v2 |
-| [磁盘](../src/probe/disk/mod.rs) | [Linux](../src/probe/disk/linux.rs) 解析挂载表与整盘计数。[其他系统](../src/probe/disk/portable.rs) 枚举本地卷，Unix 尝试读取 IO 字节数。Windows 只采容量 |
-| [网络](../src/probe/network/mod.rs) | [Linux](../src/probe/network/linux.rs) 读取 sysfs 拓扑和独立统计项，核对 ifindex。其他系统通过 sysinfo 读取地址、收发字节、包和错误，丢弃计数标为不支持 |
+| [主机](../../src/probe/host.rs)和[探针](../../src/probe/agent.rs) | 系统运行时间、进程常驻内存及 Linux 线程数。采集入口记录进程运行时间、本次耗时和采样完成时间 |
+| [CPU](../../src/probe/cpu.rs)和[负载](../../src/probe/load.rs) | Linux 共用本轮 `/proc/stat`，另取 `/proc/loadavg`。其他平台使用系统支持的整体利用率和负载 |
+| [内存](../../src/probe/memory.rs)和[Swap](../../src/probe/swap.rs) | Linux 共用 `/proc/meminfo`。换页速率使用 `/proc/vmstat` 与本机页大小。其他平台按可用接口取容量 |
+| [压力](../../src/probe/pressure.rs)和[cgroup](../../src/probe/cgroup.rs) | Linux 读取 PSI 的 `some avg300`，结合当前进程挂载表和所属路径定位 cgroup v2 |
+| [磁盘](../../src/probe/disk/mod.rs) | [Linux](../../src/probe/disk/linux.rs) 解析挂载表与整盘计数。[其他系统](../../src/probe/disk/portable.rs) 枚举本地卷，Unix 尝试读取 IO 字节数。Windows 只采容量 |
+| [网络](../../src/probe/network/mod.rs) | [Linux](../../src/probe/network/linux.rs) 读取 sysfs 拓扑和独立统计项，核对 ifindex。其他系统通过 sysinfo 读取地址、收发字节、包和错误，丢弃计数标为不支持 |
 
 `Snapshot.traffic` 保存当前选定网卡的累计读数、快照序号、单调观测时刻和连续区间编号。网卡集合或身份变化、单卡计数倒退时重建基线。临时读取失败的项保留上次有效值用于检测回退，本轮快照中该项仍缺失。原始计数始终与 `Snapshot::fields()` 分离，不按目标计算差值，不保存历史快照。
 
@@ -111,7 +111,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 
 **Swap。** 确认未配置时只提供 `swap.total_bytes = "0"`。Windows 固定采用这个结果，不探测分页文件或推算占用。总量为 L1，零值也受[目标权限](config.md#3-每个-board-能看到什么)控制。其他平台读取失败时省略相关项。
 
-**网络选择。** 全局 `[network]` 可指定、排除网卡及选择主要私网地址。自动选择规则见[配置第 2 节](config.md)。本地速率仅用相邻观测，收发字节、错误和丢弃则由每个目标按[区间协议](../../protocol/fields.md)计算。重复读取同一快照时暂缓区间组。
+**网络选择。** 全局 `[network]` 可指定、排除网卡及选择主要私网地址。自动选择规则见[配置第 2 节](config.md)。本地速率仅用相邻观测，收发字节、错误和丢弃则由每个目标按[区间协议](../../../protocol/spec/fields.md)计算。重复读取同一快照时暂缓区间组。
 
 **磁盘容量。** 汇总所有当前可见的本地持久化文件系统，包括独立的启动分区和数据盘。排除内存盘、伪文件系统、网络挂载和重复视图。同一存储空间的绑定挂载、子卷及容器叠加层不重复计入。仅能看到容器根视图时，在可确认其代表本地持久化存储时计一次。无法确定范围或无法取得一致读数时省略受影响的汇总。
 
@@ -123,7 +123,7 @@ Unix 用普通用户的可用块口径，运行账户为 root 时也使用同一
 
 ### 数字输出
 
-[业务规则第 3 节](../../protocol/fields.md)规定线上小数最多 8 位。Suzu 先以原始精度计算和检查范围，仅在输出时四舍五入并删除小数末尾的零及多余小数点。禁止科学计数法。下表是发送精度，接收端仍接受协议范围内的其他精度。
+[业务规则第 3 节](../../../protocol/spec/fields.md)规定线上小数最多 8 位。Suzu 先以原始精度计算和检查范围，仅在输出时四舍五入并删除小数末尾的零及多余小数点。禁止科学计数法。下表是发送精度，接收端仍接受协议范围内的其他精度。
 
 | 指标 | Suzu 最多保留的小数位 |
 |---|---|
@@ -148,7 +148,7 @@ Unix 用普通用户的可用块口径，运行账户为 root 时也使用同一
 
 ## 字段清单
 
-[参数 JSON](probe.json) 的 `entries` 按采集对象排列，`board_fields` 单列 Board 的观测项。`value_format` 供业务层解释字符串，具体约束见[字段解释与展示](../../protocol/fields.md)。所有字段遵循同一种[Report 封装](../../protocol/report.md)。
+[参数 JSON](../assets/probe.json) 的 `entries` 按采集对象排列，`board_fields` 单列 Board 的观测项。`value_format` 供业务层解释字符串，具体约束见[字段解释与展示](../../../protocol/spec/fields.md)。所有字段遵循同一种[Report 封装](../../../protocol/spec/report.md)。
 
 ### 状态与公告（2 项）
 

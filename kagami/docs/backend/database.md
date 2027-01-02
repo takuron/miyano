@@ -1,8 +1,8 @@
 # MiyaNoKagami · D1 数据库字段规范 v1
 
-**实现状态：十一张表和迁移已实现，服务端收集、存储与[设备及历史读取](../api/query.md)已接入。** 第 9 节给出[迁移目录](../../migrations/)和本地验证步骤。展示界面、外部指标拉取和[端点流量差分](#53-任意两个历史点的流量差分后续读取规则)仍为后续设计。账号和探针入口不在本规范内。
+**实现状态：十一张表和迁移已实现，服务端收集、存储与[设备及历史读取](../api/query.md)已接入。** 第 9 节给出[迁移目录](../../migrations)和本地验证步骤。展示界面、外部指标拉取和[端点流量差分](#53-任意两个历史点的流量差分后续读取规则)仍为后续设计。账号和探针入口不在本规范内。
 
-依据 [Report v1](https://github.com/takuron/miyano/blob/main/protocol/report.md)、[传输规范第 6 节](https://github.com/takuron/miyano/blob/main/protocol/transport.md)、[字段规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md) 和[字段总表修订 10](https://github.com/takuron/miyano/blob/main/protocol/field-registry.json)。线上格式不变。数据库的类型转换、摘要和历史短键仅在 Board 内使用。
+依据 [Report v1](https://github.com/takuron/miyano/blob/main/protocol/spec/report.md)、[传输规范第 6 节](https://github.com/takuron/miyano/blob/main/protocol/spec/transport.md)、[字段规则](https://github.com/takuron/miyano/blob/main/protocol/spec/fields.md) 和[字段总表修订 10](https://github.com/takuron/miyano/blob/main/protocol/reference/field-registry.json)。线上格式不变。数据库的类型转换、摘要和历史短键仅在 Board 内使用。
 
 ## 1. 核心模型
 
@@ -407,7 +407,7 @@ const rxBytes = a.d != null && b.d != null && a.ds != null && a.ds === b.ds
 
 ## 9. 建表与验证
 
-[0001_board.sql](../../migrations/0001_board.sql) 一次创建十一张表，直接采用分钟槽位。全部使用 STRICT，在数据库中约束 UUID 格式、分类 JSON 类型、累计列与 JSON 一致性、历史槽位和累计短键配对。字段来源、值转换与业务关系由 [ingest](../../src/lib/server/ingest/) 校验。
+[0001_board.sql](../../migrations/0001_board.sql) 一次创建十一张表，直接采用分钟槽位。全部使用 STRICT，在数据库中约束 UUID 格式、分类 JSON 类型、累计列与 JSON 一致性、历史槽位和累计短键配对。字段来源、值转换与业务关系由 [ingest](../../src/lib/server/ingest) 校验。
 
 设备主表直接包含 `inspection_from_ms` 和 `history_revision`。巡查时钟与待补点队列放在调度 DO。补点写入和历史修订号使用同一个 D1 批次，收包不会写入额外的巡查进度。见[巡查规则](inspection.md#补点规则方案-a)。
 

@@ -17,8 +17,8 @@
 | 范围 | 项目结构文档 | 文档入口 |
 |---|---|---|
 | 仓库根目录 | — | [README.md](README.md)、[日志脚本](llm_log.py)、[开发日志](llm_log.txt) |
-| MiyaNoSuzu | [项目结构](suzu/docs/structure.md) | [Suzu 文档索引](suzu/docs/README.md) |
-| MiyaNoKagami | [项目结构](kagami/docs/structure.md) | [Kagami 文档索引](kagami/docs/README.md) |
+| MiyaNoSuzu | [项目结构](suzu/docs/overview/structure.md) | [Suzu 文档索引](suzu/docs/README.md) |
+| MiyaNoKagami | [项目结构](kagami/docs/overview/structure.md) | [Kagami 文档索引](kagami/docs/README.md) |
 | Agent 与 Board 通信 | — | [协议总览](protocol/README.md) |
 
 **查询顺序**

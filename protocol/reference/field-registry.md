@@ -1,14 +1,14 @@
 # miyano 字段总表
 
-[协议总览](README.md) · [Report 负载规范](report.md) · [机器可读总表](field-registry.json) · [分组索引](#分组索引)
+[协议总览](../README.md) · [Report 负载规范](../spec/report.md) · [机器可读总表](field-registry.json) · [分组索引](#分组索引)
 
-**修订 10，共 38 组、628 个唯一 ID。** ✅ 共 97 项，包含 [Suzu 首版探针的 71 项参数](../suzu/docs/probe.md)、8 项 Board 接入观测、2 项 Board 本地统计值和 16 项[历史趋势权限](fields.md#2-字段与权限)。❎ 共 531 项。4 个 Report 顶层必填字段单列，不计入上述统计。
+**修订 10，共 38 组、628 个唯一 ID。** ✅ 共 97 项，包含 [Suzu 首版探针的 71 项参数](../../suzu/docs/guide/probe.md)、8 项 Board 接入观测、2 项 Board 本地统计值和 16 项[历史趋势权限](../spec/fields.md#2-字段与权限)。❎ 共 531 项。4 个 Report 顶层必填字段单列，不计入上述统计。
 
 ## 如何读表
 
 - **准备实现**　✅表示纳入开发计划，不代表已有代码或默认公开。❎表示暂不采集、上报或展示。字段 ID 保持稳定。
 - **Suzu（Agent）最低版本、Kagami（Board）最低版本**　分别记录首次支持该字段的探针和面板发行版本。仅由 Board 观测或计算的字段不填写 Suzu 版本。表的修订号、传输版本和负载版本均不能代填。
-- **上报范围**　[Report v1](report.md) 的 `data` 使用开放键。计划标记不参与收包判定。双方可发送对端尚未识别的扩展字段，接收方按通用规则检查后跳过未知项。Board 专属键出现在 Report 中时按未知键忽略，不构成载荷错误。
+- **上报范围**　[Report v1](../spec/report.md) 的 `data` 使用开放键。计划标记不参与收包判定。双方可发送对端尚未识别的扩展字段，接收方按通用规则检查后跳过未知项。Board 专属键出现在 Report 中时按未知键忽略，不构成载荷错误。
 - **机器可读格式**　JSON 中 `planned` 使用布尔值，`suzu_min_version` 和 `kagami_min_version` 未填写时为 `null`。`value_format` 记录已定义的值格式，未登记的键仍可传输，`kind` 表示单位或含义。`wire_value_type` 仅适用于 `Report.data[].v`，其值始终为字符串。集合和坐标对的编码尚未定义。
 - **趋势权限**　已有历史数据的字段在原组内登记 `原字段ID.trend`，单位指单点。顶层 `status` 的趋势归入“状态与公告”。趋势 ID 仅用于 Board 读取授权，JSON 中的 `derived_from` 指向来源。
 
@@ -58,10 +58,10 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 
 ## 特殊字段约定
 
-- `measure`、`percent` 和 `load` 各分量最多 8 位小数，详见[业务规则](fields.md)第 3 节。
+- `measure`、`percent` 和 `load` 各分量最多 8 位小数，详见[业务规则](../spec/fields.md)第 3 节。
 - `cpu.used_pct` 扣除 idle、iowait 和 steal。`disk.used_pct` 按本地持久化文件系统容量加权。Windows 或确认无 Swap 时 Suzu 用 `swap.total_bytes="0"` 表示不可用。
 - Suzu 本版 `agent.healthy` 固定为 `"1"`，不参与设备状态判断。`agent.collection_ms` 只计算本轮本机采集耗时。
-- `message` 为 L1，设备向 Board 共享后，仍须管理员通过全局或单机展示策略授权才可公开。遵守[字段解释与展示](fields.md)第 7 节的 1～512 个 Unicode 标量值、最多 2,048 个 UTF-8 字节、单行纯文本及禁用字符规则。服务端校验，按文本节点显示，不解析 HTML、Markdown 或链接。不得自动拼入异常信息。
+- `message` 为 L1，设备向 Board 共享后，仍须管理员通过全局或单机展示策略授权才可公开。遵守[字段解释与展示](../spec/fields.md)第 7 节的 1～512 个 Unicode 标量值、最多 2,048 个 UTF-8 字节、单行纯文本及禁用字符规则。服务端校验，按文本节点显示，不解析 HTML、Markdown 或链接。不得自动拼入异常信息。
 - `diagnostic.note`、`diagnostic.last_error`、`system.logs` 只用于内部脱敏摘要，均属 L2，暂不实现。禁止将诊断内容回退到公告。
 - 内存、磁盘和 Swap 允许已用量为 0。已知总量为 0 表示不可用，不能退回百分比。全部缺项表示未提供。具体值可计算时优先。禁止借公开百分比输出隐藏的字节数。
 - `response_ms` 仅表示上报至 ACK 的往返。`probe.latency_ms` 暂不实现，其含义是管理员指定且获授权的外部健康检查。`disk.await_ms` 是磁盘 IO 耗时。
@@ -71,7 +71,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 
 增加指标时使用稳定的键名，说明取值、范围、采集口径、平台差异和隐私策略。新增可选键不要求升级负载版本或双方同步发布。无采集能力或未获共享授权时省略对应条目。
 
-调整计划或最低版本时同步维护本表和 [JSON 总表](field-registry.json)。涉及首版探针的调整同步更新[探针参数](../suzu/docs/probe.md)和[配套 JSON](../suzu/docs/probe.json)。定义新的已知值格式时补充[业务规则](fields.md)、[值格式库](field-values.schema.json)和联调用例，无需修改 Report 封装，保持未知键可传输。
+调整计划或最低版本时同步维护本表和 [JSON 总表](field-registry.json)。涉及首版探针的调整同步更新[探针参数](../../suzu/docs/guide/probe.md)和[配套 JSON](../../suzu/docs/assets/probe.json)。定义新的已知值格式时补充[业务规则](../spec/fields.md)、[值格式库](../schemas/field-values.schema.json)和联调用例，无需修改 Report 封装，保持未知键可传输。
 
 ## 分组索引
 
@@ -190,7 +190,7 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 
 ## 04　云平台与地理
 
-本组标记 ✅ 的五项和第 14 组的 `network.ipv4`、`network.ipv6` 仅由 Board 按大类开启后从接入请求观察，默认关闭。它们可能描述 NAT 或代理出口，不能据此推断实际机房或云服务商。来源和禁用方式见[接入观测](../kagami/docs/backend/settings.md#接入观测黑名单)。
+本组标记 ✅ 的五项和第 14 组的 `network.ipv4`、`network.ipv6` 仅由 Board 按大类开启后从接入请求观察，默认关闭。它们可能描述 NAT 或代理出口，不能据此推断实际机房或云服务商。来源和禁用方式见[接入观测](../../kagami/docs/backend/settings.md#接入观测黑名单)。
 
 | ID | 数据含义 | 单位或形式 | 级别 | 准备实现 | Suzu（Agent）最低版本 | Kagami（Board）最低版本 |
 |---|---|---|---|---|---|---|
@@ -447,9 +447,9 @@ Board 从传入请求读取 `request.cf?.clientTcpRtt ?? request.cf?.clientQuicR
 
 ## 13　主机网络计数
 
-收发字节、错误和丢弃计数共用汇报区间。六项分别授权，共同覆盖 `(net.window_start, reported_at]`。上次汇报以 Agent 收到匹配的 `stored` 为准。断线时允许区间延长，重叠部分按[业务规则第 6 节](fields.md)去重。暂时缺少已支持且获授权的项时，整组暂缓。
+收发字节、错误和丢弃计数共用汇报区间。六项分别授权，共同覆盖 `(net.window_start, reported_at]`。上次汇报以 Agent 收到匹配的 `stored` 为准。断线时允许区间延长，重叠部分按[业务规则第 6 节](../spec/fields.md)去重。暂时缺少已支持且获授权的项时，整组暂缓。
 
-**Board 本地统计。** `net.tx_total_bytes` 和 `net.rx_total_bytes` 分别由 Kagami 对 `net.tx_bytes` 和 `net.rx_bytes` 的有效增量求累计，供历史两点差分。两项仅在此登记字段含义、单位和公开级别，计算与存储见 [Kagami 数据库规范第 3.4、5.3 节](../kagami/docs/backend/database.md)。
+**Board 本地统计。** `net.tx_total_bytes` 和 `net.rx_total_bytes` 分别由 Kagami 对 `net.tx_bytes` 和 `net.rx_bytes` 的有效增量求累计，供历史两点差分。两项仅在此登记字段含义、单位和公开级别，计算与存储见 [Kagami 数据库规范第 3.4、5.3 节](../../kagami/docs/backend/database.md)。
 
 | ID | 数据含义 | 单位或形式 | 级别 | 准备实现 | Suzu（Agent）最低版本 | Kagami（Board）最低版本 |
 |---|---|---|---|---|---|---|

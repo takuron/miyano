@@ -1,6 +1,6 @@
 # miyano 字段解释与展示规则
 
-[协议总览](README.md) · [Report 封装](report.md) · [字段总表](field-registry.md) · [字段值格式库](field-values.schema.json) · [探针采集口径](../suzu/docs/probe.md)
+[协议总览](../README.md) · [Report 封装](report.md) · [字段总表](../reference/field-registry.md) · [字段值格式库](../schemas/field-values.schema.json) · [探针采集口径](../../suzu/docs/guide/probe.md)
 
 ## 1. 按来源解释
 
@@ -12,11 +12,11 @@
 
 例如，收到 `{"k":"edge.rtt_ms","v":"not-a-number"}` 时，Board 直接忽略该项。若接入节点独立测得 18 毫秒，则仍显示 18 毫秒。没有本地读数时显示未知。即使提交的是合法数字字符串，也不得用它作回退值。
 
-Board 默认只观测接入延迟，可按[采集大类和黑名单](../kagami/docs/backend/settings.md#接入观测黑名单)从本次 POST 或当前 WSS 握手补入对端属性。国家代码、地区、城市、ASN、自治系统名称及公网地址只描述该连接，缺项不跨连接沿用。它们与接入 RTT 都是 Board 专属值，独立于签名负载，禁用时也不能回退到 Agent 同名值。三项延迟独立于采集大类，Board 可逐项屏蔽。来自 Agent 的两种延迟仍先执行完整的业务校验。
+Board 默认只观测接入延迟，可按[采集大类和黑名单](../../kagami/docs/backend/settings.md#接入观测黑名单)从本次 POST 或当前 WSS 握手补入对端属性。国家代码、地区、城市、ASN、自治系统名称及公网地址只描述该连接，缺项不跨连接沿用。它们与接入 RTT 都是 Board 专属值，独立于签名负载，禁用时也不能回退到 Agent 同名值。三项延迟独立于采集大类，Board 可逐项屏蔽。来自 Agent 的两种延迟仍先执行完整的业务校验。
 
 ## 2. 字段与权限
 
-[字段总表](field-registry.md)登记稳定 ID、单位、公开级别与值格式。[Suzu 参数表](../suzu/docs/probe.md)列出每个采集项的来源和计算口径。Suzu 在系统权限范围内采集已实现的本机字段，按目标权限筛选后再编码。Board 的公开展示另行授权。缺项不反推，公开响应、导出和缓存必须在服务端过滤。`message` 和 L2 字段默认隐藏，管理员可通过全局或单机展示策略授权公开。管理界面在操作会公开 L2 信息时提示风险。
+[字段总表](../reference/field-registry.md)登记稳定 ID、单位、公开级别与值格式。[Suzu 参数表](../../suzu/docs/guide/probe.md)列出每个采集项的来源和计算口径。Suzu 在系统权限范围内采集已实现的本机字段，按目标权限筛选后再编码。Board 的公开展示另行授权。缺项不反推，公开响应、导出和缓存必须在服务端过滤。`message` 和 L2 字段默认隐藏，管理员可通过全局或单机展示策略授权公开。管理界面在操作会公开 L2 信息时提示风险。
 
 与原字段同组的 `.trend` ID 只控制 Board 对外读取历史的权限。当前值与趋势分别按完整 ID 判断，首页与详情页使用同一规则。例如仅授权 `cpu.used_pct` 不能读取历史，另需授权 `cpu.used_pct.trend`。仅授权趋势也能看到最近的历史点，其值可能与当前值相同。历史曲线、历史导出和区间统计均须核对对应趋势权限。
 
@@ -24,7 +24,7 @@ Board 默认只观测接入延迟，可按[采集大类和黑名单](../kagami/d
 
 ## 3. 值格式
 
-业务层按 `value_format` 选用[格式库](field-values.schema.json)中对应的 `#/$defs/<格式名>`。各子模式校验单个解码后的字符串，不能将整份格式库当作 Report Schema。私网地址还须解析并核验所属网段。
+业务层按 `value_format` 选用[格式库](../schemas/field-values.schema.json)中对应的 `#/$defs/<格式名>`。各子模式校验单个解码后的字符串，不能将整份格式库当作 Report Schema。私网地址还须解析并核验所属网段。
 
 | 字典中的类型 | 解码后的 `v` 必须满足 | Board 转换与示例 |
 |---|---|---|

@@ -126,7 +126,7 @@ mod tests {
             Some((Status::Normal, Some("OK".into())))
         );
         assert_eq!(
-            parse(include_bytes!("../../docs/status.example.json")),
+            parse(include_bytes!("../../docs/assets/status.example.json")),
             Some((
                 Status::Degraded,
                 Some("正在维护，部分服务暂时不可用。".into())

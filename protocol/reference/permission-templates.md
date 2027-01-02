@@ -11,7 +11,7 @@
 | 5 | `standard` | 默认范围加运行时间、核心数、负载、资源容量和实时网速 |
 | 6 | `monitoring` | 标准范围加 CPU 分项、磁盘 IO、累计流量和明确列出的历史权限 |
 
-[Kagami 的展示策略](../kagami/docs/backend/display.md)已支持六种模板。编号 0 仅用于单机继承全局结果。[Suzu 配置](../suzu/docs/config.md)目前只接受 `none`、`default`、`all` 三个名称。不要将新增名称或数字填入 Suzu 配置。
+[Kagami 的展示策略](../../kagami/docs/backend/display.md)已支持六种模板。编号 0 仅用于单机继承全局结果。[Suzu 配置](../../suzu/docs/guide/config.md)目前只接受 `none`、`default`、`all` 三个名称。不要将新增名称或数字填入 Suzu 配置。
 
 ## 选择规则
 
@@ -22,4 +22,4 @@
 
 ## 手工维护
 
-JSON 仅供实现参考。构建、测试和运行均不依赖跨目录读取，也没有模板生成步骤。调整模板时修改参考 JSON、递增修订号，手工同步[展示实现](../kagami/src/lib/server/storage/display.ts)、[只读版本](../kagami/src/lib/server/api/settings.ts)和[管理接口测试](../kagami/tests/device-admin.test.mjs)。例如调整 `standard` 也会影响继承它的 `monitoring`，只希望影响后者时在后者单独增减。新增指标时核对风险等级、字段来源和各模板实际公开范围。新增编号还要更新设备表约束。Suzu 将来采用更多模板时单独维护[发送策略](../suzu/src/report/policy.rs)。
+JSON 仅供实现参考。构建、测试和运行均不依赖跨目录读取，也没有模板生成步骤。调整模板时修改参考 JSON、递增修订号，手工同步[展示实现](../../kagami/src/lib/server/storage/display.ts)、[只读版本](../../kagami/src/lib/server/api/settings.ts)和[管理接口测试](../../kagami/tests/device-admin.test.mjs)。例如调整 `standard` 也会影响继承它的 `monitoring`，只希望影响后者时在后者单独增减。新增指标时核对风险等级、字段来源和各模板实际公开范围。新增编号还要更新设备表约束。Suzu 将来采用更多模板时单独维护[发送策略](../../suzu/src/report/policy.rs)。

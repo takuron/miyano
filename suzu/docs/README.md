@@ -1,6 +1,6 @@
 # MiyaNoSuzu 文档
 
-本文是探针文档入口，按「结构与职责」「配置」「采集口径」分类，并汇总当前实现进度。构建、运行和调试命令见[仓库总览](../../README.md#运行-miyanosuzu)。
+本文是探针文档入口，按「概览」「指南」和「样例」分类，并汇总当前实现进度。构建、运行和调试命令见[仓库总览](../../README.md#运行-miyanosuzu)。
 
 ## 1. 当前实现状态
 
@@ -20,13 +20,13 @@
 
 | 文档 | 内容 |
 |---|---|
-| [项目结构](structure.md) | 目录、文件职责、模块入口和测试位置 |
-| [架构设计](architecture.md) | 职责划分、数据流、状态归属和多 Board 流量设计 |
-| [配置文件](config.md) | 命令行、路径、顶层设置、每个 Board 的权限和状态文件 |
-| [探针参数与采集规则](probe.md) | 启动快照、动态采集口径、字段清单和实现参数 |
-| [配置模板](config.example.toml) | 可直接复制的 TOML 模板 |
-| [参数 JSON](probe.json) | 各采集字段的机器可读描述 |
-| [状态文件示例](status.example.json) | 版本 1 的服务器状态文件示例 |
+| [项目结构](overview/structure.md) | 目录、文件职责、模块入口和测试位置 |
+| [架构设计](overview/architecture.md) | 职责划分、数据流、状态归属和多 Board 流量设计 |
+| [配置文件](guide/config.md) | 命令行、路径、顶层设置、每个 Board 的权限和状态文件 |
+| [探针参数与采集规则](guide/probe.md) | 启动快照、动态采集口径、字段清单和实现参数 |
+| [配置模板](assets/config.example.toml) | 可直接复制的 TOML 模板 |
+| [参数 JSON](assets/probe.json) | 各采集字段的机器可读描述 |
+| [状态文件示例](assets/status.example.json) | 版本 1 的服务器状态文件示例 |
 
 ## 3. 状态约定
 

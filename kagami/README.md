@@ -91,8 +91,8 @@ openssl rand -base64 32
 
 | 命令 | 用途 |
 |---|---|
-| `pnpm db:migrate` | 向本地 DB 应用待执行的 [D1 迁移](migrations/)，新建开发库时先运行一次 |
-| `pnpm test` | 复算[协议向量](tests/protocol.test.mjs)，使用 Wrangler 的临时 D1 运行[单机管理测试](tests/device-admin.test.mjs)、[存储测试](tests/storage.test.mjs)和[跨通道测试](tests/http.test.mjs)，不读取开发库或远程绑定 |
+| `pnpm db:migrate` | 向本地 DB 应用待执行的 [D1 迁移](migrations)，新建开发库时先运行一次 |
+| `pnpm test` | 复算[协议向量](tests/protocol.test.mjs)，使用 Wrangler 的临时 D1 运行认证、查询、单机管理、存储、分类配置、调度、巡查、HTTP 探测、通知与跨通道等[隔离测试](tests)，不读取开发库或远程绑定 |
 | `pnpm dev` | Vite 热更新，默认地址为 http://localhost:5173 。仅提供页面预览 |
 | `pnpm check` | 检查 TypeScript 和 Svelte 组件 |
 | `pnpm build` | 通过 Cloudflare 适配器生成 Worker 入口和静态文件 |
@@ -240,7 +240,7 @@ if (await saveSetting(env, 'probe', 'collection_blacklist', ids, blocked.revisio
 
 ### 面板设置 API
 
-[全局配置表](docs/config.md)列出每项设置的默认值、作用、约束、生效时间和修改方法。
+[全局配置表](docs/guide/config.md)列出每项设置的默认值、作用、约束、生效时间和修改方法。
 
 使用管理员 Access JWT 访问[面板设置 API](docs/api/settings.md)。例如读取 `GET /api/v1/admin/settings?include_readonly=true` 查看四类配置和只读信息，或用 `GET /api/v1/admin/settings/readonly/admin_username` 单独读取管理员用户名。管理员在探针可访问的域名下单独请求 `GET /api/v1/admin/settings/readonly/probe_base_url`，将 `data.value` 填入 Suzu 的 `base_url`。返回 null 时先配置有效的 `PROBE_PATH`。汇报地址不会随整组配置返回，请勿分享含路径的截图或日志。查看 `GET /api/v1/admin/settings/display/templates` 获取六种模板。全局默认仍为 2，单机默认 0 继承全局。保存前可用 `POST /api/v1/admin/settings/display/preview` 核对可见字段。
 
@@ -292,7 +292,7 @@ Kagami 只接受与配置精确匹配的路径，按 Worker 收到的 URL 核对
 
 ### 首次部署的存储资源
 
-创建绑定与建表分开执行。构建、预览和 `pnpm db:migrate` 均不会迁移远程库。上线写入前需另行确认目标库并应用[全部业务迁移](migrations/)。
+创建绑定与建表分开执行。构建、预览和 `pnpm db:migrate` 均不会迁移远程库。上线写入前需另行确认目标库并应用[全部业务迁移](migrations)。
 
 配置保留 `DB` 绑定名，省略资源 ID，使用 [Wrangler 自动创建资源](https://developers.cloudflare.com/workers/wrangler/configuration/#automatic-provisioning)。通过命令行部署时 Wrangler 可将资源 ID 写回配置文件。通过 Git 部署后应在控制台核对绑定。不要将个人账户的资源 ID 合入公共模板。
 

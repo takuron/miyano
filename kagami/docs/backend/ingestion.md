@@ -2,9 +2,9 @@
 
 面向个人自部署、每台设备通常 300 秒上报一次的场景。首版沿用一个 SvelteKit Worker 和一个 D1 数据库。范围限于 Agent 周期上报接收、Board 定时 HTTP 请求、数据分析与轮换。HTTP 请求分为[服务健康探测](http-checks.md)与外部指标拉取，后者的具体来源和格式待定。Cache API 缓存加密凭证、解禁时间和全局设置。Worker 可提前拒绝超额报告，只有 D1 可以批准提交。现有接收路径不依赖调度器。[定时巡查](inspection.md)使用单个 Durable Object（DO）和 Alarm，[事件发送](notifications.md)共用调度预算。
 
-**实现状态：接收与存储已实现。** 已实现 [D1 十一表建库](../../migrations/)、业务字段转换、按设备裁决、流量累计和历史槽位写入。入口为服务端 [commitReport](../../src/lib/server/storage/reports.ts)，调用边界见[开发说明](../../README.md)。第 2 节已实现 WSS 和 HTTPS POST 接入、验签、签名 ACK 和[本地联调](../../README.md#本地上报调试)。HTTP 服务探测与固定槽覆盖已实现，外部指标拉取和独立分析轮换仍属计划，已提供[数据查询 API](../api/query.md)。
+**实现状态：接收与存储已实现。** 已实现 [D1 十一表建库](../../migrations)、业务字段转换、按设备裁决、流量累计和历史槽位写入。入口为服务端 [commitReport](../../src/lib/server/storage/reports.ts)，调用边界见[开发说明](../../README.md)。第 2 节已实现 WSS 和 HTTPS POST 接入、验签、签名 ACK 和[本地联调](../../README.md#本地上报调试)。HTTP 服务探测与固定槽覆盖已实现，外部指标拉取和独立分析轮换仍属计划，已提供[数据查询 API](../api/query.md)。
 
-协议依据为 [v1 总览](https://github.com/takuron/miyano/blob/main/protocol/README.md)、[传输规范](https://github.com/takuron/miyano/blob/main/protocol/transport.md) 第 5～9 节、[Report 封装](https://github.com/takuron/miyano/blob/main/protocol/report.md) 和[字段规则](https://github.com/takuron/miyano/blob/main/protocol/fields.md)。下文的表名、保留期、调度周期和部署步骤均为 Board 设计选择，不改变 v1 报文。
+协议依据为 [v1 总览](https://github.com/takuron/miyano/blob/main/protocol/README.md)、[传输规范](https://github.com/takuron/miyano/blob/main/protocol/spec/transport.md) 第 5～9 节、[Report 封装](https://github.com/takuron/miyano/blob/main/protocol/spec/report.md) 和[字段规则](https://github.com/takuron/miyano/blob/main/protocol/spec/fields.md)。下文的表名、保留期、调度周期和部署步骤均为 Board 设计选择，不改变 v1 报文。
 
 ## 1. 模块与数据流
 
@@ -79,7 +79,7 @@ DO Alarm → 按预算分派 → 设备巡查模块 → D1 状态检查与批量
 
 ## 3. D1 监控数据
 
-六张核心表的字段、类型、键、建表 SQL 和轮换规则以 [D1 数据库字段规范](database.md) 为准。
+设备、快照、历史和配置表的字段、类型、键、建表 SQL 和轮换规则以 [D1 数据库字段规范](database.md) 为准。HTTP 探测、内部事件与通知表分别见 [HTTP 健康探测](http-checks.md#d1-配置表与探测日志表)和[内部事件与通知](notifications.md)。
 
 - `probe_devices` 以 `device_uuid` 登记设备，保存启停、展示资料、权限与巡查周期。登记时原子创建主行、空快照和凭证。注销时级联删除快照、历史及凭证。
 - `probe_latest` 每台已登记设备一行，维护接收配额、当前快照、接入观测和流量进度。上报只替换 Agent 提供的当前数据，不能覆盖 Board 独立观测。
@@ -114,7 +114,7 @@ Agent 定期主动汇报，默认 300 秒，最短 60 秒。Board 不按自己�
 
 ### 保存区间计数
 
-按[字段规则第 6.3 节](https://github.com/takuron/miyano/blob/main/protocol/fields.md)对同一设备的六个区间计数分别去重。保存本份报告的原始区间值，同时将可确认的新增量交给本地统计逻辑。重复和迟到报告不重复计入。快照、去重进度、累计和入选的历史点在同一批次提交。
+按[字段规则第 6.3 节](https://github.com/takuron/miyano/blob/main/protocol/spec/fields.md)对同一设备的六个区间计数分别去重。保存本份报告的原始区间值，同时将可确认的新增量交给本地统计逻辑。重复和迟到报告不重复计入。快照、去重进度、累计和入选的历史点在同一批次提交。
 
 ## 5. 定时 HTTP 请求
 
@@ -154,13 +154,13 @@ CREATE TABLE dirty_hours (
 
 `source_key` 仅使用内部别名。凭证由业务模块从 Worker Secret 取用，不进入任务声明、观测表或日志。移除数据源时撤销对应排期及待办，并清理该来源的待分析记录与历史。
 
-### 执行规则（未实现）
+### 执行规则（服务健康探测已实现，外部指标拉取未实现）
 
-1. **分派。** 外部指标拉取入队时推进下一期限。服务检查由 [HTTP 模块](http-checks.md#3-调度接入)按轮号和可从 DO SQLite 恢复的相位错峰，每轮按获批数量执行一批。并发上限 3，按[全局阈值](settings.md#http-探测阈值)判定降级和超时，风格 0 只读响应头。
-2. **请求。** 只允许管理员预置的支持幂等读取的 HTTPS GET 地址。固定域名、端口和路径。服务检查只访问无凭证端点，外部指标拉取所需凭证从 Worker Secret 按别名读取。禁用自动重定向，禁止从 Agent 指标拼接请求目标。每个来源定义响应类型、字节上限、字段映射、单位和值域。外部指标拉取首版只接受预先约定的数值型 JSON 数据，限制解码后字节数，不保存原始响应。没有配置时不发出任何请求。
-3. **成功。** 外部指标按计划槽位 `slot_at` 去重，实际收齐时间 `observed_at` 用于分析。业务模块在 D1 提交时再次校验目标版本，写入观测点与待分析小时，防止失效目标或旧结果覆盖新数据。DO 收到成功结果后按执行代次确认消费。D1 已提交而 DO 未确认时可重复请求，同一来源和槽位只留一个观测点。
-4. **服务检查。** 按[健康判定顺序](http-checks.md#2-判定顺序)记录 0 超时、4 降级或 8 健康。成功写入[探测日志](http-checks.md#d1-配置表与探测日志表)即可确认消费。
-5. **外部指标拉取失败。** 超时、429、5xx 按指数退避并尊重 Retry-After，认证或格式错误暂停该来源待修正。只记分类错误码和连续失败数，不写模拟零值，不刷新成功时间。错过多个槽位时只拉一次当前数据。单个失败来源不阻塞其他设备或 Agent ACK。
+1. **分派。** 服务检查由 [HTTP 模块](http-checks.md#3-调度接入)按轮号和可从 DO SQLite 恢复的相位错峰，每轮按获批数量执行一批；并发上限 3，按[全局阈值](settings.md#http-探测阈值)判定降级和超时，风格 0 只读响应头。外部指标拉取（未实现）在入队时推进下一期限。
+2. **请求。** 只允许管理员预置的支持幂等读取的 HTTPS GET 地址。固定域名、端口和路径。服务检查只访问无凭证端点；外部指标拉取（未实现）所需凭证从 Worker Secret 按别名读取。禁用自动重定向，禁止从 Agent 指标拼接请求目标。每个来源定义响应类型、字节上限、字段映射、单位和值域。外部指标拉取首版只接受预先约定的数值型 JSON 数据，限制解码后字节数，不保存原始响应。没有配置时不发出任何请求。
+3. **外部指标成功（未实现）。** 外部指标按计划槽位 `slot_at` 去重，实际收齐时间 `observed_at` 用于分析。业务模块在 D1 提交时再次校验目标版本，写入观测点与待分析小时，防止失效目标或旧结果覆盖新数据。DO 收到成功结果后按执行代次确认消费。D1 已提交而 DO 未确认时可重复请求，同一来源和槽位只留一个观测点。
+4. **服务检查（已实现）。** 按[健康判定顺序](http-checks.md#2-判定顺序)记录 0 超时、4 降级或 8 健康。成功写入[探测日志](http-checks.md#d1-配置表与探测日志表)即可确认消费。
+5. **外部指标拉取失败（未实现）。** 超时、429、5xx 按指数退避并尊重 Retry-After，认证或格式错误暂停该来源待修正。只记分类错误码和连续失败数，不写模拟零值，不刷新成功时间。错过多个槽位时只拉一次当前数据。单个失败来源不阻塞其他设备或 Agent ACK。
 
 外部数据源没有设备 PSK 身份，不参与 Report 配额、设备状态、流量去重或 ACK。即使与某台设备关联，也不得覆盖 Agent 字段。
 
@@ -170,7 +170,7 @@ CREATE TABLE dirty_hours (
 
 **其他设备指标。** 内存、磁盘和 Swap 按容量规则区分未提供、不可用和零值。历史按 UTC 分钟分段，保留当前及之前 43,199 段。设备自行决定起报时刻与周期，未上报的分钟可留空。[状态补点](inspection.md)只写状态，不填造资源指标。过期行随同槽新报告覆盖，当前没有每日清理。
 
-**独立 HTTP 数据源。** 仅针对外部数值指标，服务健康探测使用独立的[环形日志与统计](http-checks.md#30-天保留与容量)。如启用第 5 节的拉取方案，按 `observed_at` 标记待处理的 UTC 小时。领取任务后读取 `dirty_hours.revision` 和该小时的观测点，按来源及单位分别计算有效样本数、最小值、最大值和总和。用版本条件约束整小时覆盖及待处理记录删除。并发新增时保留待处理标记，重算不得重复累加。建议明细保留 7 天、小时汇总保留 90 天，按来源分批清理已完成的窗口。
+**独立 HTTP 数据源（未实现）。** 仅针对外部数值指标，服务健康探测使用独立的[环形日志与统计](http-checks.md#30-天保留与容量)。如启用第 5 节的拉取方案，按 `observed_at` 标记待处理的 UTC 小时。领取任务后读取 `dirty_hours.revision` 和该小时的观测点，按来源及单位分别计算有效样本数、最小值、最大值和总和。用版本条件约束整小时覆盖及待处理记录删除。并发新增时保留待处理标记，重算不得重复累加。建议明细保留 7 天、小时汇总保留 90 天，按来源分批清理已完成的窗口。
 
 **设备容量估算。** 每台设备每天最多保留 1,440 个分钟点，20 台设备最多占 864,000 个历史槽位。设备每分钟汇报一次时，20 台每天最多产生 28,800 次按周期触发的新快照更新和 28,800 次历史写入。按默认 300 秒周期，两者各为 5,760 次。另计重传、独立观测、索引和外部任务。对照 [D1 定价](https://developers.cloudflare.com/d1/platform/pricing/) 和[单库限制](https://developers.cloudflare.com/d1/platform/limits/)，实施时用实际写入行数和库体积复核。
 
@@ -179,7 +179,7 @@ CREATE TABLE dirty_hours (
 | 阶段 | 交付及验收 |
 |---|---|
 | 1. 接收 | D1 迁移、设备测试凭证、POST 与 WSS 共用处理器。复算传输规范第 9 节的握手和 117/102/117/103 字节向量。覆盖签发窗口 −30/+5、重复成员、空数组清除旧值、59/60 秒边界、0/15/30/45/60 秒裁决配额、收齐与裁决顺序相反、同毫秒竞争、跨通道同包并发仅写一次、凭证变更和事务失败。 |
-| 2. 定时巡查 | 按[巡查验收](inspection.md#6-预算测量与验收)验证动态 Alarm、保底 Cron、声明同步、健康度与补点。HTTP 模块启用后用模拟来源验证同槽位重复触发、超时、重定向、超限、退避、旧任务迟到、无配置零请求。 |
+| 2. 定时巡查 | 按[巡查验收](inspection.md#6-预算测量与验收)验证动态 Alarm、保底 Cron、声明同步、健康度与补点。HTTP 模块与通知消费者已启用；用模拟来源验证同槽位重复触发、超时、重定向、超限、退避、旧任务迟到、无配置零请求。 |
 | 3. 分析轮换 | 固定 UTC 时钟，验证分钟分段、槽位复用、方案 A 的端点缺项和实测零值、重叠流量区间、重复执行、计算中插入新点、崩溃恢复、过期清理与多来源公平性。测算实际读写行数。 |
 
-实现时在 `kagami/` 同步绑定类型和配置，使用本地 D1 应用迁移。执行 `pnpm check`、`pnpm build`、`pnpm run deploy:check`，在 `pnpm preview` 验证收包与定时任务，再单独检出面板目录验证构建。现阶段通过 `pnpm test` 验证协议向量、缓存和 D1 写入，通过 `pnpm debug:check` 验证本机 TLS 下的 WSS、POST、跨通道重传、并发去重和限流，在隔离的本地 Worker 中使用 `pnpm preview --test-scheduled` 测试 Cron。[HTTP 探测测试](../../tests/http-checks.test.mjs)使用模拟目标。
+实现时在 `kagami/` 同步绑定类型和配置，使用本地 D1 应用迁移。执行 `pnpm check`、`pnpm build`、`pnpm run deploy:check`，在 `pnpm preview` 验证收包与定时任务，再单独检出面板目录验证构建。现阶段通过 `pnpm test` 验证协议向量、HTTP 探测、通知、缓存和 D1 写入，通过 `pnpm debug:check` 验证本机 TLS 下的 WSS、POST、跨通道重传、并发去重和限流，在隔离的本地 Worker 中使用 `pnpm preview --test-scheduled` 测试 Cron。[HTTP 探测测试](../../tests/http-checks.test.mjs)使用模拟目标。
