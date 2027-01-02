@@ -19,6 +19,8 @@
 curl -H "Authorization: Bearer ${ACCESS_TOKEN}" 'https://board.example/api/v1/admin/notifications/events'
 ```
 
+渠道和绑定按随机 UUID 的字典序降序分页，新建项可能出现在任意一页。事件和投递按自增整数 ID 降序分页。
+
 事件项含 `id,target_uuid,event_type,event_at,message`，仅 107 有正文。`event_at` 为 UTC Unix 秒。事件写满 [32,768 个槽位](../backend/notifications.md#容量与回绕)后，分页期间旧事件可能被新事件覆盖。
 
 `GET /deliveries` 返回当前待办、失败及取消记录，含 `id,channel_id,binding_id,event_id,state,attempts,due_ms,last_error`。`state` 可为 pending、sending、retry、failed 或 cancelled。`due_ms` 为 Unix 毫秒，发送中表示租约期限，终态为空。渠道接受后立即删除该条投递，不再返回 `sent` 状态和 `sent_at` 字段。事件覆盖或删除时也会移除关联投递，因此列表中查不到记录不能证明送达。渠道测试接口仍会直接返回 `sent`。

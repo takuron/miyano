@@ -121,6 +121,21 @@ test('机器与 HTTP 六种有向变化，同分钟重复和旧点不产生反�
 	assert.equal(await db.prepare('SELECT last_logged_status FROM http_checks').first('last_logged_status'), null);
 });
 
+test('先改渠道配置再换令牌，凭证绑定换令牌时的渠道版本并能解密发送', async t => {
+	const id = await create(telegram);
+	const path = 'channels/' + id;
+	const versions = () => db.prepare('SELECT revision,credential_revision FROM notification_channels WHERE id=?')
+		.bind(id).first();
+	const config = { ...telegram, silent: true, bot_token: undefined };
+	await call(path + '/update', { ...config, revision: 1 });
+	assert.deepEqual(await versions(), { revision: 2, credential_revision: 1 });
+	await call(path + '/update', { ...config, revision: 2, bot_token: '999:new_key' });
+	assert.deepEqual(await versions(), { revision: 3, credential_revision: 3 });
+	const mock = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+	assert.equal((await call(path + '/test', { revision: 3 })).state, 'sent');
+	assert.ok(mock.mock.calls[0].arguments[0].includes('999:new_key'));
+});
+
 test('管理员渠道与订阅隔离，凭证只写，测试限流，按版本控制更新删除', async t => {
 	await call('channels', undefined, 401, {});
 	await call('channels/create', telegram, 403, { ...bearer, Origin: 'https://other.test' });

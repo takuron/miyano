@@ -55,6 +55,31 @@ enum Request {
     Post,
 }
 
+// 远端文本只能用于精确匹配，日志只输出本地固定提示。
+fn limit_hint(reason: &str) -> &'static str {
+    match reason {
+        "interval" => "Reason: interval. Check report spacing and other agents using this UUID.",
+        "rate" => "Reason: rate. Check request volume and concurrent reports.",
+        _ => "Rate limited. Check report spacing and request volume.",
+    }
+}
+
+fn close_failure(code: u16, reason: &str) -> (Failure, &'static str) {
+    match code {
+        1008 => (Failure::Stop, "Check credentials and clock."),
+        1002 | 1003 | 1007 | 1009 => (Failure::Drop, "Check report format and size."),
+        1013 if reason == "busy" => (
+            Failure::Retry,
+            "Reason: busy. Board temporarily unavailable.",
+        ),
+        1013 => (
+            Failure::Cooldown(Duration::from_secs(60)),
+            limit_hint(reason),
+        ),
+        _ => (Failure::Retry, ""),
+    }
+}
+
 impl Request {
     fn classify(self, status: u16, retry_after: Option<u64>) -> Failure {
         // 401 和 403 都可能是临时拒绝。429 冷却覆盖两个通道。
@@ -93,6 +118,13 @@ impl Request {
             403 => "Check access rules and reverse proxy.",
             404 | 405 | 426 => "Check the endpoint and reverse proxy.",
             400 | 413 | 415 => "Check request format and size.",
+            429 => limit_hint(
+                response
+                    .headers()
+                    .get("x-probe-error")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default(),
+            ),
             _ => "Check Board availability.",
         };
         // 每次拒绝均输出状态码，不输出 URL、响应正文或认证材料。
@@ -162,6 +194,7 @@ fn post_ack(
 /// A single upgraded HTTP/1.1 stream and its independent heartbeat clock.
 // // 一条升级后的 HTTP/1.1 连接及其独立心跳时钟。
 pub(crate) struct Socket<S = Upgraded> {
+    board: usize,
     stream: WebSocketStream<S>,
     heartbeat: Interval,
     counter: u64,
@@ -220,6 +253,7 @@ impl Socket {
             .write_buffer_size(8192);
         let stream = WebSocketStream::from_raw_socket(io, Role::Client, Some(config)).await;
         Ok(Self {
+            board,
             stream,
             heartbeat: heartbeat_clock(),
             counter: 0,
@@ -307,17 +341,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
             }
             Event::Frame(Message::Close(close)) => {
                 let _ = timeout_at(deadline, self.stream.flush()).await;
-                return Err(match close {
-                    Some(frame) => match u16::from(frame.code) {
-                        1008 => Failure::Stop,
-                        1002 | 1003 | 1007 | 1009 => Failure::Drop,
-                        1013 if frame.reason != "busy" => {
-                            Failure::Cooldown(Duration::from_secs(60))
-                        }
-                        _ => Failure::Retry,
-                    },
-                    None => Failure::Retry,
-                });
+                let Some(frame) = close else {
+                    return Err(Failure::Retry);
+                };
+                let code = u16::from(frame.code);
+                let (failure, hint) = close_failure(code, &frame.reason);
+                if code != 1000 {
+                    eprintln!("Board {}: WebSocket closed ({code}). {hint}", self.board);
+                }
+                return Err(failure);
             }
             _ => return Err(Failure::Invalid),
         }
@@ -396,6 +428,29 @@ mod tests {
     }
 
     #[test]
+    fn close_diagnostics_only_use_known_reasons() {
+        let cooldown = || Failure::Cooldown(Duration::from_secs(60));
+        for reason in ["rate", "interval"] {
+            let (failure, hint) = close_failure(1013, reason);
+            assert_eq!(failure, cooldown());
+            assert_eq!(hint, limit_hint(reason));
+            assert!(hint.contains(reason));
+        }
+        let (failure, hint) = close_failure(1013, "busy");
+        assert_eq!(failure, Failure::Retry);
+        assert!(hint.contains("busy"));
+        for reason in ["", "busy\x1b[2J", "interval\nsecret", "RATE"] {
+            assert_eq!(limit_hint(reason), limit_hint(""));
+            assert_eq!(close_failure(1013, reason), (cooldown(), limit_hint("")));
+        }
+        for code in [1002, 1003, 1007, 1009] {
+            assert_eq!(close_failure(code, "rate").0, Failure::Drop);
+        }
+        assert_eq!(close_failure(1008, "busy").0, Failure::Stop);
+        assert_eq!(close_failure(1000, "rate").0, Failure::Retry);
+    }
+
+    #[test]
     fn upgrade_and_post_have_distinct_rejection_policies() {
         for request in [Request::Upgrade, Request::Post] {
             for code in [401, 403, 408, 500, 503] {
@@ -437,6 +492,7 @@ mod tests {
     ) {
         let (client, server) = tokio::io::duplex(capacity);
         let socket = Socket {
+            board: 1,
             stream: WebSocketStream::from_raw_socket(client, Role::Client, None).await,
             heartbeat: heartbeat_clock(),
             counter: 0,

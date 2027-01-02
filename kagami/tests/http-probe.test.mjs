@@ -8,7 +8,8 @@ const url = 'https://service.example.test/health';
 test('固定公网 HTTPS 主机及路径，许可异常时整体拒绝', () => {
 	assert.equal(publicUrl('https://SERVICE.example.test.:443/health'), url);
 	for (const value of ['http://a.test/', 'https://localhost', 'https://sub.localhost', 'https://0x7f000001',
-		'https://127.1', 'https://[::1]', 'https://10.0.0.1/', 'https://metadata.google.internal',
+		'https://127.1', 'https://0177.0.0.1', 'https://2130706433', 'https://0x7f.0.0.1',
+		'https://[::1]', 'https://10.0.0.1/', 'https://metadata.google.internal',
 		'https://user@a.test', 'https://a.test:8443', url + '#', url + '?', url + '/%2e./secret']) {
 		assert.equal(publicUrl(value), null, value);
 		assert.equal(allowedUrls(JSON.stringify([url, value])).size, 0);

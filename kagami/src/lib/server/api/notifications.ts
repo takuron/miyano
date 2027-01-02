@@ -94,6 +94,7 @@ async function saveChannel(env: App.WorkerEnv, body: Body, id: string, revision:
 	if (replace) {
 		const token = text(raw, 1024);
 		if (!(type === 'telegram' ? /^\d+:[\w-]+$/ : /^[\w.-]+$/).test(token)) throw invalid();
+		// AAD 和 credential_revision 共用此次写入的新渠道版本。只改配置时保留原凭证版本。
 		seal = await stored(sealToken(env, id, type, revision + 1, token));
 		if (!revision) return stored(env.DB.prepare(`INSERT INTO notification_channels
 			(name,config,enabled,id,type,nonce,cipher,after_id) VALUES(?,?,?,?,?,?,?,${high}) RETURNING id,revision`)

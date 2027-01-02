@@ -10,6 +10,7 @@ export function publicUrl(value: unknown): string | null {
 	try {
 		const url = new URL(value);
 		const host = url.hostname.replace(/\.$/, '');
+		// URL 已将整数、八进制和十六进制 IPv4 规范化为点分十进制，末段全数字的检查也会拒绝这些写法。
 		if (host.length > 253 || !host.includes('.') || !host.split('.').every(label =>
 			/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ||
 			/\.(?:\d+|localhost|internal|local|lan|home|arpa|onion)$/.test(host)) return null;
